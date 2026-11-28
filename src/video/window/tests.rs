@@ -1594,6 +1594,72 @@ fn player_settings_written_are_all_read_back_on_the_next_launch() {
     );
 }
 
+/// winit on Wayland answers `Window::fullscreen` from the compositor's last
+/// configure, so straight after the fullscreen hotkey the window still reads
+/// the state it is leaving. The write-through then saved the opposite of the
+/// user's choice: leaving fullscreen stored `full_screen = true`, and the
+/// next WHDLoad drop and the next launch opened fullscreen. The choice is
+/// the request until the window catches up, and the window's word again
+/// once a request has gone unanswered too long.
+#[test]
+fn fullscreen_request_stands_in_for_a_lagging_window_report() {
+    use super::{effective_fullscreen, FullscreenRequest, FULLSCREEN_REQUEST_TIMEOUT};
+    let at = std::time::Instant::now();
+    let leave = Some(FullscreenRequest::new(false, true, at));
+    let enter = Some(FullscreenRequest::new(true, false, at));
+    // Leaving: the window still reports fullscreen.
+    assert!(!effective_fullscreen(true, leave, at));
+    // Entering: the window still reports windowed.
+    assert!(effective_fullscreen(false, enter, at));
+    // A request the window has caught up with agrees with it.
+    assert!(effective_fullscreen(true, enter, at));
+    assert!(!effective_fullscreen(false, leave, at));
+    // Nothing asked: the window's report.
+    assert!(effective_fullscreen(true, None, at));
+    assert!(!effective_fullscreen(false, None, at));
+    // A request the window never answered gives way to its report.
+    let late = at + FULLSCREEN_REQUEST_TIMEOUT;
+    assert!(effective_fullscreen(true, leave, late));
+    assert!(!effective_fullscreen(false, enter, late));
+}
+
+/// A fullscreen request is answered only by a report that moves to it.
+/// Entering and then leaving before the compositor answered either leaves
+/// the window reading windowed, which matches the leave; the answer to the
+/// enter can still arrive first and must not read as the user's choice, or
+/// a menu change made then saves `full_screen = true` again. A refused
+/// request expires, and a host that reports at once confirms on the next
+/// look.
+#[test]
+fn fullscreen_request_waits_for_the_window_to_move_to_it() {
+    use super::FULLSCREEN_REQUEST_TIMEOUT;
+    use super::{effective_fullscreen, FullscreenReport, FullscreenRequest};
+    let at = std::time::Instant::now();
+
+    // Windowed; enter is asked, then leave, before any configure arrives.
+    let mut leave = FullscreenRequest::new(false, false, at);
+    assert_eq!(leave.observe(false, at), FullscreenReport::Pending);
+    // The enter's configure arrives first: still leaving, as far as the
+    // user's choice goes.
+    assert_eq!(leave.observe(true, at), FullscreenReport::Pending);
+    assert!(!effective_fullscreen(true, Some(leave), at));
+    // Then the leave's.
+    assert_eq!(leave.observe(false, at), FullscreenReport::Confirmed);
+
+    // A compositor that refuses: the report never moves, and the request
+    // gives way once it has waited long enough.
+    let mut refused = FullscreenRequest::new(true, false, at);
+    assert_eq!(refused.observe(false, at), FullscreenReport::Pending);
+    assert_eq!(
+        refused.observe(false, at + FULLSCREEN_REQUEST_TIMEOUT),
+        FullscreenReport::Expired
+    );
+
+    // X11 and Windows report the request at once.
+    let mut immediate = FullscreenRequest::new(true, false, at);
+    assert_eq!(immediate.observe(true, at), FullscreenReport::Confirmed);
+}
+
 /// Menu changes in the full build are written through to the saved default
 /// as they are made -- only the changed keys, over whatever the file holds --
 /// and the session's own configuration follows, so the launcher shows and

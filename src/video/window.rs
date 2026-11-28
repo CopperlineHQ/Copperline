@@ -608,6 +608,82 @@ fn logical_size_is_canvas(
 
 const CANVAS_SNAP_RESPONSE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 
+/// A fullscreen change asked of the host window that the window has not
+/// reported back yet. winit on Wayland answers `Window::fullscreen` from
+/// the compositor's last configure, so for a frame or more after
+/// `set_fullscreen` the window still reads its old state; macOS does the
+/// same while its fullscreen animation runs. X11 and Windows report the
+/// request at once.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+struct FullscreenRequest {
+    fullscreen: bool,
+    /// The window's report when last looked at, starting with the one it
+    /// gave just before the request was sent.
+    reported: bool,
+    at: Instant,
+}
+
+/// What the window's latest report means for a [`FullscreenRequest`].
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum FullscreenReport {
+    /// Not answered yet; the request still stands.
+    Pending,
+    /// The window has moved to the requested state.
+    Confirmed,
+    /// No answer within [`FULLSCREEN_REQUEST_TIMEOUT`]: the compositor
+    /// refused it, or never had to move, and the window's word stands.
+    Expired,
+}
+
+impl FullscreenRequest {
+    /// A request sent while the window reported `reported`.
+    fn new(fullscreen: bool, reported: bool, at: Instant) -> Self {
+        Self {
+            fullscreen,
+            reported,
+            at,
+        }
+    }
+
+    /// Take in the window's latest report. Only a report that moves to the
+    /// requested state answers the request. One that already matched when
+    /// it was sent proves nothing: entering and then leaving before the
+    /// compositor answered either leaves the window reading windowed, and
+    /// the answer to the enter can still arrive first.
+    fn observe(&mut self, reported: bool, now: Instant) -> FullscreenReport {
+        if reported != self.reported {
+            self.reported = reported;
+            if reported == self.fullscreen {
+                return FullscreenReport::Confirmed;
+            }
+        }
+        if now.saturating_duration_since(self.at) >= FULLSCREEN_REQUEST_TIMEOUT {
+            FullscreenReport::Expired
+        } else {
+            FullscreenReport::Pending
+        }
+    }
+}
+
+/// How long a [`FullscreenRequest`] stands in for the window's own report.
+/// A compositor answers within a frame or two; one that refused the request
+/// never reports it, and after this the window's word is taken.
+const FULLSCREEN_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Whether the session is fullscreen as far as the user is concerned: the
+/// last request while the window has not caught up with it, otherwise what
+/// the window `reported`. Anything that means the user's choice (the saved
+/// setting, the menu row, which way the next toggle goes) reads this; what
+/// sizes or measures the window reads the window itself.
+fn effective_fullscreen(reported: bool, request: Option<FullscreenRequest>, now: Instant) -> bool {
+    match request {
+        Some(request) if now.saturating_duration_since(request.at) < FULLSCREEN_REQUEST_TIMEOUT => {
+            request.fullscreen
+        }
+        _ => reported,
+    }
+}
+
 /// What a canvas change still owes the window, when it could not be paid
 /// at the time: fullscreen or maximization was holding the window and nothing could be
 /// resized.
@@ -1606,6 +1682,9 @@ pub struct App {
     /// full_screen). Applied once in `resumed`; the runtime toggle takes over
     /// after that.
     start_fullscreen: bool,
+    /// The fullscreen change last asked of the window, until the window
+    /// reports it ([`App::window_fullscreen`]).
+    fullscreen_request: Option<FullscreenRequest>,
     start_maximized: bool,
     host_monitor: crate::config::HostMonitor,
     window_position: Option<[i32; 2]>,
@@ -3211,6 +3290,7 @@ impl App {
             tint,
             tint_lut: tint_lut(tint),
             start_fullscreen,
+            fullscreen_request: None,
             start_maximized,
             host_monitor,
             window_position,
@@ -4921,6 +5001,10 @@ impl ApplicationHandler for App {
                 return;
             }
         };
+        // No fullscreen request is held for the start-up state: on Wayland
+        // winit returns from create_window only after the first configure,
+        // so the window already reports what the compositor granted.
+        self.fullscreen_request = None;
         if selected_monitor.is_some() && !self.start_fullscreen {
             monitors::windowed_placement_supported(&window);
         }
@@ -6616,6 +6700,7 @@ impl ApplicationHandler for App {
         if self.render.is_none() {
             return;
         }
+        self.settle_fullscreen_request();
         self.service_card_monitors(event_loop);
         let host_poll_started = Instant::now();
         // Native Wayland drops arrive whole from the receiver's worker and
@@ -7621,11 +7706,9 @@ impl App {
         raw.display.tv_h_centre = Some(self.tv_centre.h);
         raw.display.tv_v_centre = Some(self.tv_centre.v);
         raw.display.overscan = Some(self.overscan.as_str().to_string());
-        raw.display.full_screen = Some(
-            self.render
-                .as_ref()
-                .is_some_and(|r| r.window.fullscreen().is_some()),
-        );
+        // The state asked for, not the one reported: straight after a
+        // toggle a Wayland window still reads the state it is leaving.
+        raw.display.full_screen = Some(self.window_fullscreen());
         raw.input.port1 = Some(self.emu.bus().input.device(0).label().to_string());
         raw.input.port2 = Some(self.emu.bus().input.device(1).label().to_string());
         raw.input.joystick = Some(self.joystick_input_mode.label().to_string());
