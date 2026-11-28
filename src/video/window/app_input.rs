@@ -839,24 +839,25 @@ impl App {
                     "resuming after"
                 }
             );
-            if yielding {
-                self.hint_warp_input_yield();
-            }
+        }
+        if yielding {
+            self.hint_warp_input_yield();
         }
         self.emu.set_warp_input_yield(yielding);
     }
 
     /// Say once per stretch of warp why it has dropped to real speed: from
-    /// the operator's side warp just stopped working when they clicked. A
-    /// message already on screen (the warp toggle's own, typically: its
-    /// shortcut's Cmd or Alt is itself a held Amiga key) is left alone, and
-    /// the hint waits for the next yield.
+    /// the operator's side warp just stopped working when they clicked.
+    /// Tried on every yielding pass, not only as the yield begins: a message
+    /// already on screen (the warp toggle's own, typically: its shortcut's
+    /// Cmd or Alt is itself a held Amiga key) is left alone, and a yield
+    /// kept up by a held key or by clicks inside the grace can outlast it.
     fn hint_warp_input_yield(&mut self) {
         if self.warp_input_yield_hinted || self.osd_showing() {
             return;
         }
         self.warp_input_yield_hinted = true;
-        self.show_osd(WARP_INPUT_YIELD_HINT);
+        self.show_osd_with_short(WARP_INPUT_YIELD_HINT, WARP_INPUT_YIELD_HINT_SHORT);
     }
 
     /// A transition from the host keyboard.

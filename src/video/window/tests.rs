@@ -3674,14 +3674,48 @@ fn warp_input_yield_is_named_once_per_stretch_of_warp() {
     app.osd = None;
     yield_again(&mut app);
     assert_eq!(osd(&mut app).as_deref(), Some(super::WARP_INPUT_YIELD_HINT));
+
+    // A yield that outlasts the message in its way -- the toggle's Alt
+    // still held, or clicks landing inside the grace -- names itself as
+    // soon as that message has gone, without waiting for a fresh yield.
+    app.emu.set_paced(true);
+    app.update_warp_input_yield();
+    app.emu.set_paced(false);
+    app.show_osd("Warp speed on (Max)");
+    app.handle_live_amiga_key_event(0x20, true);
+    app.update_warp_input_yield();
+    assert!(app.emu.warp_input_yield());
+    assert_eq!(osd(&mut app).as_deref(), Some("Warp speed on (Max)"));
+    app.osd.as_mut().expect("message up").expires_at = std::time::Instant::now();
+    app.update_warp_input_yield();
+    assert!(app.emu.warp_input_yield(), "the held key keeps the yield");
+    assert_eq!(osd(&mut app).as_deref(), Some(super::WARP_INPUT_YIELD_HINT));
 }
 
-/// The message box does not wrap. A lores display autocropped to its 320
-/// pixels is 640 canvas pixels wide, less the box's margins and padding.
+/// The message box does not wrap, and autocrop anchors it to the guest's
+/// playfield, two canvas pixels per lores pixel. The hint's whole line fits
+/// a 320-pixel playfield; on a 256-pixel one it would run 45 pixels out of
+/// the crop, so the short form is drawn there instead, and that still fits
+/// a 192-pixel playfield.
 #[test]
-fn warp_input_yield_hint_fits_a_cropped_lores_display() {
-    let available = 640 - 2 * 8 - 2 * 4;
-    assert!(crate::video::font::text_width(super::WARP_INPUT_YIELD_HINT, 2) <= available);
+fn warp_input_yield_hint_stays_inside_narrow_cropped_playfields() {
+    use super::{WARP_INPUT_YIELD_HINT as FULL, WARP_INPUT_YIELD_HINT_SHORT as SHORT};
+    for scale in [1, 2] {
+        for (lores_width, expected) in [(320, FULL), (256, SHORT), (192, SHORT)] {
+            let anchor = (40, 20, 2 * lores_width, 200);
+            let text = super::osd_fitted_text(FULL, Some(SHORT), scale, 0, anchor);
+            assert_eq!(text, expected, "{lores_width} lores pixels at {scale}x");
+            let mut frame = vec![0u8; texture_width(scale) * texture_height(scale) * 4];
+            let rect = super::draw_osd(&mut frame, text, false, scale, 0, anchor);
+            assert!(
+                rect.x + rect.w <= (anchor.0 + anchor.2) * scale,
+                "{text:?} runs out of a {lores_width}-pixel crop at {scale}x"
+            );
+        }
+    }
+    // A message with no short form is drawn whole, however narrow.
+    let narrow = (40, 20, 2 * 192, 200);
+    assert_eq!(super::osd_fitted_text(FULL, None, 1, 0, narrow), FULL);
 }
 
 #[test]

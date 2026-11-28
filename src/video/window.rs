@@ -265,9 +265,11 @@ const HOST_MOUSE_COUNTS_PER_FRAME: i32 = 63;
 const WARP_INPUT_YIELD_GRACE: std::time::Duration = std::time::Duration::from_millis(750);
 
 /// The on-screen note the first time warp yields to live input after it
-/// was engaged. Short enough for the narrowest display the message box is
-/// anchored to: the box does not wrap, and a longer line runs out of it.
+/// was engaged. The message box does not wrap, and autocrop narrows it to
+/// the guest's playfield, so the hint has a short form for a playfield too
+/// narrow for the whole line.
 const WARP_INPUT_YIELD_HINT: &str = "Warp at 1x while you click or type";
+const WARP_INPUT_YIELD_HINT_SHORT: &str = "Warp at 1x for input";
 
 /// One port's controls currently held by `--joy-after` scripting.
 #[derive(Debug, Default, Clone, Copy)]
@@ -729,6 +731,10 @@ fn gdb_reg_label(reg: usize) -> String {
 /// Scheduled captures bypass it; interactive output captures include it.
 struct Osd {
     text: String,
+    /// A shorter form of `text`, drawn instead when the display region the
+    /// message sits over (narrowed by autocrop to the guest's playfield)
+    /// has no room for the whole of `text`.
+    short: Option<String>,
     expires_at: Instant,
     /// Drawn in amber rather than white: something did not go as asked.
     warning: bool,
@@ -6069,6 +6075,7 @@ impl ApplicationHandler for App {
                     control_connected,
                 };
                 let osd = self.active_osd_text();
+                let osd_short = self.osd.as_ref().and_then(|osd| osd.short.clone());
                 // Hoisted before the render borrow: the guest's fn-88
                 // overlay list is machine state on the bus.
                 let guest_overlay: Vec<crate::uaelib::OverlayCmd> =
@@ -6389,6 +6396,13 @@ impl ApplicationHandler for App {
                             }
                         }
                         if let Some((text, warning)) = &osd {
+                            let text = osd_fitted_text(
+                                text,
+                                osd_short.as_deref(),
+                                texture_scale,
+                                corner,
+                                overlay_anchor,
+                            );
                             let rect = draw_osd(
                                 frame,
                                 text,
