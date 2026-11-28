@@ -182,6 +182,22 @@ fn warp_boot_rows_cycle_and_round_trip() {
 }
 
 #[test]
+fn warp_input_yield_row_cycles_and_round_trips() {
+    let raw: RawConfig = toml::from_str("").unwrap();
+    let mut setup = MachineSetup::from_raw(&raw).unwrap();
+    // Default: on, nothing emitted.
+    assert_eq!(setup.value_label(F::WarpInputYield), "Enabled");
+    assert_eq!(setup.to_raw().emulation.warp_input_yield, None);
+    setup.cycle(F::WarpInputYield, true);
+    assert_eq!(setup.value_label(F::WarpInputYield), "Disabled");
+    assert_eq!(setup.to_raw().emulation.warp_input_yield, Some(false));
+
+    let raw: RawConfig = toml::from_str("[emulation]\nwarp_input_yield = false\n").unwrap();
+    let setup = MachineSetup::from_raw(&raw).unwrap();
+    assert_eq!(setup.to_raw().emulation.warp_input_yield, Some(false));
+}
+
+#[test]
 fn warp_boot_settings_survive_the_config_screen_round_trip() {
     // No config-screen controls yet, same as run-ahead: a saved default
     // opening in the launcher must not silently shed them on Run/Save.

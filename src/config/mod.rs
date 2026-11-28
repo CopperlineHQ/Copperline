@@ -1779,6 +1779,13 @@ pub struct Emulation {
     /// as an output frame-skip level. See [`WarpSpeed`]. Adjustable at runtime
     /// from the Emulator menu and the keyboard.
     pub warp_speed: WarpSpeed,
+    /// Whether warp yields to real-time pacing while the operator holds a
+    /// host key or a button on the guest's mouse, and for a short grace
+    /// after the last one is let go, so held keys do not repeat and the
+    /// clicks of a double-click land close enough together. On by default;
+    /// off keeps warp at full speed through live input. Toggled at runtime
+    /// from the Warp Settings menu.
+    pub warp_input_yield: bool,
     /// Warp boot: run unpaced from power-on until the boot storage
     /// (floppy/HDD LEDs) has been idle for [`Emulation::warp_boot_idle`]
     /// emulated seconds, then resume real-time pacing. Windowed sessions
@@ -2989,6 +2996,7 @@ impl Default for Config {
                 pacing_budget: PacingBudget::Cycles,
                 realtime_priority: false,
                 warp_speed: WarpSpeed::default(),
+                warp_input_yield: true,
                 warp_boot: false,
                 warp_boot_idle: 10.0,
                 warp_until: None,

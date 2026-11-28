@@ -22,6 +22,12 @@ for the earlier release notes.
   Scroll Lock, Print Screen, Pause, Menu, F13-F15 and keypad `=` on to the
   machine instead of dropping them, so a keyboard remap or a controller
   binding can use them as in the window.
+- Warp's drop to real-time speed while you hold a key or a mouse button can
+  be turned off, with **Warp Settings -> Yield to Input**, the launcher's
+  **Warp yields to input** row or `[emulation] warp_input_yield = false`, to
+  keep full warp while you click and type. While it is on, the first time
+  warp slows for your input after you switch it on, a message on screen says
+  so; before, warp seemed to stop working for no reason on a click (#1011).
 
 ## 1.3.0 - 2026-11-28
 

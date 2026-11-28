@@ -2052,6 +2052,13 @@ impl App {
         self.request_redraw();
     }
 
+    /// Whether an overlay message is on screen now.
+    pub(super) fn osd_showing(&self) -> bool {
+        self.osd
+            .as_ref()
+            .is_some_and(|osd| Instant::now() < osd.expires_at)
+    }
+
     /// The overlay text to draw this frame, or None when nothing is
     /// active. Expired overlays are dropped as a side effect.
     pub(super) fn active_osd_text(&mut self) -> Option<(String, bool)> {

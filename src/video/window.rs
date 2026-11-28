@@ -264,6 +264,11 @@ const HOST_MOUSE_COUNTS_PER_FRAME: i32 = 63;
 /// the hand, inside the guest's double-click window.
 const WARP_INPUT_YIELD_GRACE: std::time::Duration = std::time::Duration::from_millis(750);
 
+/// The on-screen note the first time warp yields to live input after it
+/// was engaged. Short enough for the narrowest display the message box is
+/// anchored to: the box does not wrap, and a longer line runs out of it.
+const WARP_INPUT_YIELD_HINT: &str = "Warp at 1x while you click or type";
+
 /// One port's controls currently held by `--joy-after` scripting.
 #[derive(Debug, Default, Clone, Copy)]
 struct AutoJoyHeld {
@@ -1574,6 +1579,14 @@ pub struct App {
     /// operator last touched a key or mouse button (see
     /// [`WARP_INPUT_YIELD_GRACE`]).
     warp_input_yield_until: Option<Instant>,
+    /// Whether warp yields to live input at all (`[emulation]
+    /// warp_input_yield`, Warp Settings -> Yield to Input). Off, warp keeps
+    /// its full speed through held keys and clicks.
+    warp_yields_to_input: bool,
+    /// Whether the on-screen hint naming the yield has been shown since warp
+    /// was last engaged: once per stretch of warp, so the slowdown is not a
+    /// mystery but the hint does not come back on every click.
+    warp_input_yield_hinted: bool,
     last_rendered_emulated_frame: Option<u64>,
     last_submitted_render_frame: Option<u64>,
     render_generation: u64,
@@ -3107,6 +3120,7 @@ impl App {
             .unwrap_or(crate::config::REWIND_DEFAULT_INTERVAL_FRAMES)
             .max(1);
         let rewind_armed = machine_config.emulation.rewind.unwrap_or(false);
+        let warp_yields_to_input = machine_config.emulation.warp_input_yield.unwrap_or(true);
         let autofire_hz = machine_config
             .input
             .autofire_hz
@@ -3266,6 +3280,8 @@ impl App {
             live_held_rawkeys: [false; 128],
             live_mouse_buttons: 0,
             warp_input_yield_until: None,
+            warp_yields_to_input,
+            warp_input_yield_hinted: false,
             last_rendered_emulated_frame: None,
             last_submitted_render_frame: None,
             render_generation: 0,
@@ -7719,6 +7735,7 @@ impl App {
         raw.emulation.rewind = Some(self.rewind_armed);
         raw.emulation.run_ahead_frames = Some(self.run_ahead_frames);
         raw.emulation.warp_speed = Some(self.warp_speed.label().to_ascii_lowercase());
+        raw.emulation.warp_input_yield = Some(self.warp_yields_to_input);
         raw.floppy.speed = Some(bus.floppy.speed_percent());
         raw.display.status_bar = Some(!crate::video::status_bar_hidden());
         raw.display.perf_overlay = Some(self.perf_overlay);

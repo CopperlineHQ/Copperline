@@ -3595,6 +3595,95 @@ fn warp_does_not_yield_to_scripted_keys() {
     assert!(!app.emu.warp_input_yield());
 }
 
+/// The yield can be turned off (`[emulation] warp_input_yield = false`,
+/// Warp Settings -> Yield to Input) by an operator who would rather keep
+/// full warp through their clicks and key presses than have held keys and
+/// double-clicks behave. Off, a live key leaves warp at full speed, and
+/// turning it off while a yield is in force ends that yield at once rather
+/// than after its grace.
+#[test]
+fn warp_input_yield_can_be_turned_off() {
+    use crate::video::menu::MenuAction;
+    let mut app = test_app();
+    app.warp_speed = WarpSpeed::X4;
+    assert!(app.warp_yields_to_input, "on by default");
+
+    app.handle_live_amiga_key_event(0x20, true);
+    app.update_warp_input_yield();
+    assert!(app.emu.warp_input_yield());
+
+    app.run_menu_action(MenuAction::ToggleWarpInputYield, None);
+    assert!(!app.warp_yields_to_input);
+    assert!(!app.emu.warp_input_yield(), "off ends the yield in force");
+    assert!(!app.emu.paced(), "warp itself stays on");
+    assert_eq!(app.warp_burst_plan(false), (4, None));
+    assert_eq!(
+        app.machine_config.emulation.warp_input_yield,
+        Some(false),
+        "kept for the next launch like the other warp settings"
+    );
+
+    app.handle_live_amiga_key_event(0x20, false);
+    app.handle_live_amiga_key_event(0x21, true);
+    app.update_warp_input_yield();
+    assert!(
+        !app.emu.warp_input_yield(),
+        "a live key no longer slows warp"
+    );
+
+    app.run_menu_action(MenuAction::ToggleWarpInputYield, None);
+    assert!(app.emu.warp_input_yield(), "back on, the held key yields");
+}
+
+/// From the operator's side warp yielding to their input looks like warp
+/// breaking (reported as such). The first yield after warp is engaged says
+/// what is happening on screen: once per stretch of warp, so it does not
+/// come back on every click, and never over a message already showing --
+/// the warp toggle's own, typically, since its shortcut's Cmd or Alt is a
+/// held Amiga key -- in which case it waits for the next yield.
+#[test]
+fn warp_input_yield_is_named_once_per_stretch_of_warp() {
+    fn yield_again(app: &mut super::App) {
+        app.warp_input_yield_until = Some(std::time::Instant::now());
+        app.update_warp_input_yield();
+        assert!(!app.emu.warp_input_yield());
+        app.note_live_input();
+        app.update_warp_input_yield();
+        assert!(app.emu.warp_input_yield());
+    }
+    fn osd(app: &mut super::App) -> Option<String> {
+        app.active_osd_text().map(|(text, _)| text)
+    }
+    let mut app = test_app();
+    app.osd = None;
+    yield_again(&mut app);
+    assert_eq!(osd(&mut app).as_deref(), Some(super::WARP_INPUT_YIELD_HINT));
+
+    app.osd = None;
+    yield_again(&mut app);
+    assert_eq!(osd(&mut app), None, "once per stretch of warp");
+
+    // Warp off and on again starts a new stretch, but the message already
+    // up keeps the screen and the hint waits for the next yield.
+    app.emu.set_paced(true);
+    app.update_warp_input_yield();
+    app.emu.set_paced(false);
+    app.show_osd("Warp speed on (Max)");
+    yield_again(&mut app);
+    assert_eq!(osd(&mut app).as_deref(), Some("Warp speed on (Max)"));
+    app.osd = None;
+    yield_again(&mut app);
+    assert_eq!(osd(&mut app).as_deref(), Some(super::WARP_INPUT_YIELD_HINT));
+}
+
+/// The message box does not wrap. A lores display autocropped to its 320
+/// pixels is 640 canvas pixels wide, less the box's margins and padding.
+#[test]
+fn warp_input_yield_hint_fits_a_cropped_lores_display() {
+    let available = 640 - 2 * 8 - 2 * 4;
+    assert!(crate::video::font::text_width(super::WARP_INPUT_YIELD_HINT, 2) <= available);
+}
+
 #[test]
 fn cycle_warp_speed_walks_the_levels() {
     let mut app = test_app();

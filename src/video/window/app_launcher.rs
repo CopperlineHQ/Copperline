@@ -1782,6 +1782,7 @@ impl App {
             r.window.set_maximized(cfg.maximized && !cfg.full_screen);
         }
         self.warp_speed = cfg.emulation.warp_speed;
+        self.warp_yields_to_input = cfg.emulation.warp_input_yield;
         // Reset the host joystick source to the new machine's configured
         // start-up mode (a previous live Cmd+J toggle does not carry over).
         self.joystick_input_mode = cfg.joystick_input_mode;

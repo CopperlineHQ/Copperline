@@ -1132,6 +1132,16 @@ fn missing_emulation_uses_defaults() -> Result<()> {
     assert!(cfg.emulation.power_on);
     assert_eq!(cfg.emulation.pacing_budget, PacingBudget::Cycles);
     assert_eq!(cfg.emulation.warp_speed, WarpSpeed::Max);
+    assert!(cfg.emulation.warp_input_yield);
+    Ok(())
+}
+
+#[test]
+fn warp_input_yield_can_be_turned_off() -> Result<()> {
+    let cfg = parse_config("[emulation]\nwarp_input_yield = false\n")?;
+    assert!(!cfg.emulation.warp_input_yield);
+    let cfg = parse_config("[emulation]\nwarp_input_yield = true\n")?;
+    assert!(cfg.emulation.warp_input_yield);
     Ok(())
 }
 

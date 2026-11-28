@@ -452,6 +452,7 @@ impl MachineSetup {
             pacing_budget: cfg.emulation.pacing_budget,
             realtime_priority: cfg.emulation.realtime_priority,
             warp: cfg.emulation.warp_speed,
+            warp_input_yield: cfg.emulation.warp_input_yield,
             run_ahead_frames: cfg.emulation.run_ahead_frames,
             warp_boot: cfg.emulation.warp_boot,
             warp_boot_idle: cfg.emulation.warp_boot_idle,
@@ -1124,6 +1125,9 @@ impl MachineSetup {
         }
         if self.warp != base.emulation.warp_speed {
             raw.emulation.warp_speed = Some(self.warp.label().to_ascii_lowercase());
+        }
+        if self.warp_input_yield != base.emulation.warp_input_yield {
+            raw.emulation.warp_input_yield = Some(self.warp_input_yield);
         }
         if self.run_ahead_frames != base.emulation.run_ahead_frames {
             raw.emulation.run_ahead_frames = Some(self.run_ahead_frames);

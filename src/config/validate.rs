@@ -172,6 +172,10 @@ impl TryFrom<RawConfig> for Config {
                 None => defaults.emulation.warp_speed,
                 Some(s) => parse_warp_speed(s)?,
             },
+            warp_input_yield: raw
+                .emulation
+                .warp_input_yield
+                .unwrap_or(defaults.emulation.warp_input_yield),
             warp_boot,
             warp_boot_idle: match raw.emulation.warp_boot_idle {
                 None => defaults.emulation.warp_boot_idle,

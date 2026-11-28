@@ -110,6 +110,13 @@ pacing_budget = "cycles"
 # Warp Limit or Cmd+Shift+W / Alt+Shift+W.
 # warp_speed = "max"
 
+# While warp is on, drop to real-time speed while a host key or a button on
+# the guest's mouse is held, and for 0.75 s after it is let go, so held keys
+# do not repeat and double-clicks still register. Scheduled and
+# control-protocol input never slows warp. Set false to keep warp at full
+# speed through live input. Also Warp Settings -> Yield to Input.
+# warp_input_yield = true
+
 # Warp boot: runs in unthrottled warp mode (audio muted) from power-on until
 # storage activity (floppy and hard drive) has been idle for `warp_boot_idle`
 # emulated seconds, then automatically returns to real-time speed. This is
