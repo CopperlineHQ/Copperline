@@ -7,7 +7,12 @@
 #   1. Builds the release binary for the requested MSVC target (x86-64 by
 #      default, ARM64 with -Target aarch64-pc-windows-msvc) with the pinned
 #      dependency graph. The CRT is statically linked (see .cargo/config.toml),
-#      so the bundle needs no Visual C++ Redistributable.
+#      so the bundle needs no Visual C++ Redistributable. With -Pgo the build
+#      is profile-guided, as a release's is: tools/pgo-build.sh, run under
+#      Git for Windows' bash, makes an instrumented build, trains it and
+#      builds again with the profile. That needs rustc's llvm-tools component
+#      (rustup component add llvm-tools) and takes about three times as
+#      long.
 #   2. Stages a folder holding copperline.exe, the copperline-ctl.exe
 #      control/debug-adapter client and the copperline-import-uae.exe config
 #      converter, with a sibling aros\ directory, which is the first location
@@ -18,7 +23,8 @@
 #      mirroring the AppImage/Homebrew version naming so release assets are
 #      self-describing.
 param(
-    [string]$Target = "x86_64-pc-windows-msvc"
+    [string]$Target = "x86_64-pc-windows-msvc",
+    [switch]$Pgo
 )
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
@@ -42,9 +48,46 @@ $zipPath = Join-Path $repoRoot "$stageName.zip"
 
 & (Join-Path $here "enable-clang.ps1") -Target $target
 
-Write-Host "==> Building release binary ($target)"
-cargo build --release --locked --target $target
-if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
+# Git for Windows' bash, for tools/pgo-build.sh. Not whichever bash is first
+# on PATH: System32\bash.exe is the WSL launcher. git.exe sits one or two
+# directories below the installation root, which has bin\bash.exe.
+function Find-GitBash {
+    $roots = @()
+    $git = Get-Command git -ErrorAction SilentlyContinue
+    if ($git) {
+        $dir = Split-Path -Parent $git.Source
+        for ($i = 0; $i -lt 3 -and $dir; $i++) {
+            $roots += $dir
+            $dir = Split-Path -Parent $dir
+        }
+    }
+    if ($env:ProgramFiles) { $roots += Join-Path $env:ProgramFiles "Git" }
+    foreach ($root in $roots) {
+        $candidate = Join-Path $root "bin\bash.exe"
+        if (Test-Path $candidate) { return $candidate }
+    }
+    throw "a profile-guided build needs Git for Windows for its bash; install it or build without -Pgo"
+}
+
+if ($Pgo) {
+    Write-Host "==> Building release binary ($target, profile-guided)"
+    $bash = Find-GitBash
+    # A checkout with core.autocrlf on gives the scripts CRLF line endings,
+    # which bash reads as part of each command.
+    foreach ($shellScript in @("tools\pgo-build.sh", "tools\pgo-train.sh")) {
+        if ((Get-Content -Raw $shellScript) -match "`r`n") {
+            throw "$shellScript has CRLF line endings; check out with core.autocrlf false, as .github/workflows/windows.yml does"
+        }
+    }
+    # Same output directory as the plain build below: the script names the
+    # target explicitly too. It builds every default binary, as cargo does.
+    & $bash "tools/pgo-build.sh" --target $target
+    if ($LASTEXITCODE -ne 0) { throw "tools/pgo-build.sh failed" }
+} else {
+    Write-Host "==> Building release binary ($target)"
+    cargo build --release --locked --target $target
+    if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
+}
 
 Write-Host "==> Staging $stageName"
 if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }

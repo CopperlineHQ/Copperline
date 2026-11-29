@@ -86,8 +86,8 @@ cargo build --release
 
 Run the resulting `target/release/copperline` binary. `--release` is a Cargo
 build option; unoptimized debug builds are too slow for real-time emulation.
-`tools/pgo-build.sh` builds with profile-guided optimisation, as the Linux
-and Apple Silicon release builds are; see the
+`tools/pgo-build.sh` builds with profile-guided optimisation, as the
+release packages are; see the
 [getting-started guide](docs/guide/getting-started.md#profile-guided-builds).
 
 Dependencies:

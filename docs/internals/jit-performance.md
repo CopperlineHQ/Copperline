@@ -142,14 +142,14 @@ would hide the performance effect that required the refresh.
 
 ## Profile-guided release builds
 
-The Linux AppImage's binaries and the arm64 slice of the macOS disk image
-are built with profile-guided optimisation (PGO) by `tools/pgo-build.sh`:
-an instrumented build of the emulator
+The Linux, macOS and Windows release packages are built with
+profile-guided optimisation (PGO) by `tools/pgo-build.sh`: an instrumented
+build of the emulator
 (`-Cprofile-generate`), training runs of it, and then the release build
 with the merged profile (`-Cprofile-use`). The
 [getting-started guide](../guide/getting-started.md#profile-guided-builds)
-has the command; `RELEASE.md` lists which packages use it and why the
-others do not yet.
+has the command; `RELEASE.md` lists which packages use it, which workflow
+runs take that path, and what has not been run yet.
 
 PGO suits this program. The precise core's host time is spread thinly
 across the chip-bus code, with no line above about 1%, so there is no hot
@@ -183,9 +183,20 @@ build.
 The instrumented binary runs at about the speed of the machine it emulates
 (a plain release build is several times faster), which is what bounds the
 set: 50 runs that take about four minutes, four at a time, on the machine
-measured below. The instrumented build takes about half as long again as a
-plain release build and the final build the same as one, so the whole
-script costs a little over twice a plain build.
+measured below, and just under nine on a hosted Linux runner. The
+instrumented build takes one and a half to two times as long as a plain
+release build (28 minutes on that runner, where a plain build takes 15)
+and the final build a little longer than a plain one, so the whole script
+costs about three plain builds.
+
+The final build is longer than a plain one because it links its binaries
+two at a time. Under fat LTO each binary's link loads the whole library:
+about 8 GB for the emulator and nearly as much for the smallest tool. With
+four linking at once a plain build peaks at 17 GB and a profile-guided one
+at 21 GB, and a hosted Linux runner has 16 GB and 4 GB of swap: the plain
+build fits and the profile-guided one was killed. Two at a time peak at
+15 GB, measured inside a 16 GB limit. `PGO_LINK_JOBS` sets how many link
+together.
 
 The profile is merged with `llvm-profdata merge --sparse`, which leaves out
 functions that never ran. Given a record of all-zero counts, the compiler
@@ -254,10 +265,10 @@ rustc 1.96.0 (between -4% for Inside the Machine and -38% for Frontier)
 and -21.5% on an Intel Core i5-1038NG7 with rustc 1.99.1; the Intel build
 predates the switch to `--sparse`. On the M5 the script took 24 minutes
 where a plain build of the same three binaries took 9.5, and its largest
-process was no larger than the plain build's (10.5 GB resident in both),
-so it needs no more memory of a build machine than the release build
-already does. The release's arm64 slice is built this way; its x86-64
-slice is not, for the reason `RELEASE.md` gives.
+process was no larger than the plain build's (10.5 GB resident in both).
+The x86-64 slice builds the same way on Apple Silicon, cross-compiled with
+the instrumented binary training under Rosetta: 26 minutes on the M5,
+about three of them training. The Windows builds have not been measured.
 
 ### Checking that nothing emulated changed
 
@@ -267,26 +278,33 @@ the same emulated instant with `--save-state-after` and
 `--dump-frames`, then compare:
 
 ```sh
-cmp -l plain.clstate pgo.clstate | wc -l    # 1: the header's save time
-diff -rq plain-frames pgo-frames            # no output
+python3 tools/compare-states.py plain.clstate pgo.clstate   # exit status 0
+diff -rq plain-frames pgo-frames                            # no output
 ```
 
-A save state's cleartext header holds the host time it was written
-(`saved_at_unix`), so two runs differ in that field's low byte or bytes and
-nowhere else. Give both runs the same paths, because a state records the
-path of an inserted disk image, and boot without `--run` or a `[[filesys]]`
-mount, which put host paths and file times into guest memory. When a run
-under the JIT differs, compare the plain build with itself on an idle
-machine before blaming the profile; the frame and slice counts in each
-run's `emu stats` log line say whether two runs took the same path.
+Two such states are not byte-identical: the clear-text `META` chunk holds
+the host time the state was written, `saved_at_unix`. Counting the bytes
+`cmp` reports is not a check, because one differing byte could as well be
+machine state when both saves fall in the same second, and the time itself
+differs in several bytes across a carry. `tools/compare-states.py` removes
+that one value and compares everything else, lengths included: the header,
+the machine descriptor, the rest of the metadata and the compressed machine
+body. It prints which part differs and where.
+
+Give both runs the same paths, because a state records the path of an
+inserted disk image, and boot without `--run` or a `[[filesys]]` mount,
+which put host paths and file times into guest memory. When a run under
+the JIT differs, compare the plain build with itself on an idle machine
+before blaming the profile; the frame and slice counts in each run's
+`emu stats` log line say whether two runs took the same path.
 
 For the build measured above the comparison was made on eight runs: State
 of the Art and the flight sequence on the A500, Hamazing, Frontier, Inside
 the Machine and the flight sequence under the JIT, and AROS boots on an
-A500 and an A1200. Each state differed from the plain build's in that one
-byte, and all four dumped frames of each run were byte-identical. The six
-title runs were compared the same way between the plain and PGO arm64
-builds the script made on macOS, with the same result.
+A500 and an A1200. Every state matched the plain build's, and all four
+dumped frames of each run were byte-identical. The six title runs were
+compared the same way between the plain and PGO arm64 builds the script
+made on macOS, with the same result.
 
 ### Measuring it again
 

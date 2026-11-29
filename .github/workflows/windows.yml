@@ -19,6 +19,14 @@ name: Windows
 # SignPath inside the build job (the executables in the ZIP first, then the
 # installer built from that signed ZIP), so every check downstream runs
 # against the signed bytes that get released; see RELEASE.md "Code signing".
+#
+# A v* tag and a manual run build the packages with profile-guided
+# optimisation (build-zip.ps1 -Pgo, which runs tools/pgo-build.sh under Git
+# Bash): an instrumented build, training runs that need only files in this
+# repository, then the build that ships. That is about three times the build,
+# so branch and pull request runs stay plain release builds and keep their
+# cache; the AppImage workflow takes the profile-guided path on every run
+# and is where a change that breaks the training shows up first.
 on:
   push:
     branches: [main, v1]
@@ -74,7 +82,9 @@ concurrency:
 # and crowd out the shared entries when several matrices run together.
 jobs:
   build:
-    timeout-minutes: 120
+    # Room for a release's profile-guided build and its two signing
+    # requests, each of which can wait an hour for approval.
+    timeout-minutes: 300
     name: Build Windows packages (${{ matrix.arch }})
     # Compiles the release binary and packages the portable ZIP and installer;
     # the sibling test-bins job compiles the test executables in parallel on
@@ -118,13 +128,27 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
+          # llvm-profdata from the same LLVM as rustc, to merge the training
+          # profiles of a profile-guided build.
+          components: llvm-tools
       - uses: Swatinem/rust-cache@v2
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          # Only a push saves it: a manual run on main is profile-guided,
+          # and its crates would be of no use to the plain builds.
+          save-if: ${{ github.ref == 'refs/heads/main' && github.event_name == 'push' }}
           key: windows-zip-${{ matrix.target }}
       - name: Build release zip
         shell: pwsh
-        run: packaging/windows/build-zip.ps1 -Target ${{ matrix.target }}
+        env:
+          # What ships is profile-guided: release tags, and manual runs,
+          # which attach to a release or try this path on a branch.
+          COPPERLINE_PGO: ${{ (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch') && '1' || '0' }}
+        run: |
+          if ($env:COPPERLINE_PGO -eq "1") {
+            packaging/windows/build-zip.ps1 -Target ${{ matrix.target }} -Pgo
+          } else {
+            packaging/windows/build-zip.ps1 -Target ${{ matrix.target }}
+          }
       - name: Locate artifact
         id: artifact
         shell: pwsh

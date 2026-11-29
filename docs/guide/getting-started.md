@@ -170,13 +170,14 @@ are too slow for real-time emulation.
 
 ### Profile-guided builds
 
-The Linux AppImage and the Apple Silicon slice of the macOS disk image are
-built with profile-guided optimisation (PGO): the compiler arranges the
-emulator's hot paths from execution counts measured on a running copy
-instead of from static guesses. The emulated machine is identical; the
-host CPU cost is a fifth to a quarter lower (see
+The released Linux, macOS and Windows packages are built with
+profile-guided optimisation (PGO): the compiler arranges the emulator's hot
+paths from execution counts measured on a running copy instead of from
+static guesses. The emulated machine is identical; the host CPU cost is a
+fifth to a quarter lower (see
 [the measurements](../internals/jit-performance.md#profile-guided-release-builds)).
-To build the same way from source, on Linux or macOS:
+To build the same way from source, on Linux or macOS, or under Git Bash on
+Windows:
 
 ```sh
 rustup component add llvm-tools
@@ -185,14 +186,13 @@ tools/pgo-build.sh
 
 The binaries land in `target/<host-triple>/release/`, not `target/release/`,
 because the script names the target explicitly. It builds twice with
-training runs in between, so it takes a little over twice as long as a
-plain release build. The training boots the bundled AROS ROM, some of the
+training runs in between, and the instrumented build is the slower of the
+two, so it takes about three times as long as a plain release build. The training boots the bundled AROS ROM, some of the
 `timing-test` probes and a guest test program, and needs no Kickstart or
-disk image. It needs `bash`
-and `python3`, and the `llvm-profdata` from rustc's own `llvm-tools`
-component: a distribution's copy from a different LLVM release rejects the
-profile. Arguments are passed on to `cargo build`, so the feature
-selections below work the same way.
+disk image. It needs `bash` and the `llvm-profdata` from rustc's own
+`llvm-tools` component: a distribution's copy from a different LLVM
+release rejects the profile. Arguments are passed on to `cargo build`, so
+the feature selections below work the same way.
 
 (cargo-features)=
 ### Cargo features

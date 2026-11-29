@@ -43,17 +43,18 @@ for the earlier release notes.
 
 ### Changed
 
-- The Linux AppImage and the Apple Silicon half of the macOS disk image
-  are built with profile-guided optimisation and need less host CPU for
-  the same emulation: about a fifth less on Linux (between 10% and 26%
-  fewer host cycles on eight runs of real titles) and about a quarter less
-  on Apple Silicon (docs/internals/jit-performance.md, "Profile-guided
-  release builds"). The emulated machine is unchanged: a save state from
-  the new build matches one from a plain build of the same source in every
-  byte but the time it was saved. `tools/pgo-build.sh` makes the same
-  build from source (docs/guide/getting-started.md, "Profile-guided
-  builds"). The Intel half of the macOS disk image, the Windows packages
-  and the libretro cores are built as before.
+- Release builds for Linux, macOS and Windows are made with
+  profile-guided optimisation and need less host CPU for the same
+  emulation. Measured on eight runs of real titles: about a fifth less on
+  Linux x86-64 (between 10% and 26% fewer host cycles), about a fifth less
+  on an Intel Mac and over a quarter less on Apple Silicon
+  (docs/internals/jit-performance.md, "Profile-guided release builds").
+  The Windows builds are made the same way and have not been measured.
+  The emulated machine is unchanged: a save state from the new build
+  matches one from a plain build of the same source in everything but the
+  time it was saved. `tools/pgo-build.sh` makes the same build from source
+  (docs/guide/getting-started.md, "Profile-guided builds"). The libretro
+  cores and the Homebrew formula are built as before.
 
 ## 1.3.0 - 2026-11-28
 
