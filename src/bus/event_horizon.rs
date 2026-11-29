@@ -69,6 +69,17 @@ impl Bus {
     /// also stops at the frame wrap and the display-start snapshot line,
     /// and a JIT batch at the end of the scanline.
     pub(crate) fn cpu_event_horizon(&self) -> EventHorizon {
+        self.cpu_event_horizon_before(None)
+    }
+
+    /// [`Self::cpu_event_horizon`] for a caller that takes the minimum of
+    /// the result and `before` colour clocks. An event at or past `before`
+    /// cannot change that minimum, so a source whose search costs time in
+    /// proportion to the distance may stop looking there and report either
+    /// nothing or a time not earlier than `before`. Every event earlier
+    /// than `before` is reported exactly as the unbounded horizon reports
+    /// it.
+    pub(crate) fn cpu_event_horizon_before(&self, before: Option<u32>) -> EventHorizon {
         let mut horizon = EventHorizon {
             cck: None,
             exact: true,
@@ -85,7 +96,7 @@ impl Bus {
         // An interrupt already latched in INTREQ but still inside its
         // IPL-pin recognition pipe is invisible to the CPU right now.
         horizon.bound(self.next_irq_visible_cck());
-        horizon.bound(self.next_copper_wakeup_cck());
+        horizon.bound(self.next_copper_wakeup_cck_before(before));
         horizon.bound(self.next_blitter_completion_cck());
         horizon.bound(self.next_blitter_irq_cck());
         horizon.bound(self.next_audio_irq_cck());
@@ -167,6 +178,89 @@ mod tests {
         let before = bus.cpu_event_horizon();
         bus.attach_devices(vec![BoardDevice::Z3660(crate::z3660::Z3660::new())]);
         assert_eq!(bus.cpu_event_horizon(), before);
+    }
+
+    /// Beam positions before, on and after the lines the waits below name,
+    /// across the low-byte wrap at line $100 and at the end of a line.
+    const BEAMS: [(u32, u32); 8] = [
+        (0x10, 0x00),
+        (0x4F, 0xD0),
+        (0x50, 0x10),
+        (0x50, 0x30),
+        (0x50, 0xDE),
+        (0x51, 0x00),
+        (0x100, 0x20),
+        (0x137, 0xE0),
+    ];
+
+    /// WAITs with a full mask, a horizontal-only mask, a masked horizontal
+    /// and a masked vertical position.
+    fn copper_waits() -> [CopperWait; 6] {
+        [
+            CopperWait::new(0x5021, 0xFFFE),
+            CopperWait::new(0x2C01, 0xFFFE),
+            CopperWait::new(0xFC01, 0xFFFE),
+            CopperWait::new(0x0029, 0x80FE),
+            CopperWait::new(0x5021, 0xFFF0),
+            CopperWait::new(0x8001, 0x7FFE),
+        ]
+    }
+
+    #[test]
+    fn a_bounded_copper_wait_search_finds_every_nearer_position() {
+        let mut bus = horizon_bus();
+        for (vpos, hpos) in BEAMS {
+            bus.agnus.vpos = vpos;
+            bus.agnus.hpos = hpos;
+            for wait in copper_waits() {
+                let exact = bus.cck_until_copper_wait_position(wait);
+                for before in [1, 2, 16, 64, 227, 1000, 100_000] {
+                    let bounded = bus.cck_until_copper_wait_position_before(wait, Some(before));
+                    match exact {
+                        Some(cck) if cck < before => assert_eq!(
+                            bounded,
+                            Some(cck),
+                            "beam {vpos:#x},{hpos:#x} {wait:?} before {before}"
+                        ),
+                        _ => assert!(
+                            bounded.is_none_or(|cck| cck >= before),
+                            "beam {vpos:#x},{hpos:#x} {wait:?} before {before}: {bounded:?}"
+                        ),
+                    }
+                }
+            }
+        }
+    }
+
+    /// A JIT batch ends at the batch ceiling or the end of the line at the
+    /// latest, so its horizon searches for the Copper's wake-up no further
+    /// than that. The result is the full horizon cut at those two.
+    #[test]
+    fn the_jit_horizon_is_the_full_horizon_cut_at_the_line_and_the_ceiling() {
+        let mut bus = horizon_bus();
+        bus.agnus.dmacon = DMACON_DMAEN | DMACON_COPEN;
+        for (vpos, hpos) in BEAMS {
+            bus.agnus.vpos = vpos;
+            bus.agnus.hpos = hpos;
+            for wait in copper_waits() {
+                bus.copper.wait(wait);
+                let full = [
+                    Some(JIT_BATCH_CEILING_CCK),
+                    bus.cpu_event_horizon().cck,
+                    bus.agnus.cck_until_line_ticks(1),
+                ]
+                .into_iter()
+                .flatten()
+                .min()
+                .unwrap_or(1)
+                .max(1);
+                assert_eq!(
+                    bus.jit_event_horizon_cck(),
+                    full,
+                    "beam {vpos:#x},{hpos:#x} {wait:?}"
+                );
+            }
+        }
     }
 
     #[test]

@@ -183,7 +183,11 @@ The timing contract is deliberately approximate
   interrupt's recognition latency; then at the end of the scanline, and in
   any case within 64 colour clocks. The budget converts that horizon to instructions with both
   fractional clock carries, so a batch overshoots it by at most one
-  instruction;
+  instruction. Because the batch ends at the end of the line or 64 colour
+  clocks on at the latest, the horizon it asks for
+  (`Bus::cpu_event_horizon_before`) stops looking for the Copper's
+  wake-up there: a `WAIT` for a position further down the frame is
+  otherwise searched for line by line at the start of every batch;
 - inside such a batch the core reports each completed instruction through
   `AddressBus::batch_boundary`, which only records the count: no device
   advances while the batch runs from local memory. Because it runs before

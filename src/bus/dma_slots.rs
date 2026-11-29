@@ -1743,6 +1743,18 @@ impl Bus {
     }
 
     pub(super) fn cck_until_copper_wait_position(&self, wait: CopperWait) -> Option<u32> {
+        self.cck_until_copper_wait_position_before(wait, None)
+    }
+
+    /// [`Self::cck_until_copper_wait_position`] for a caller that ignores a
+    /// position at or past `before` colour clocks: the search stops there,
+    /// and then reports nothing. A position nearer than `before` is found
+    /// and reported exactly as the unbounded search reports it.
+    pub(super) fn cck_until_copper_wait_position_before(
+        &self,
+        wait: CopperWait,
+        before: Option<u32>,
+    ) -> Option<u32> {
         if wait.is_end_of_list() {
             return None;
         }
@@ -1752,14 +1764,15 @@ impl Bus {
 
         let line_cck = self.agnus.current_line_cck();
         if wait.compare_mask() == 0xFFFE {
-            return self.cck_until_full_mask_copper_wait(wait);
+            return self.cck_until_full_mask_copper_wait(wait, before);
         }
 
         let mut vpos = self.agnus.vpos;
         let mut hpos = self.agnus.hpos;
         let frame_lines = self.agnus.current_frame_lines();
         let frame_cck = frame_lines.saturating_mul(line_cck);
-        for delta in 1..=frame_cck {
+        let last = before.map_or(frame_cck, |before| frame_cck.min(before));
+        for delta in 1..=last {
             hpos += 1;
             if hpos >= line_cck {
                 hpos = 0;
@@ -1775,7 +1788,11 @@ impl Bus {
         None
     }
 
-    pub(super) fn cck_until_full_mask_copper_wait(&self, wait: CopperWait) -> Option<u32> {
+    pub(super) fn cck_until_full_mask_copper_wait(
+        &self,
+        wait: CopperWait,
+        before: Option<u32>,
+    ) -> Option<u32> {
         // The comparator's horizontal input runs two color clocks ahead of
         // the beam, so a sleeping full-mask wait releases two color clocks
         // before its masked horizontal target (see
@@ -1791,6 +1808,11 @@ impl Bus {
             } else {
                 self.agnus.cck_until_line_ticks(line_delta)?
             };
+            // Later lines start later still: nothing nearer than `before`
+            // is left to find.
+            if before.is_some_and(|before| line_start_delta >= before) {
+                return None;
+            }
             let target_line_cck = self.line_cck_after_lines(line_delta);
 
             if line_delta == 0 {

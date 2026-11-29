@@ -31,6 +31,10 @@ for the earlier release notes.
   the host time for the first 32 seconds of *Inside the Machine* by
   55–60% across three test machines. Polls of custom and CIA registers
   still synchronize with the hardware on every read.
+- A JIT batch no longer searches the rest of the frame for the Copper's
+  next wake-up before it starts. A batch ends within 64 colour clocks or
+  at the end of the line, so the search stops there. Emulated behaviour
+  is unchanged.
 - Beam advancement and Copper DMA slots do less work per colour clock.
   With the precise CPU, this cut host time for the first 60 seconds of
   *State of the Art* on an A500 by 2.8–4.6% on the two Intel hosts tested.
