@@ -841,6 +841,7 @@ impl App {
         let rows = self.deinterlacer.output_rows();
         let width = self.deinterlacer.output_width();
         let active = rows * width;
+        self.rtg_present_dims = None;
         self.present_fb.resize(active, 0);
         self.present_fb
             .copy_from_slice(&self.deinterlacer.output()[..active]);
@@ -878,7 +879,9 @@ impl App {
         // state load, a new machine): the GIF clip ring cannot span one,
         // and a new machine may pick another clip rate, so it is rebuilt
         // on the next presented frame.
+        self.drain_recording_renders();
         self.clip_ring = None;
+        self.rtg_fb.valid = false;
         self.render_generation = self.render_generation.wrapping_add(1);
         self.last_rendered_emulated_frame = None;
         self.last_submitted_render_frame = None;
@@ -983,6 +986,7 @@ impl App {
                     Ok(result) => result,
                     Err(_) => {
                         self.render_worker = None;
+                        self.discard_missing_recording_frames();
                         return rendered;
                     }
                 },
@@ -991,12 +995,23 @@ impl App {
                     Err(TryRecvError::Empty) => return rendered,
                     Err(TryRecvError::Disconnected) => {
                         self.render_worker = None;
+                        self.discard_missing_recording_frames();
                         return rendered;
                     }
                 },
                 None => return rendered,
             };
-            rendered |= self.apply_threaded_render_result(result);
+            // Retire the audio with its job, even if a generation change
+            // discarded the render. That interval held the displayed picture.
+            let audio = self.recording_audio.pop_front_if(|audio| {
+                audio.generation == result.generation
+                    && audio.emulated_frame == result.emulated_frame
+            });
+            let applied = self.apply_threaded_render_result(result);
+            if let Some(audio) = audio {
+                self.record_presented_picture(audio.samples);
+            }
+            rendered |= applied;
             if wait {
                 return rendered;
             }
@@ -1039,6 +1054,13 @@ impl App {
             .send(job);
         match send_result {
             Ok(()) => {
+                if let Some(samples) = self.take_recording_frame_audio() {
+                    self.recording_audio.push_back(RecordingFrameAudio {
+                        generation: self.render_generation,
+                        emulated_frame,
+                        samples,
+                    });
+                }
                 self.last_submitted_render_frame = Some(emulated_frame);
             }
             Err(job) => {
@@ -1046,6 +1068,7 @@ impl App {
                 self.render_recycle_fb = job.presentation_fb;
                 self.render_recycle_input = Some(job.input);
                 self.render_worker = None;
+                self.discard_missing_recording_frames();
                 rendered |= self.render_emulated_frame_sync();
             }
         }
@@ -1068,9 +1091,8 @@ impl App {
     }
 
     /// Present the RTG board frame when one is driving the display: the
-    /// board frame (own resolution) is scaled horizontally into the
-    /// FB_WIDTH-stride presentation buffer, and the shared vertical scaling
-    /// maps its rows to the output height. Returns `None` when no RTG board
+    /// window samples native pixels directly. Captures build the
+    /// FB_WIDTH-stride picture on demand. Returns `None` when no RTG board
     /// is active (native chipset presentation as usual).
     pub(super) fn render_rtg_frame_if_active(&mut self) -> Option<bool> {
         if !self.emu.bus().rtg_active() {
@@ -1080,23 +1102,21 @@ impl App {
         if !should_render_emulated_frame(self.last_rendered_emulated_frame, emulated_frame) {
             return Some(false);
         }
-        let mut rtg = std::mem::take(&mut self.rtg_fb);
-        let mut present = std::mem::take(&mut self.present_fb);
-        let composed = compose_rtg_present(self.emu.bus(), &mut rtg, &mut present);
-        self.rtg_fb = rtg;
-        self.present_fb = present;
+        self.drain_recording_renders();
+        let chipset_pending = self.last_submitted_render_frame != self.last_rendered_emulated_frame;
+        if !self.emu.bus_mut().take_rtg_scanout_dirty()
+            && self.rtg_present_dims.is_some()
+            && self.rtg_fb.valid
+            && !chipset_pending
+        {
+            self.last_rendered_emulated_frame = Some(emulated_frame);
+            self.last_submitted_render_frame = Some(emulated_frame);
+            self.record_synchronous_frame();
+            return Some(true);
+        }
+        let (native_w, native_h) = self.rtg_fb.update(self.emu.bus())?;
         self.note_present_fb_changed();
-        let Some((rows, native_w, native_h)) = composed else {
-            // rtg_active() is true but the frame did not compose (e.g. MODE
-            // set before ORIG_RES): fall back to the chipset render rather
-            // than freezing on the stale frame.
-            self.rtg_present_dims = None;
-            return None;
-        };
-        // The native frame stays in `rtg_fb`; the window presents it at full
-        // resolution through the RTG texture, while `present_fb` keeps the
-        // FB_WIDTH version the screenshot path reads.
-        if self.rtg_present_dims.is_none() {
+        if self.rtg_present_dims.is_none() || chipset_pending {
             // Entering RTG is a presentation discontinuity. Advance the
             // generation so the render worker clears its chipset repeated-
             // frame and deinterlace history before native output resumes;
@@ -1110,12 +1130,13 @@ impl App {
         }
         self.rtg_present_dims = Some((native_w, native_h));
         self.main_presentation_dirty = true;
-        self.present_rows = rows;
+        self.present_rows = native_h as usize;
         self.present_width = FB_WIDTH;
         self.present_tv_aperture_rows = None;
         self.present_programmable = false;
         self.last_rendered_emulated_frame = Some(emulated_frame);
         self.last_submitted_render_frame = Some(emulated_frame);
+        self.record_synchronous_frame();
         Some(true)
     }
 
@@ -1248,6 +1269,7 @@ impl App {
         self.rtg_present_dims = None;
         self.last_rendered_emulated_frame = Some(emulated_frame);
         self.last_submitted_render_frame = Some(emulated_frame);
+        self.record_synchronous_frame();
         true
     }
 }

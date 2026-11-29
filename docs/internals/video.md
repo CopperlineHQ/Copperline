@@ -618,16 +618,14 @@ Denise after painting, but the threaded path treats those bits as diagnostic
 render output and records only the returned render timing on the main
 thread.
 
-The render worker paints CPU buffers only. The main thread composes the
-newest completed presentation buffer into the texture image (the TV
-aperture or full-overscan copy, the tint, panels and overlays; the status
-bar, menu and configuration screen are egui's, painted by the worker over
-the passes) and hands that image to a second worker, `copperline-present`,
-which owns the GPU side of the window (the `pixels` surface and the
-scaler, CRT, bezel and sticker passes: `Gpu` in `window.rs`). The worker
-uploads the image, draws the passes and presents, so the main thread's
-redraw ends at hand-off rather than at the surface's vsync wait -- on a
-host that falls short of real time, that wait would otherwise stall the
+The render worker returns a chipset picture to the main thread. A second
+worker, `copperline-present`, owns the GPU surface, textures and shader
+passes. For an unobstructed chipset picture it either samples the picture
+directly with the scaler or composes the display rows for CRT, bezel, tint
+and the recording badge. Each job carries the geometry of its own frame.
+The main thread can still compose a frame with an open panel, OSD or
+performance overlay. The worker uploads the textures, paints egui and
+presents. This keeps an ordinary surface vsync wait off the
 emulation loop every frame. Up to two frames are in flight
 (`PRESENT_FRAMES_IN_FLIGHT`); a third redraw waits for the next pass.
 Everything the passes need (scaler draws, CRT uniforms, the RTG rect) is
@@ -636,10 +634,19 @@ winit's pre-present hint after the draw and before the present, as the
 main thread does, except on macOS, where every winit window method waits
 on the main thread and the hint is a no-op anyway.
 
+RTG board writes and resets invalidate the desktop scanout. The window
+keeps the last native pixels across quiet fields, including fields that a
+recording must count. Changed frames travel to the present worker in
+shared immutable storage. A chrome redraw can reuse the uploaded board
+texture. The 716-column image used by captures is sampled on demand.
+If a board cannot supply pixels during a mode change, captures retain the
+last complete RTG picture until another frame is presented.
+The scanout cache belongs to the host and is invalidated on restore.
+
 The GPU side comes home for the operations that need the main thread:
 surface and texture resizes, present-mode and shader changes, and any
-frame carrying the RTG board's texture upload or the inspector's egui
-paint, which still present synchronously (`Render::gpu_mut` reclaims it,
+frame carrying the inspector's egui paint or an output screenshot,
+which still present synchronously (`Render::gpu_mut` reclaims it,
 waiting out a frame in flight). The worker shares the window with the
 main thread but never owns the last reference to it. On macOS a winit
 window dropped off the main thread dispatches its drop to the main thread
@@ -1957,14 +1964,17 @@ the `flate2` crate -- and 16-bit stereo PCM at the 44.1 kHz mixer rate.
 the encoder and the AVI muxer, and its unit tests round-trip the stream
 through a reference decoder.
 
-Capture is locked to the emulated timeline, not the host clock. Paula
-carries an optional capture tap that collects every mixed stereo frame
-(before the master output volume); the window drains it once per
-emulated frame and, when the frame loop completed a new emulated frame,
-waits for the matching presentation buffer before scaling it to the capture
-canvas height with the source-row `scale_y_into` (a 35 ns canvas is first
-averaged down to `FB_WIDTH`). Unlike screenshots and GIF clips, a recording
-keeps the whole presentation buffer rather than the TV aperture crop. At
+Each render submission drains Paula's capture tap for that emulated
+interval. The frontend matches each render result to its audio by render
+generation and emulated frame number. If a generation change discards the
+result, the recording holds the displayed picture for that audio interval.
+The picture and audio enter an ordered two-slot queue. The recording
+worker scales to the capture canvas, encodes ZMBV and writes PCM. A
+repeated picture reuses the last scaled image with the new interval's
+audio. A full queue applies backpressure. Stopping
+drains outstanding renders and writes the final audio tail before the AVI
+is closed. Recordings use the whole presentation buffer, including
+pair-averaging a 35 ns canvas down to `FB_WIDTH`. At
 finish the AVI's video rate/scale is patched from the exact
 frames-to-audio-samples ratio, so a nominal "50 fps" label never drifts
 against PAL's true field rate and warp-speed captures play back at normal

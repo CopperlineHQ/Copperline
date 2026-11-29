@@ -18,19 +18,21 @@ pub const fn rgba(r: u32, g: u32, b: u32) -> u32 {
     0xFF00_0000 | (b << 16) | (g << 8) | r
 }
 
-/// Compose the active RTG board frame (Z3660 scanout). The board frame lands
-/// in `scratch` at its native resolution; `out` gets an FB_WIDTH-stride copy
-/// (nearest, one output row per board row) for the screenshot path, which
-/// reads the shared presentation buffer. Returns
-/// `(present_rows, native_w, native_h)`, or `None` while no RTG board drives
-/// the display. The window presents the native `scratch` frame directly (see
-/// [`crate::video::window`]); `out` exists only for the screenshot path.
+/// Compose the selected board at native resolution in `scratch` and write
+/// its FB_WIDTH-stride capture image into `out`. Return the capture rows
+/// and native dimensions, or `None` when the chipset supplies the picture.
 pub fn compose_rtg_present(
     bus: &crate::bus::Bus,
     scratch: &mut Vec<u32>,
     out: &mut Vec<u32>,
 ) -> Option<(usize, u32, u32)> {
     let (w, h) = bus.rtg_frame(scratch)?;
+    scale_rtg_capture(scratch, w, h, out);
+    Some((h as usize, w, h))
+}
+
+/// Sample the centres of the capture columns from native board pixels.
+pub fn scale_rtg_capture(scratch: &[u32], w: u32, h: u32, out: &mut Vec<u32>) {
     let (w, h) = (w as usize, h as usize);
     out.clear();
     out.resize(h * FB_WIDTH, 0xFF00_0000);
@@ -45,7 +47,6 @@ pub fn compose_rtg_present(
             *px = src[(2 * x + 1) * w / (2 * FB_WIDTH)];
         }
     }
-    Some((h, w as u32, h as u32))
 }
 
 pub const STANDARD_PAL_VISIBLE_WIDTH: usize = 320 * 2;

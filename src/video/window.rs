@@ -2,8 +2,8 @@
 
 //! winit + pixels integration. The emulator core runs synchronously on the
 //! main thread inside `about_to_wait`; by default a worker renders the
-//! completed frame while the main thread advances the next frame. winit and
-//! wgpu presentation stay on the main thread.
+//! completed frame while the main thread advances the next frame. Window events
+//! stay on the main thread. A second worker owns ordinary GPU presentation.
 
 use super::deinterlace::{Deinterlacer, OUT_HEIGHT};
 #[cfg(feature = "game-library")]
@@ -1331,8 +1331,8 @@ pub struct App {
     /// path.
     deinterlace: bool,
     phosphor: f32,
-    /// Active presentation buffer, already deinterlaced/line-doubled and
-    /// post-processed. The first `present_rows * FB_WIDTH` pixels are valid.
+    /// Post-processed chipset pixels. For native chipset output the first
+    /// `present_rows * present_width` pixels are valid. RTG uses `rtg_fb`.
     present_fb: Vec<u32>,
     present_rows: usize,
     /// Pixels per `present_fb` row: FB_WIDTH classically, twice that for
@@ -1367,9 +1367,8 @@ pub struct App {
     /// buffer at their native height, so neither the CRT pass nor its
     /// two-rows-per-line count applies to them.
     present_programmable: bool,
-    /// Scratch for composing an RTG board frame (Z3660 scanout); reused
-    /// across frames to avoid a per-frame allocation.
-    rtg_fb: Vec<u32>,
+    /// Current board pixels, shared with GPU and recording jobs.
+    rtg_fb: RtgPixels,
     /// Native (width, height) of the RTG frame in `rtg_fb` when the last
     /// presented frame was RTG; `None` when the chipset drives the display.
     /// The draw path uploads `rtg_fb` to the RTG texture when set.
@@ -1794,7 +1793,7 @@ pub struct App {
     tint: crate::config::Tint,
     /// Luma-indexed colour table for `tint`; `None` when the tint is off,
     /// which skips the pass entirely.
-    tint_lut: Option<Box<[u32; 256]>>,
+    tint_lut: Option<Arc<[u32; 256]>>,
     /// Open the window fullscreen when it is first created ([display]
     /// full_screen). Applied once in `resumed`; the runtime toggle takes over
     /// after that.
@@ -1994,7 +1993,7 @@ pub struct App {
     /// or None when not recording. Frames and the matching mixer audio are
     /// appended on emulated-frame boundaries, so captures stay in sync
     /// even under warp or host stutter.
-    recorder: Option<crate::recorder::VideoRecorder>,
+    recorder: Option<recording::Recording>,
     /// The MP4 the active recording becomes when it stops (it is captured
     /// into an AVI beside it first); None for an AVI recording.
     recording_mp4: Option<PathBuf>,
@@ -2009,12 +2008,8 @@ pub struct App {
     /// Windows for the video-slot card's own outputs (the Video Toaster's
     /// Preview and Program monitors).
     card_monitors: card_monitors::CardMonitors,
-    /// Scratch presentation-scaled framebuffer for the recorder (same
-    /// vertical resample as screenshots).
-    record_fb: Vec<u32>,
-    /// Scratch for narrowing a 35 ns-canvas presentation to the recorder's
-    /// fixed FB_WIDTH frame.
-    record_scratch_fb: Vec<u32>,
+    /// Audio for each submitted render, in the same FIFO order as worker results.
+    recording_audio: std::collections::VecDeque<RecordingFrameAudio>,
     /// `[recording]` clip settings. The ring itself is built on the first
     /// presented frame, once the machine's video standard (which picks the
     /// automatic clip rate) is known.
@@ -2297,17 +2292,106 @@ struct PresentJob {
     surface: (u32, u32),
     draws: Vec<scaler::ScalerDraw>,
     pass: PresentPass,
-    /// The presentation buffer for a display draw that samples it on the
-    /// GPU (`ScalerDraw::picture`), instead of a CPU copy into `frame`.
+    /// The chipset picture, either sampled by the scaler or composed by
+    /// the worker before a CRT, bezel, tint or recording-badge pass.
     picture: Option<PictureFrame>,
     /// What egui paints over the passes this frame.
     egui: egui_paint::EguiJob,
 }
 
+/// Frozen on submission, since changing pixel aspect can resize the next frame.
+struct DisplayCopy {
+    scale: usize,
+    display_rows: usize,
+    overscan: Overscan,
+    centre: crate::config::TvCentre,
+    aperture: Option<usize>,
+    tube: bool,
+    tint: Option<Arc<[u32; 256]>>,
+    badge: Option<(usize, (usize, usize, usize, usize))>,
+}
+
+#[derive(Default)]
+struct RtgPixels {
+    native: Arc<Vec<u32>>,
+    // Keep one former front buffer to reuse when its last reader finishes.
+    spare_native: Option<Arc<Vec<u32>>>,
+    valid: bool,
+    capture: std::cell::OnceCell<Vec<u32>>,
+    spare_capture: std::cell::Cell<Vec<u32>>,
+}
+
+impl RtgPixels {
+    fn update(&mut self, bus: &crate::bus::Bus) -> Option<(u32, u32)> {
+        // An in-flight GPU job may still hold the previous screen. Publish
+        // a replacement only once the board has a complete, valid mode.
+        self.valid = false;
+        let dims = if let Some(buffer) = Arc::get_mut(&mut self.native) {
+            bus.rtg_frame(buffer)?
+        } else {
+            let mut buffer = self
+                .spare_native
+                .take()
+                .and_then(Arc::into_inner)
+                .unwrap_or_default();
+            let dims = bus.rtg_frame(&mut buffer)?;
+            self.spare_native = Some(std::mem::replace(&mut self.native, Arc::new(buffer)));
+            dims
+        };
+        if let Some(previous) = self.capture.take() {
+            self.spare_capture.set(previous);
+        }
+        self.valid = true;
+        Some(dims)
+    }
+
+    fn capture(&self, dims: (u32, u32)) -> &[u32] {
+        self.capture.get_or_init(|| {
+            let mut pixels = self.spare_capture.take();
+            scale_rtg_capture(&self.native, dims.0, dims.1, &mut pixels);
+            pixels
+        })
+    }
+}
+
 struct PictureFrame {
+    copy: Option<DisplayCopy>,
     fb: Vec<u32>,
     width: u32,
     rows: u32,
+}
+
+fn compose_worker_texture(dst: &mut [u8], frame: &[u8], picture: Option<&PictureFrame>) {
+    if let Some(PictureFrame {
+        fb,
+        rows,
+        width,
+        copy: Some(copy),
+    }) = picture
+    {
+        let chrome = texture_width(copy.scale) * copy.display_rows * copy.scale * 4;
+        dst[chrome..].copy_from_slice(&frame[chrome..]);
+        copy_window_present_frame(
+            fb,
+            *rows as usize,
+            *width as usize,
+            dst,
+            copy.scale,
+            copy.overscan,
+            copy.centre,
+            copy.aperture,
+            copy.tube,
+            copy.display_rows,
+        );
+        if let Some(lut) = &copy.tint {
+            tint_rows_in_place(&mut dst[..chrome], lut);
+        }
+        if let Some((inset, anchor)) = copy.badge {
+            draw_record_badge(dst, copy.scale, inset, anchor);
+        }
+    } else {
+        dst.copy_from_slice(frame);
+    }
 }
 
 enum PresentPass {
@@ -2315,6 +2399,9 @@ enum PresentPass {
     /// The RTG board's own texture over the display rect, then the
     /// transparent CPU UI layer back over it.
     Rtg {
+        pixels: Arc<Vec<u32>>,
+        dims: (u32, u32),
+        generation: u64,
         rect: (f32, f32, f32, f32),
         integer_scaling: bool,
         ui: rtg_ui::Frame,
@@ -2335,9 +2422,7 @@ struct CrtPresent {
 
 /// Draw one frame through the GPU passes and present it. The present
 /// worker runs this for the normal display; the main thread runs it for a
-/// frame that carries something only it has (the RTG board frame in
-/// `rtg_frame`, as `(pixels, width, height)`, or the inspector's egui
-/// paint through `after`). `notify` is the window whose
+/// frame that needs inspector painting or output capture. `notify` is the window whose
 /// `pre_present_notify` runs after the draw and before the present, as it
 /// always did; see `worker_notify_window` for why the worker passes None
 /// on macOS.
@@ -2353,7 +2438,6 @@ fn present_job(
     gpu: &mut Gpu,
     notify: Option<&Window>,
     job: &mut PresentJob,
-    rtg_frame: Option<(&[u32], u32, u32)>,
     mut after: Option<PresentAfter<'_>>,
     mut capture: Option<&mut output_capture::OutputCapture>,
 ) -> Result<(), pixels::Error> {
@@ -2377,14 +2461,14 @@ fn present_job(
             // the next redraw composes at the new size.
             return Ok(());
         }
-        dst.copy_from_slice(frame);
+        compose_worker_texture(dst, frame, job.picture.as_ref());
     }
     presenter.render(
         pixels,
         notify,
         job.emulated_frame,
         |encoder, target, ctx| {
-            if let Some(picture) = &job.picture {
+            if let Some(picture) = job.picture.as_ref().filter(|p| p.copy.is_none()) {
                 scaler.upload_picture(
                     &ctx.device,
                     &ctx.queue,
@@ -2393,10 +2477,15 @@ fn present_job(
                     picture.rows,
                 );
             }
-            if let Some((board, width, height)) = rtg_frame {
-                rtg_texture.upload(&ctx.device, &ctx.queue, board, width, height);
-            }
-            if let PresentPass::Rtg { ui, .. } = &job.pass {
+            if let PresentPass::Rtg {
+                pixels,
+                dims,
+                generation,
+                ui,
+                ..
+            } = &job.pass
+            {
+                rtg_texture.upload(&ctx.device, &ctx.queue, pixels, dims.0, dims.1, *generation);
                 rtg_texture.upload_ui(&ctx.device, &ctx.queue, ui);
             }
             let mut draw = |encoder: &mut wgpu::CommandEncoder,
@@ -2417,6 +2506,7 @@ fn present_job(
                         integer_scaling,
                         ui,
                         ui_viewport,
+                        ..
                     } => {
                         rtg_texture.render_composited(
                             &ctx.queue,
@@ -2600,9 +2690,7 @@ impl PresentWorker {
                             if let Some(gpu) = held.as_mut() {
                                 if worker_surface_current(job.surface, worker_live_size(&window)) {
                                     let notify = worker_notify_window(&window);
-                                    if let Err(e) =
-                                        present_job(gpu, notify, &mut job, None, None, None)
-                                    {
+                                    if let Err(e) = present_job(gpu, notify, &mut job, None, None) {
                                         log_present_error(&e);
                                     }
                                 } else {
@@ -2787,6 +2875,12 @@ impl ToolPanelKind {
     /// a window left out of the redraw only shows what it drew last, and the
     /// panels that pause the machine have nothing else to repaint them.
     const ALL: [Self; 3] = [Self::Debugger, Self::FrameAnalyzer, Self::Console];
+}
+
+struct RecordingFrameAudio {
+    generation: u64,
+    emulated_frame: u64,
+    samples: Vec<(f32, f32)>,
 }
 
 struct RenderJob {
@@ -3244,7 +3338,7 @@ impl App {
             present_rows: OUT_HEIGHT,
             present_width: FB_WIDTH,
             present_horizontal_repeat: 1,
-            rtg_fb: Vec::new(),
+            rtg_fb: RtgPixels::default(),
             rtg_present_dims: None,
             present_tv_aperture_rows: Some(TV_PAL_PRESENT_HEIGHT),
             presentation_latch: PresentationLatch::default(),
@@ -3494,8 +3588,7 @@ impl App {
             ffmpeg_path: None,
             mp4_saves: Vec::new(),
             card_monitors: card_monitors::CardMonitors::new(),
-            record_fb: Vec::new(),
-            record_scratch_fb: Vec::new(),
+            recording_audio: Default::default(),
             clip_settings: clip,
             clip_format: crate::gifclip::ClipFormat::default(),
             clip_ring: None,
@@ -6239,32 +6332,29 @@ impl ApplicationHandler for App {
                         self.bezel.is_on() && !self.ui.active() && self.rtg_present_dims.is_none();
                     let texture_scale = r.texture_scale;
                     let surface_size = r.surface_size;
-                    // Frames present from the worker unless this one carries
-                    // something only the main thread has: the RTG board's
-                    // texture upload, or an egui paint.
+                    // Inspector painting and output capture reclaim the GPU locally.
                     let threaded = r.present_worker.is_some()
-                        && !rtg_gpu
                         && inspector_ui.is_none()
                         && self.pending_output_screenshot.is_none();
-                    // The display draw samples the presentation buffer on
-                    // the GPU when nothing has to be composed over the
-                    // picture on the CPU: no UI, overlay, badge or tint,
-                    // and no pass that samples the composed texture.
-                    let picture_on_gpu = !rtg_gpu
-                        && !crt_active
-                        && !bezel_active
+                    // With no main-thread overlay the job can carry the source
+                    // picture. The scaler samples it directly for a plain draw;
+                    // passes needing composed rows build those on the worker.
+                    let separate_picture = !rtg_gpu
                         && !debug_layout
-                        && self.tint_lut.is_none()
-                        && self.rtg_present_dims.is_none()
                         && !self.ui.active()
                         && osd.is_none()
                         && guest_overlay.is_empty()
-                        && !recording
                         && !self.perf_overlay
                         && !self.drop_hover
                         && self.present_width > 0
                         && self.present_rows > 0
                         && self.present_fb.len() >= self.present_rows * self.present_width;
+                    let picture_on_gpu = separate_picture
+                        && !crt_active
+                        && !bezel_active
+                        && self.tint_lut.is_none()
+                        && !recording;
+                    let worker_copy = separate_picture && threaded && !picture_on_gpu;
                     let frame_len =
                         texture_width(texture_scale) * texture_height(texture_scale) * 4;
                     'present: {
@@ -6316,9 +6406,8 @@ impl ApplicationHandler for App {
                             r.gpu = gpu_home;
                             break 'present;
                         };
-                        if picture_on_gpu {
-                            // The picture reaches the surface from its own
-                            // texture; the frame's display rows go unsampled.
+                        if picture_on_gpu || worker_copy {
+                            // The GPU side owns the picture for this frame.
                         } else if rtg_gpu {
                             // Leave the display transparent for the UI pass.
                             // Native RTG pixels never enter this lower-resolution
@@ -6346,6 +6435,7 @@ impl ApplicationHandler for App {
                                 // picture must not jump between apertures when a
                                 // panel opens over it.
                                 self.bezel.is_on(),
+                                present_height(),
                             );
                             // The tint models the monitor on the Amiga's video
                             // output, so RTG board scanout stays untinted here
@@ -6437,7 +6527,7 @@ impl ApplicationHandler for App {
                                 );
                             }
                         }
-                        if recording {
+                        if recording && !worker_copy {
                             // Painted into the presentation texture only, so
                             // the badge never appears in the recorded file.
                             let rect =
@@ -6601,6 +6691,9 @@ impl ApplicationHandler for App {
                         );
                         let pass = if rtg_gpu {
                             PresentPass::Rtg {
+                                pixels: Arc::clone(&self.rtg_fb.native),
+                                dims: self.rtg_present_dims.unwrap(),
+                                generation: self.present_fb_generation,
                                 rect: layout.rtg_viewport(),
                                 integer_scaling: integer_scaling_requested(),
                                 ui: rtg_ui,
@@ -6664,18 +6757,20 @@ impl ApplicationHandler for App {
                             PresentPass::Plain
                         };
                         let mut draws = layout.draws();
-                        let picture = picture_on_gpu.then(|| {
-                            let map = picture_map(
-                                self.present_rows,
-                                self.present_width,
-                                texture_scale,
-                                self.overscan,
-                                self.present_tv_centre,
-                                window_aperture_rows,
-                                self.bezel.is_on(),
-                            );
-                            if let Some(display) = draws.first_mut() {
-                                display.picture = Some(map);
+                        let picture = (picture_on_gpu || worker_copy).then(|| {
+                            if picture_on_gpu {
+                                let map = picture_map(
+                                    self.present_rows,
+                                    self.present_width,
+                                    texture_scale,
+                                    self.overscan,
+                                    self.present_tv_centre,
+                                    window_aperture_rows,
+                                    self.bezel.is_on(),
+                                );
+                                if let Some(display) = draws.first_mut() {
+                                    display.picture = Some(map);
+                                }
                             }
                             let mut fb = match r.present_worker.as_mut() {
                                 Some(worker) if worker_frame.is_some() => worker.picture_buffer(),
@@ -6686,6 +6781,16 @@ impl ApplicationHandler for App {
                                 &self.present_fb[..self.present_rows * self.present_width],
                             );
                             PictureFrame {
+                                copy: worker_copy.then(|| DisplayCopy {
+                                    scale: texture_scale,
+                                    display_rows: present_height(),
+                                    overscan: self.overscan,
+                                    centre: self.present_tv_centre,
+                                    aperture: window_aperture_rows,
+                                    tube: self.bezel.is_on(),
+                                    tint: self.tint_lut.clone(),
+                                    badge: recording.then_some((corner, overlay_anchor)),
+                                }),
                                 fb,
                                 width: self.present_width as u32,
                                 rows: self.present_rows as u32,
@@ -6726,12 +6831,6 @@ impl ApplicationHandler for App {
                                         )
                                     })
                                     .transpose();
-                                // The board frame goes up with the frame, once
-                                // the surface is acquired (see present_job).
-                                let rtg_frame = self
-                                    .rtg_present_dims
-                                    .filter(|_| rtg_gpu)
-                                    .map(|(w, h)| (self.rtg_fb.as_slice(), w, h));
                                 // A frame presented here can block the main
                                 // thread on vsync; the fastest-mode governor
                                 // must not mistake that for frontend load.
@@ -6741,18 +6840,12 @@ impl ApplicationHandler for App {
                                         gpu,
                                         Some(&window),
                                         &mut job,
-                                        rtg_frame,
                                         after,
                                         capture.as_mut(),
                                     ),
-                                    Err(_) => present_job(
-                                        gpu,
-                                        Some(&window),
-                                        &mut job,
-                                        rtg_frame,
-                                        after,
-                                        None,
-                                    ),
+                                    Err(_) => {
+                                        present_job(gpu, Some(&window), &mut job, after, None)
+                                    }
                                 };
                                 self.emu.note_frontend_wait(present_started.elapsed());
                                 if let Err(e) = &result {
@@ -7292,12 +7385,9 @@ impl ApplicationHandler for App {
         }
         // While powered off, leave the parked test screen in place; the
         // emulator is not advancing, so there is no new frame to show.
-        let mut rendered =
+        let rendered =
             self.powered_on && (runahead_presented || self.render_emulated_frame_if_needed());
-        if self.recorder.is_some() && self.powered_on {
-            rendered |= self.finish_render_for_current_frame();
-        }
-        self.capture_recorder_output(rendered);
+        self.stop_failed_recording();
         self.capture_clip_frame(rendered);
         self.poll_clip_save();
         self.poll_mp4_saves();
@@ -8763,6 +8853,7 @@ pub use monitors::print_monitors;
 mod output_capture;
 mod present;
 mod presenter;
+mod recording;
 mod rtg_texture;
 mod rtg_ui;
 mod scaler;

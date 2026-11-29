@@ -6308,9 +6308,27 @@ impl Bus {
         })
     }
 
+    /// Invalidate the desktop scanout if any fitted board changed, including
+    /// monitor switch writes that change which board supplies the frame.
+    pub fn take_rtg_scanout_dirty(&mut self) -> bool {
+        use crate::zorro_device::BoardDevice;
+        let mut dirty = false;
+        for board in &mut self.devices {
+            dirty |= match board {
+                BoardDevice::Z3660(z) => z.take_scanout_dirty(),
+                BoardDevice::Picasso2(p) => p.take_scanout_dirty(),
+                BoardDevice::GraffityZ2(g) => g.take_scanout_dirty(),
+                BoardDevice::GraffityZ3(g) => g.take_scanout_dirty(),
+                _ => false,
+            };
+        }
+        dirty
+    }
+
     /// Compose the active RTG board frame into `out` as
-    /// presentation pixels, returning its dimensions; `None` while no RTG
-    /// board is driving the display (native chipset output shown).
+    /// presentation pixels and return its dimensions. If no board can
+    /// supply a frame, return `None` and leave `out` untouched so callers
+    /// can keep displaying or capturing the previous picture.
     pub fn rtg_frame(&self, out: &mut Vec<u32>) -> Option<(u32, u32)> {
         self.devices.iter().find_map(|d| match d {
             crate::zorro_device::BoardDevice::Z3660(z) => z.rtg_frame(out),

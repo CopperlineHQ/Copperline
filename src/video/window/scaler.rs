@@ -1230,7 +1230,16 @@ mod tests {
         ] {
             let mut frame = vec![0u8; tex.0 as usize * tex.1 as usize * 4];
             copy_window_present_frame(
-                &src, OUT_HEIGHT, FB_WIDTH, &mut frame, scale, overscan, centre, aperture, false,
+                &src,
+                OUT_HEIGHT,
+                FB_WIDTH,
+                &mut frame,
+                scale,
+                overscan,
+                centre,
+                aperture,
+                false,
+                present_height(),
             );
             // The chrome band below the picture, as the CPU draws it into
             // the composed texture whatever path the picture takes.

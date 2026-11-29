@@ -21,6 +21,9 @@ const WINDOW_VRAM: u32 = 1;
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct Picasso2 {
+    /// Set after the desktop has sampled this board. Any board write invalidates scanout.
+    #[serde(skip)]
+    scanout_sampled: bool,
     chip: CirrusGd5426,
     plus: bool,
     show_rtg: bool,
@@ -30,6 +33,7 @@ pub struct Picasso2 {
 impl Picasso2 {
     pub fn new(vram_bytes: usize) -> Self {
         Self {
+            scanout_sampled: false,
             chip: CirrusGd5426::new(vram_bytes),
             plus: false,
             show_rtg: false,
@@ -39,11 +43,16 @@ impl Picasso2 {
 
     pub fn new_plus(vram_bytes: usize) -> Self {
         Self {
+            scanout_sampled: false,
             chip: CirrusGd5426::new_gd5428(vram_bytes),
             plus: true,
             show_rtg: false,
             interrupt_enabled: false,
         }
+    }
+
+    pub(crate) fn take_scanout_dirty(&mut self) -> bool {
+        !std::mem::replace(&mut self.scanout_sampled, true)
     }
 
     pub fn rtg_active(&self) -> bool {
@@ -142,6 +151,7 @@ impl ZorroDevice for Picasso2 {
     }
 
     fn write(&mut self, tagged_off: u32, size: usize, value: u32, _host: &mut DeviceHost) {
+        self.scanout_sampled = false;
         let window = tagged_off >> DEVICE_WINDOW_SHIFT;
         let off = tagged_off & WINDOW_MASK;
         match window {
@@ -179,6 +189,7 @@ impl ZorroDevice for Picasso2 {
     }
 
     fn reset(&mut self) {
+        self.scanout_sampled = false;
         self.chip.reset();
         self.show_rtg = false;
         self.interrupt_enabled = false;

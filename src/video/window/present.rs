@@ -1374,15 +1374,13 @@ pub(super) fn copy_present_frame(
     src_width: usize,
     frame: &mut [u8],
     texture_scale: usize,
+    display_rows: usize,
 ) {
     debug_assert!(src_fb.len() >= src_rows * src_width);
-    debug_assert_eq!(
-        frame.len(),
-        texture_width(texture_scale) * texture_height(texture_scale) * 4
-    );
     let dst_stride_px = texture_width(texture_scale);
     let dst_stride = dst_stride_px * 4;
-    let out_rows = present_height() * texture_scale;
+    let out_rows = display_rows * texture_scale;
+    assert!(frame.len() >= dst_stride * out_rows);
     // The 570 woven scanlines map onto the 537-row 4:3 presentation (times
     // the HiDPI texture scale). Select whole source rows instead of blending
     // adjacent Amiga scanlines; normal presentation should not synthesize
@@ -1523,6 +1521,7 @@ pub(super) fn copy_window_present_frame(
     tv_centre: TvCentre,
     tv_aperture_rows: Option<usize>,
     tube_glass: bool,
+    display_rows: usize,
 ) {
     // The TV aperture is a standard-scan crop; standard scans always render
     // the classic canvas width. With a monitor bezel drawn the crop widens
@@ -1541,12 +1540,19 @@ pub(super) fn copy_window_present_frame(
                 frame,
                 texture_scale,
                 aperture_rows,
-                present_height(),
+                display_rows,
                 source_y,
                 tv_centre_source_offset(tv_centre),
             )
         }
-        _ => copy_present_frame(src_fb, src_rows, src_width, frame, texture_scale),
+        _ => copy_present_frame(
+            src_fb,
+            src_rows,
+            src_width,
+            frame,
+            texture_scale,
+            display_rows,
+        ),
     }
 }
 
@@ -1629,13 +1635,6 @@ pub(super) fn copy_tv_aperture_to_window(
             }
         })
         .collect();
-    let sample = |row: &[u32], column: Option<(usize, usize, u32)>| -> u32 {
-        match column {
-            Some((i0, _, 0)) => row[i0],
-            Some((i0, i1, frac)) => crate::video::blend_rgba(row[i0], row[i1], frac),
-            None => black_px,
-        }
-    };
     // The texture rows outnumber the aperture's, so runs of them show
     // one source row: a run's later rows copy the row just built.
     let mut built: Option<(usize, usize)> = None;
@@ -1664,13 +1663,13 @@ pub(super) fn copy_tv_aperture_to_window(
             1 => {
                 let dst = &mut frame[dst_off..dst_off + dst_stride];
                 for (x, &column) in columns.iter().enumerate() {
-                    let pixel = sample(row, column);
+                    let pixel = sample_column(row, column);
                     dst[x * 4..x * 4 + 4].copy_from_slice(&pixel.to_le_bytes());
                 }
             }
             2 => {
                 for (x, &column) in columns.iter().enumerate() {
-                    let pixel = sample(row, column);
+                    let pixel = sample_column(row, column);
                     let pair = pixel as u64 | ((pixel as u64) << 32);
                     unsafe {
                         (frame.as_mut_ptr().add(dst_off + x * 8) as *mut u64).write_unaligned(pair);
@@ -1680,7 +1679,7 @@ pub(super) fn copy_tv_aperture_to_window(
             _ => {
                 let dst = &mut frame[dst_off..dst_off + dst_stride];
                 for x in 0..FB_WIDTH * texture_scale {
-                    let pixel = sample(row, columns[x / texture_scale]);
+                    let pixel = sample_column(row, columns[x / texture_scale]);
                     dst[x * 4..x * 4 + 4].copy_from_slice(&pixel.to_le_bytes());
                 }
             }
@@ -1922,11 +1921,11 @@ fn tint_ramp(tint: Tint, level: f32) -> [f32; 3] {
 
 /// Build the luma-indexed colour table for a tint, or `None` for
 /// [`Tint::None`] so the untinted path costs nothing per frame.
-pub(super) fn tint_lut(tint: Tint) -> Option<Box<[u32; 256]>> {
+pub(super) fn tint_lut(tint: Tint) -> Option<Arc<[u32; 256]>> {
     if tint == Tint::None {
         return None;
     }
-    let mut lut = Box::new([0u32; 256]);
+    let mut lut = [0u32; 256];
     for (level, out) in lut.iter_mut().enumerate() {
         let [r, g, b] = tint_ramp(tint, level as f32 / 255.0);
         *out = rgba(
@@ -1935,7 +1934,7 @@ pub(super) fn tint_lut(tint: Tint) -> Option<Box<[u32; 256]>> {
             (b * 255.0 + 0.5) as u32,
         );
     }
-    Some(lut)
+    Some(Arc::new(lut))
 }
 
 /// Tint a run of RGBA pixels in place through a [`tint_lut`] table.
@@ -2088,6 +2087,15 @@ pub(super) fn render_present_frame(
     }
 }
 
+#[inline]
+fn sample_column(row: &[u32], column: Option<(usize, usize, u32)>) -> u32 {
+    match column {
+        Some((i, _, 0)) => row[i],
+        Some((i, j, weight)) => crate::video::blend_rgba(row[i], row[j], weight),
+        None => rgba(0, 0, 0),
+    }
+}
+
 /// The picture a capture shows -- the presentation buffer through the
 /// same crop, aperture and aspect geometry as the live window -- built
 /// into `out` (cleared and resized). Returns its width and height. Shared
@@ -2115,6 +2123,9 @@ pub(super) fn present_capture_frame(
             let black = rgba(0, 0, 0);
             out.clear();
             out.resize(FB_WIDTH * TV_GLASS_PRESENT_ROWS, 0);
+            let columns: Vec<_> = (0..FB_WIDTH)
+                .map(|x| tv_glass_column(x, source_x_offset))
+                .collect();
             for out_y in 0..TV_GLASS_PRESENT_ROWS {
                 let crop_y =
                     screenshot::scaled_source_row(out_y, aperture_rows, TV_GLASS_PRESENT_ROWS);
@@ -2127,8 +2138,8 @@ pub(super) fn present_capture_frame(
                 }
                 let src_y = src_y as usize;
                 let row = &present_fb[src_y * FB_WIDTH..(src_y + 1) * FB_WIDTH];
-                for (out_x, px) in dst.iter_mut().enumerate() {
-                    *px = tv_glass_sample(row, out_x, source_x_offset);
+                for (px, &column) in dst.iter_mut().zip(&columns) {
+                    *px = sample_column(row, column);
                 }
             }
             return (FB_WIDTH, TV_GLASS_PRESENT_ROWS);

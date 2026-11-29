@@ -1408,10 +1408,10 @@ impl App {
         // whatever the window is drawing (integer scaling of the tv aspect
         // draws from a square canvas the recording never sees).
         let rows = crate::video::capture_height();
-        let started = match crate::recorder::VideoRecorder::create(&capture, FB_WIDTH, rows) {
+        let started = match recording::Recording::create(&capture, rows) {
             Ok(rec) => {
                 // The Paula tap collects the mixed stereo output from this
-                // point on; capture_recorder_output drains it every frame.
+                // point on. Each submitted render takes its own interval.
                 self.emu.bus_mut().paula.set_audio_capture_enabled(true);
                 if mp4.is_some() {
                     info!(
@@ -1437,6 +1437,12 @@ impl App {
         started
     }
 
+    pub(super) fn stop_failed_recording(&mut self) {
+        if self.recorder.as_ref().is_some_and(|rec| rec.failed) {
+            self.stop_recording();
+        }
+    }
+
     pub(super) fn stop_recording(&mut self) {
         if let Some(message) = self.finish_recording() {
             self.show_osd(message);
@@ -1449,21 +1455,19 @@ impl App {
     /// [`Self::poll_mp4_saves`] reports. The OSD line saying what
     /// happened, or None when nothing was recording.
     pub(super) fn finish_recording(&mut self) -> Option<String> {
-        let mut rec = self.recorder.take()?;
+        self.drain_recording_renders();
+        let rec = self.recorder.take()?;
         let mp4 = self.recording_mp4.take();
         let samples = self.emu.bus_mut().paula.take_captured_audio();
         self.emu.bus_mut().paula.set_audio_capture_enabled(false);
-        rec.push_audio(&samples);
-        let seconds = rec.recorded_seconds();
         let avi = rec.path().to_path_buf();
-        let finished = rec.finish();
-        // Closed before ffmpeg reads it (and, once the MP4 is made,
-        // removes it).
-        drop(rec);
-        if let Err(e) = finished {
-            warn!("recording save failed ({}): {e:#}", avi.display());
-            return Some("Recording save failed (see log)".into());
-        }
+        let seconds = match rec.finish(&samples) {
+            Ok(seconds) => seconds,
+            Err(e) => {
+                warn!("recording save failed ({}): {e:#}", avi.display());
+                return Some("Recording save failed (see log)".into());
+            }
+        };
         let Some(mp4) = mp4 else {
             info!(
                 "recording saved: {} ({seconds:.1}s of emulated time)",
@@ -1549,52 +1553,52 @@ impl App {
         }
     }
 
-    /// Feed the active recording: drain the audio captured during the
-    /// quantum just stepped and, when a new emulated frame was rendered,
-    /// append it with the presentation-scaled picture.
-    pub(super) fn capture_recorder_output(&mut self, rendered: bool) {
-        if self.recorder.is_none() {
-            return;
+    pub(super) fn drain_recording_renders(&mut self) {
+        while !self.recording_audio.is_empty() && self.render_worker.is_some() {
+            self.collect_threaded_render_results(true);
         }
-        let samples = self.emu.bus_mut().paula.take_captured_audio();
-        let mut failure = None;
-        if let Some(rec) = self.recorder.as_mut() {
-            rec.push_audio(&samples);
-            if rendered {
-                // The recorder's frame size is fixed at FB_WIDTH; average a
-                // 35 ns canvas's pixel pairs down to it first.
-                if self.present_width != FB_WIDTH {
-                    screenshot::downsample_x_into(
-                        &self.present_fb,
-                        self.present_width,
-                        self.present_rows,
-                        FB_WIDTH,
-                        &mut self.record_scratch_fb,
-                    );
-                    screenshot::scale_y_into(
-                        &self.record_scratch_fb,
-                        FB_WIDTH,
-                        self.present_rows,
-                        crate::video::capture_height(),
-                        &mut self.record_fb,
-                    );
-                } else {
-                    screenshot::scale_y_into(
-                        &self.present_fb,
-                        FB_WIDTH,
-                        self.present_rows,
-                        crate::video::capture_height(),
-                        &mut self.record_fb,
-                    );
-                }
-                if let Err(e) = rec.push_frame(&self.record_fb) {
-                    failure = Some(e);
-                }
+        self.discard_missing_recording_frames();
+    }
+
+    pub(super) fn discard_missing_recording_frames(&mut self) {
+        if !self.recording_audio.is_empty() {
+            warn!("render worker disconnected with recording frames pending");
+            self.recording_audio.clear();
+            if let Some(rec) = self.recorder.as_mut() {
+                rec.failed = true;
             }
         }
-        if let Some(e) = failure {
-            warn!("recording frame write failed, stopping capture: {e:#}");
-            self.stop_recording();
+    }
+
+    pub(super) fn record_presented_picture(&mut self, samples: Vec<(f32, f32)>) {
+        if let Some(rec) = self.recorder.as_mut() {
+            rec.submit(self.present_fb_generation, samples, || {
+                match self.rtg_present_dims {
+                    Some(dims) => recording::Picture::Rtg {
+                        pixels: Arc::clone(&self.rtg_fb.native),
+                        dims,
+                    },
+                    None => recording::Picture::Chipset {
+                        pixels: self.present_fb[..self.present_width * self.present_rows].to_vec(),
+                        width: self.present_width,
+                        rows: self.present_rows,
+                    },
+                }
+            });
+        }
+    }
+
+    /// A framing change can submit the same field again while paused.
+    /// Keep that repaint out of the video and retain its audio for the next field.
+    pub(super) fn take_recording_frame_audio(&mut self) -> Option<Vec<(f32, f32)>> {
+        let rec = self.recorder.as_mut()?;
+        rec.begin_frame(self.emu.bus().emulated_frames())
+            .then(|| self.emu.bus_mut().paula.take_captured_audio())
+    }
+
+    pub(super) fn record_synchronous_frame(&mut self) {
+        if let Some(samples) = self.take_recording_frame_audio() {
+            self.record_presented_picture(samples);
         }
     }
 
@@ -1603,13 +1607,12 @@ impl App {
     /// -- into `clip_fb`, returning its width and height.
     fn presented_capture_frame(&mut self) -> (usize, usize) {
         let src_rows = self.present_rows;
-        if self.rtg_present_dims.is_some() {
+        if let Some(dims) = self.rtg_present_dims {
             // An RTG board's frame already has one presentation row per
             // board row, as the screenshot path saves it.
             let width = self.present_width;
             self.clip_fb.clear();
-            self.clip_fb
-                .extend_from_slice(&self.present_fb[..src_rows * width]);
+            self.clip_fb.extend_from_slice(self.rtg_fb.capture(dims));
             return (width, src_rows);
         }
         let mut out = std::mem::take(&mut self.clip_fb);
@@ -1991,14 +1994,12 @@ impl App {
             return self.capture_native_image();
         }
         let src_rows = self.present_rows;
-        if self.rtg_present_dims.is_some() {
+        if let Some(dims) = self.rtg_present_dims {
             // An RTG board's frame already has one presentation row per
             // board row: capture it at that height, matching the control
             // protocol's capture, instead of scaling to the chipset glass.
             return super::present::PresentImage {
-                pixels: std::borrow::Cow::Borrowed(
-                    &self.present_fb[..src_rows * self.present_width],
-                ),
+                pixels: std::borrow::Cow::Borrowed(self.rtg_fb.capture(dims)),
                 width: self.present_width as u32,
                 height: src_rows as u32,
             };
@@ -2165,9 +2166,13 @@ impl App {
             log_frame_dump_metadata(state.dumped, &self.emu);
         }
         let src_rows = self.present_rows;
+        let pixels = self
+            .rtg_present_dims
+            .map(|dims| self.rtg_fb.capture(dims))
+            .unwrap_or(&self.present_fb);
         let result = save_present_frame(
             &path,
-            &self.present_fb,
+            pixels,
             src_rows,
             self.present_width,
             self.overscan,

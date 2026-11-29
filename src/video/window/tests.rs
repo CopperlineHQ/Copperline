@@ -5198,7 +5198,14 @@ fn present_frame_copy_scales_texture_rows_at_hidpi() {
     src[(OUT_HEIGHT - 1) * FB_WIDTH] = 0xAABB_CCDD;
     let mut frame = vec![0u8; texture_width(scale) * texture_height(scale) * 4];
 
-    copy_present_frame(&src, OUT_HEIGHT, FB_WIDTH, &mut frame, scale);
+    copy_present_frame(
+        &src,
+        OUT_HEIGHT,
+        FB_WIDTH,
+        &mut frame,
+        scale,
+        present_height(),
+    );
 
     // The top output row samples the top source row exactly (the
     // centre-aligned position clamps at the edge), and horizontal
@@ -5245,7 +5252,7 @@ fn present_frame_copy_passes_35ns_canvas_through_on_matching_hidpi_texture() {
     src[1] = 0x5566_7788;
     let mut frame = vec![0u8; texture_width(scale) * texture_height(scale) * 4];
 
-    copy_present_frame(&src, rows, src_width, &mut frame, scale);
+    copy_present_frame(&src, rows, src_width, &mut frame, scale, present_height());
 
     assert_eq!(pixel(&frame, 0, 0, 1), src[0].to_le_bytes());
     assert_eq!(pixel(&frame, 1, 0, 1), src[1].to_le_bytes());
@@ -5263,7 +5270,7 @@ fn present_frame_copy_downmaps_35ns_canvas_on_single_scale_texture() {
     src[2] = 0x5566_7788;
     let mut frame = vec![0u8; texture_width(scale) * texture_height(scale) * 4];
 
-    copy_present_frame(&src, rows, src_width, &mut frame, scale);
+    copy_present_frame(&src, rows, src_width, &mut frame, scale, present_height());
 
     assert_eq!(pixel(&frame, 0, 0, 1), src[0].to_le_bytes());
     assert_eq!(pixel(&frame, 1, 0, 1), src[2].to_le_bytes());
@@ -5463,7 +5470,14 @@ fn window_copies_match_a_per_pixel_reference() {
         // duplicated across the texture scale.
         let out_rows = present_height() * scale;
         let mut frame = vec![0u8; stride * texture_height(scale) * 4];
-        copy_present_frame(&src, OUT_HEIGHT, FB_WIDTH, &mut frame, scale);
+        copy_present_frame(
+            &src,
+            OUT_HEIGHT,
+            FB_WIDTH,
+            &mut frame,
+            scale,
+            present_height(),
+        );
         for y in 0..out_rows {
             let src_y = crate::screenshot::scaled_source_row(y, OUT_HEIGHT, out_rows);
             for x in 0..stride {
@@ -5475,6 +5489,55 @@ fn window_copies_match_a_per_pixel_reference() {
             }
         }
     }
+}
+
+#[test]
+fn worker_composes_display_rows_before_tint_and_badge_and_preserves_chrome() {
+    use super::{compose_worker_texture, draw_record_badge, DisplayCopy, PictureFrame};
+    let scale = 2;
+    let display_rows = crate::video::PRESENT_HEIGHT_SQUARE;
+    let stride = texture_width(scale) * 4;
+    let rows = 570;
+    let fb: Vec<_> = (0..FB_WIDTH * rows)
+        .map(|i| 0xff00_0000 | i as u32)
+        .collect();
+    let frame = vec![0x75; (display_rows * scale + 8) * stride];
+    let centre = crate::config::TvCentre { h: 2, v: -2 };
+    let lut = tint_lut(Tint::Green).unwrap();
+    let anchor = (6, 3, FB_WIDTH - 12, display_rows - 6);
+    let mut expected = frame.clone();
+    copy_window_present_frame(
+        &fb,
+        rows,
+        FB_WIDTH,
+        &mut expected,
+        scale,
+        Overscan::Tv,
+        centre,
+        Some(TV_NTSC_PRESENT_HEIGHT),
+        true,
+        display_rows,
+    );
+    tint_rows_in_place(&mut expected[..stride * display_rows * scale], &lut);
+    draw_record_badge(&mut expected, scale, 5, anchor);
+    let picture = PictureFrame {
+        fb,
+        rows: rows as u32,
+        width: FB_WIDTH as u32,
+        copy: Some(DisplayCopy {
+            scale,
+            display_rows,
+            overscan: Overscan::Tv,
+            centre,
+            aperture: Some(TV_NTSC_PRESENT_HEIGHT),
+            tube: true,
+            tint: Some(lut),
+            badge: Some((5, anchor)),
+        }),
+    };
+    let mut actual = vec![0; frame.len()];
+    compose_worker_texture(&mut actual, &frame, Some(&picture));
+    assert!(actual == expected);
 }
 
 #[test]
@@ -5724,6 +5787,7 @@ fn tv_window_copy_preserves_true_overscan_fetches() {
         crate::config::TvCentre::default(),
         None,
         false,
+        present_height(),
     );
 
     assert_eq!(pixel(&frame, 0, 0, scale), left_overscan.to_le_bytes());
@@ -5756,6 +5820,7 @@ fn tube_window_copy_shows_the_whole_field_when_a_bezel_is_drawn() {
         crate::config::TvCentre::default(),
         Some(TV_PAL_PRESENT_HEIGHT),
         true,
+        present_height(),
     );
     assert_eq!(pixel(&tube, FB_WIDTH / 2, 0, scale), top.to_le_bytes());
     assert_eq!(
@@ -5774,6 +5839,7 @@ fn tube_window_copy_shows_the_whole_field_when_a_bezel_is_drawn() {
         crate::config::TvCentre::default(),
         Some(TV_PAL_PRESENT_HEIGHT),
         false,
+        present_height(),
     );
     assert_ne!(pixel(&tv, FB_WIDTH / 2, 0, scale), top.to_le_bytes());
     assert_ne!(
@@ -5810,6 +5876,7 @@ fn tube_window_copy_stops_at_the_rendered_ntsc_field() {
         crate::config::TvCentre::default(),
         Some(TV_NTSC_PRESENT_HEIGHT),
         true,
+        present_height(),
     );
     assert_eq!(pixel(&tube, FB_WIDTH / 2, 0, scale), top.to_le_bytes());
     assert_eq!(
@@ -7909,13 +7976,9 @@ fn recording_captures_emulated_frames_with_audio() {
     let mut step_quanta = 0;
     while rendered_frames < frames_to_record {
         app.emu.step_frame().expect("step frame");
-        let rendered = if app.render_worker.is_some() {
-            app.finish_render_for_current_frame()
-        } else {
-            app.render_emulated_frame_if_needed()
-        };
-        app.capture_recorder_output(rendered);
-        if rendered {
+        let previous = app.last_submitted_render_frame;
+        app.render_emulated_frame_if_needed();
+        if previous != app.last_submitted_render_frame {
             rendered_frames += 1;
         }
         step_quanta += 1;
@@ -7953,6 +8016,228 @@ fn recording_captures_emulated_frames_with_audio() {
     );
 }
 
+// A scheduler quantum can end before the beam crosses a field boundary.
+fn step_to_next_video_frame(app: &mut super::App) {
+    let frame = app.emu.bus().emulated_frames();
+    for _ in 0..4 {
+        app.emu.step_frame().unwrap();
+        if app.emu.bus().emulated_frames() != frame {
+            return;
+        }
+    }
+    panic!("beam did not advance to the next field");
+}
+
+#[test]
+fn recording_keeps_moving_frames_in_order_across_render_modes() {
+    fn record(path: &std::path::Path, threaded: bool) {
+        // JOY0DAT -> COLOR00. The same mouse pulses paint distinct frames.
+        let program = [0x33f9, 0x00df, 0xf00a, 0x00df, 0xf180, 0x60f4];
+        let mut app = test_app_with_audio_cpu_and_program(
+            Box::new(NullSink),
+            crate::config::CpuModel::M68000,
+            &program,
+        );
+        app.render_worker = threaded.then(super::RenderWorker::new);
+        app.emu
+            .bus_mut()
+            .input
+            .set_port_device(0, crate::bus::PortDevice::Mouse);
+        while app.last_rendered_emulated_frame.is_none() {
+            app.emu.step_frame().unwrap();
+            app.finish_render_for_current_frame();
+        }
+        assert!(app.start_recording_to(path.to_owned()));
+        let initial = app.present_fb_generation;
+        for dx in [3, 0, 0, 7, 2, 0, 5, 0] {
+            app.emu.bus_mut().input.add_mouse_delta(0, dx, 0);
+            if dx != 0 {
+                app.emu
+                    .bus_mut()
+                    .paula
+                    .drive_sounds_mut()
+                    .step_pulse(0, dx as u8);
+            }
+            step_to_next_video_frame(&mut app);
+            app.render_emulated_frame_if_needed();
+        }
+        // A framing change can force a repaint of this same guest field.
+        app.reset_render_pipeline();
+        app.render_emulated_frame_if_needed();
+        app.stop_recording();
+        assert!(app.present_fb_generation > initial + 1);
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let inline = dir.path().join("inline.avi");
+    let threaded = dir.path().join("threaded.avi");
+    record(&inline, false);
+    record(&threaded, true);
+    let reference = std::fs::read(inline).unwrap();
+    assert_eq!(u32::from_le_bytes(reference[48..52].try_into().unwrap()), 8);
+    // The first MOVI video chunk is followed by this field's PCM.
+    let video = reference.windows(4).position(|w| w == b"movi").unwrap() + 4;
+    let chunk_len = |at| u32::from_le_bytes(reference[at + 4..at + 8].try_into().unwrap()) as usize;
+    let audio = video + 8 + chunk_len(video).next_multiple_of(2);
+    assert_eq!(&reference[audio..audio + 4], b"01wb");
+    assert!(reference[audio + 8..audio + 8 + chunk_len(audio)]
+        .iter()
+        .any(|&b| b != 0));
+    assert!(
+        std::fs::read(threaded).unwrap() == reference,
+        "recordings differ"
+    );
+}
+
+// Interpose a channel so the test controls when the App sees each real
+// worker completion, independently of the scheduler on the test host.
+fn hold_render_results(
+    app: &mut super::App,
+) -> (
+    std::sync::mpsc::Receiver<super::RenderWorkerResult>,
+    std::sync::mpsc::Sender<super::RenderWorkerResult>,
+) {
+    let mut worker = super::RenderWorker::new();
+    let (deliver, results) = std::sync::mpsc::channel();
+    let ready = std::mem::replace(&mut worker.result_rx, results);
+    app.render_worker = Some(worker);
+    (ready, deliver)
+}
+
+#[test]
+fn recording_retires_stale_jobs_with_their_own_audio() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("stale.avi");
+    let mut app = test_app();
+    step_recorded_frames(&mut app, 0);
+    let (ready, deliver) = hold_render_results(&mut app);
+    let completed = || {
+        ready
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap()
+    };
+
+    // An unrecorded job and the first recorded job have the same guest
+    // frame number on either side of a presentation discontinuity.
+    step_to_next_video_frame(&mut app);
+    app.render_emulated_frame_threaded();
+    let unrecorded = completed();
+    app.render_generation += 1;
+    app.last_submitted_render_frame = None;
+    assert!(app.start_recording_to(path.clone()));
+    app.render_emulated_frame_threaded();
+    let first = completed();
+    assert_eq!(unrecorded.emulated_frame, first.emulated_frame);
+    deliver.send(unrecorded).unwrap();
+    assert!(!app.collect_threaded_render_results(false));
+    assert_eq!(app.recording_audio.len(), 1);
+    deliver.send(first).unwrap();
+    assert!(app.collect_threaded_render_results(false));
+
+    // Discard the next picture after it was submitted for recording.
+    // Its PCM belongs to the interval for which the first picture held.
+    let mut samples = 0;
+    for stale in [true, false] {
+        step_to_next_video_frame(&mut app);
+        app.render_emulated_frame_threaded();
+        let result = completed();
+        let interval = app.recording_audio.front().unwrap().samples.len();
+        assert!(interval > 0);
+        samples += interval;
+        if stale {
+            app.render_generation += 1;
+        }
+        deliver.send(result).unwrap();
+        assert_eq!(app.collect_threaded_render_results(false), !stale);
+        assert!(app.recording_audio.is_empty());
+    }
+
+    assert!(app.finish_recording().unwrap().starts_with("Saved "));
+    let data = std::fs::read(path).unwrap();
+    assert_eq!(u32::from_le_bytes(data[48..52].try_into().unwrap()), 3);
+    assert_eq!(
+        u32::from_le_bytes(data[264..268].try_into().unwrap()) as usize,
+        samples
+    );
+}
+
+#[test]
+fn recording_reports_render_worker_disconnect_with_audio_pending() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = test_app();
+    step_recorded_frames(&mut app, 0);
+    let (_ready, deliver) = hold_render_results(&mut app);
+    assert!(app.start_recording_to(dir.path().join("lost.avi")));
+    step_to_next_video_frame(&mut app);
+    app.render_emulated_frame_threaded();
+    assert_eq!(app.recording_audio.len(), 1);
+    drop(deliver);
+
+    // Stop blocks for the outstanding picture and sees the disconnect.
+    app.stop_recording();
+    assert_eq!(
+        app.osd.as_ref().unwrap().text,
+        "Recording save failed (see log)"
+    );
+    assert!(app.recorder.is_none());
+    assert!(app.render_worker.is_none());
+    assert!(app.recording_audio.is_empty());
+    step_to_next_video_frame(&mut app);
+    assert!(app.emu.bus_mut().paula.take_captured_audio().is_empty());
+}
+
+#[test]
+fn unchanged_board_reuses_scanout_and_capture_until_a_guest_write() {
+    use crate::zorro_device::{BoardDevice, DeviceHost, ZorroDevice};
+    let mut app = test_app();
+    let mut board = crate::z3660::Z3660::new();
+    let mut host = DeviceHost::new(&mut app.emu.bus_mut().mem);
+    board.write(0x18c, 4, (4 << 16) | 2, &mut host); // ORIG_RES
+    board.write(0x100, 4, 0x216, &mut host); // 32-bit colour
+    app.emu.bus_mut().devices.push(BoardDevice::Z3660(board));
+    assert_eq!(app.render_rtg_frame_if_active(), Some(true));
+    assert!(app.rtg_fb.capture.get().is_none());
+    let first = app.rtg_fb.native.clone(); // queued for presentation
+    let first_capture = app.capture_screenshot_image(false).pixels.into_owned();
+    let generation = app.present_fb_generation;
+    step_to_next_video_frame(&mut app);
+    app.main_presentation_dirty = false;
+    assert_eq!(app.render_rtg_frame_if_active(), Some(true));
+    assert_eq!(app.present_fb_generation, generation);
+    assert!(!app.main_presentation_dirty);
+    assert!(std::sync::Arc::ptr_eq(&first, &app.rtg_fb.native));
+
+    let bus = app.emu.bus_mut();
+    bus.devices.last_mut().unwrap().write(
+        0x0020_0000,
+        4,
+        0x2040_80ff,
+        &mut DeviceHost::new(&mut bus.mem),
+    );
+    step_to_next_video_frame(&mut app);
+    assert_eq!(app.render_rtg_frame_if_active(), Some(true));
+    assert!(app.rtg_fb.capture.get().is_none());
+    assert_ne!(app.present_fb_generation, generation);
+    assert_ne!(first[0], app.rtg_fb.native[0]);
+    // The board stays active while the guest programs a zero-width mode.
+    // A screenshot before chipset fallback must still see the last frame,
+    // even when scanout reuses the native buffer in place.
+    assert!(std::sync::Arc::get_mut(&mut app.rtg_fb.native).is_some());
+    let bus = app.emu.bus_mut();
+    bus.devices
+        .last_mut()
+        .unwrap()
+        .write(0x18c, 4, 2, &mut DeviceHost::new(&mut bus.mem));
+    step_to_next_video_frame(&mut app);
+    assert!(app.emu.bus().rtg_active());
+    assert_eq!(app.render_rtg_frame_if_active(), None);
+    assert!(!app.rtg_fb.valid);
+    assert!(app.rtg_fb.capture.get().is_none());
+    let capture = app.capture_screenshot_image(false);
+    assert_eq!(first_capture[0], first[0]);
+    assert_eq!(capture.pixels[0], 0xff20_4080);
+    assert_eq!((capture.width, capture.height), (FB_WIDTH as u32, 2));
+}
+
 /// Step the fixture until it has rendered `frames` emulated frames,
 /// feeding the active recording (none are fed while `frames` is 0: that
 /// only waits for the first renderable frame).
@@ -7971,7 +8256,6 @@ fn step_recorded_frames(app: &mut super::App, frames: u32) {
             }
             continue;
         }
-        app.capture_recorder_output(rendered);
         rendered_frames += u32::from(rendered);
         if rendered_frames == frames {
             return;

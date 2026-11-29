@@ -177,6 +177,7 @@ pub(super) fn picture_rect(
 /// A native-resolution RTG display texture and the pipeline that scales it
 /// into the window's display rect.
 pub(super) struct RtgTexture {
+    uploaded_generation: Option<u64>,
     pipeline: wgpu::RenderPipeline,
     bind_group_layout: wgpu::BindGroupLayout,
     /// Interpolating sampler for the smooth fit, and the point sampler
@@ -317,6 +318,7 @@ impl RtgTexture {
             mapped_at_creation: false,
         });
         Self {
+            uploaded_generation: None,
             pipeline,
             bind_group_layout,
             sampler_linear,
@@ -340,10 +342,15 @@ impl RtgTexture {
         src: &[u32],
         w: u32,
         h: u32,
+        generation: u64,
     ) {
+        if self.uploaded_generation == Some(generation) {
+            return;
+        }
         if w == 0 || h == 0 || (src.len() as u32) < w * h {
             return;
         }
+        self.uploaded_generation = Some(generation);
         if self.dims != (w, h) || self.texture.is_none() {
             let texture = device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("rtg_texture"),
@@ -687,7 +694,7 @@ mod tests {
         ui: Option<(&UiFrame, TestRect, TestRect)>,
     ) -> Vec<[u8; 4]> {
         let mut rtg = RtgTexture::new(device, FORMAT);
-        rtg.upload(device, queue, board, native.0, native.1);
+        rtg.upload(device, queue, board, native.0, native.1, 0);
         if let Some((ui, ..)) = ui {
             rtg.upload_ui(device, queue, ui);
         }

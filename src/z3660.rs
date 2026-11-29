@@ -131,6 +131,9 @@ const MAX_DIM: usize = 4096;
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct Z3660 {
+    /// Set after the desktop has sampled this board. Any board write invalidates scanout.
+    #[serde(skip)]
+    scanout_sampled: bool,
     /// Latched register words, indexed by (offset - REG_FIRST) / 4.
     regs: Vec<u32>,
     /// Board RAM behind the register file: P96 VRAM and the GFXData mailbox.
@@ -174,6 +177,7 @@ pub struct Z3660 {
 impl Z3660 {
     pub fn new() -> Self {
         Self {
+            scanout_sampled: false,
             regs: vec![0u32; ((REG_END - REG_FIRST) / 4) as usize],
             vram: vec![0u8; BACKED_BYTES],
             frame_phase: 0,
@@ -913,6 +917,10 @@ impl Z3660 {
         }
     }
 
+    pub(crate) fn take_scanout_dirty(&mut self) -> bool {
+        !std::mem::replace(&mut self.scanout_sampled, true)
+    }
+
     /// Whether the board is driving the display: SetSwitch(1) turns video
     /// capture off (RTG shown); SetSwitch(0) turns it on (the real firmware
     /// then shows the captured native video, which for the emulator means
@@ -1055,6 +1063,7 @@ impl ZorroDevice for Z3660 {
     }
 
     fn write(&mut self, off: u32, size: usize, value: u32, _host: &mut DeviceHost) {
+        self.scanout_sampled = false;
         if (REG_FIRST..REG_END).contains(&off) {
             let aligned = off & !3;
             if (off & 3) as usize + size > 4 {
@@ -1106,6 +1115,7 @@ impl ZorroDevice for Z3660 {
     }
 
     fn reset(&mut self) {
+        self.scanout_sampled = false;
         self.regs.fill(0);
         // Clear VRAM so a cold boot comes up with zeroed board RAM, like the
         // rest of the machine (Bus::power_on_reset). A warm reset re-inits
