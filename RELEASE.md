@@ -279,6 +279,12 @@ build one by hand on a Linux host:
 ./packaging/appimage/build-appimage.sh
 ```
 
+The AppImage's binaries are built with profile-guided optimisation; see
+[Profile-guided optimisation](#profile-guided-optimisation) below. A hand
+build needs rustc's `llvm-tools` component for it, or
+`COPPERLINE_PGO=0 ./packaging/appimage/build-appimage.sh` for a plain
+release build.
+
 ## Windows
 
 Windows distribution includes an installer and a portable ZIP per
@@ -461,6 +467,46 @@ These cores are loaded manually in RetroArch; see `docs/guide/libretro.md`.
 Before announcing the release, confirm the DMG, AppImage, network helper,
 both Windows installers and ZIPs, PDF manual, and all three libretro ZIPs are
 attached, and that the browser and documentation publishing workflows have passed.
+
+## Profile-guided optimisation
+
+`tools/pgo-build.sh` builds the release binaries twice: an instrumented
+build, training runs of it (`tools/pgo-train.sh`), then the build that ships,
+optimised from the merged profile. The training boots the bundled AROS ROM,
+a set of `timing-test` probes and `guest/osbench`, all files in this
+repository, so it runs on a hosted runner with no Kickstart or disk image.
+The script runs on Linux and macOS. The measured gain, the
+reasoning behind the training set and the check that the emulated machine is
+unchanged are in `docs/internals/jit-performance.md`, "Profile-guided
+release builds".
+
+Which packages use it:
+
+| Package | PGO | Why |
+|---|---|---|
+| Linux AppImage, net helper and tools tarballs | yes | `build-appimage.sh` calls `tools/pgo-build.sh`; every run of the `AppImage` workflow takes that path, not only a tag's. |
+| macOS disk image | no | The gain is there (27% fewer host cycles on an M5, 21% on an Intel Mac, with the same script and training set) but the `macOS` workflow has not been run this way. The arm64 slice can train natively on its runner; what is unchecked is whether the instrumented fat-LTO build fits that runner's 7 GB, and `target/pgo` has to stay out of the saved build cache. The x86-64 slice is cross-compiled on Apple Silicon, where it is already the slowest release build at about 50 minutes, and its training would run under Rosetta. |
+| Windows installer and ZIP | no | Not tried. The toolchain has the profiling runtime for both Windows targets, but `tools/pgo-build.sh` is a bash script that hands POSIX paths to rustc, and the build there is PowerShell. |
+| Libretro cores | no | The core is a shared library with no command line to train through; reusing the emulator's profile for it is untested. |
+| Homebrew | no | It builds on the user's machine with Homebrew's Rust, which has no `llvm-profdata`. |
+| Browser build | no | The toolchain has no profiling runtime for `wasm32-unknown-unknown`. |
+
+Rules for changing it:
+
+- The training set stays free of anything that cannot be committed. A
+  training run that fails stops the build, so a change that breaks a probe
+  on one of the training machines shows up in the `AppImage` workflow.
+- PGO must not change what the emulated machine does. After changing the
+  script, the training set or the toolchain's major LLVM, repeat the
+  save-state comparison in `docs/internals/jit-performance.md` before a
+  release.
+- Code no training run reaches gets nothing from the profile, and is built
+  as a plain release build builds it (the profile is merged with
+  `--sparse`). When a new subsystem becomes a host-time cost for users,
+  give the training set a run that reaches it.
+- The `AROS performance gate` compares plain release builds and says nothing
+  about the profile. Re-measure with the recipe in that chapter when the
+  training set changes.
 
 ## Crate packaging
 

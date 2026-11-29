@@ -4,7 +4,12 @@
 # .github/workflows/appimage.yml.
 #
 # What it does:
-#   1. Builds the release binary with the pinned dependency graph.
+#   1. Builds the release binaries with the pinned dependency graph and
+#      profile-guided optimisation (tools/pgo-build.sh): an instrumented
+#      build, training runs on files in this repository, then the build
+#      that ships. That needs rustc's own llvm-profdata (rustup component
+#      add llvm-tools) and a little over twice the build time;
+#      COPPERLINE_PGO=0 skips it for a plain release build.
 #   2. Stages an AppDir laid out like a /usr prefix, so romsearch.rs finds
 #      the bundled AROS ROM via <bindir>/../share/copperline/aros.
 #   3. Uses linuxdeploy to pull in the direct shared-library dependencies
@@ -34,18 +39,27 @@ arch="$(uname -m)"
 tools_dir="${LINUXDEPLOY_DIR:-$repo_root/.appimage-tools}"
 linuxdeploy="$tools_dir/linuxdeploy-$arch.AppImage"
 
-echo "==> Building release binary"
-cargo build --release --locked
+if [ "${COPPERLINE_PGO:-1}" = "0" ]; then
+  echo "==> Building release binaries (no PGO)"
+  cargo build --release --locked
+  bin_dir="target/release"
+else
+  echo "==> Building release binaries (PGO)"
+  tools/pgo-build.sh
+  # pgo-build.sh names the host triple explicitly, which moves Cargo's
+  # output from target/release to target/<triple>/release.
+  bin_dir="target/$(rustc -vV | sed -n 's/^host: //p')/release"
+fi
 
 echo "==> Staging AppDir"
 rm -rf "$appdir"
-install -Dm755 target/release/copperline "$appdir/usr/bin/copperline"
+install -Dm755 "$bin_dir/copperline" "$appdir/usr/bin/copperline"
 # The AppImage cannot retain file capabilities itself. Ship the narrowly
 # privileged Linux bridge helper and its setup/unit files inside the image;
 # `copperline --install-net-helper` copies the helper to /usr/libexec and gives
 # only that copy CAP_NET_RAW.
 net_helper_dir="$appdir/usr/libexec/copperline"
-install -Dm755 target/release/copperline-net-helper \
+install -Dm755 "$bin_dir/copperline-net-helper" \
   "$net_helper_dir/copperline-net-helper"
 install -Dm755 packaging/linux/copperline-net-helper-setup \
   "$net_helper_dir/copperline-net-helper-setup"
@@ -178,7 +192,7 @@ helper_bundle="Copperline-$VERSION-$arch-net-helper"
 helper_stage="$repo_root/target/$helper_bundle"
 rm -rf "$helper_stage"
 mkdir -p "$helper_stage"
-install -m755 target/release/copperline-net-helper \
+install -m755 "$bin_dir/copperline-net-helper" \
   "$helper_stage/copperline-net-helper"
 install -m755 packaging/linux/copperline-net-helper-setup \
   "$helper_stage/copperline-net-helper-setup"
@@ -197,8 +211,8 @@ tools_bundle="Copperline-$VERSION-$arch-tools"
 tools_stage="$repo_root/target/$tools_bundle"
 rm -rf "$tools_stage"
 mkdir -p "$tools_stage"
-install -m755 target/release/copperline-ctl "$tools_stage/copperline-ctl"
-install -m755 target/release/copperline-import-uae \
+install -m755 "$bin_dir/copperline-ctl" "$tools_stage/copperline-ctl"
+install -m755 "$bin_dir/copperline-import-uae" \
   "$tools_stage/copperline-import-uae"
 install -m644 LICENSE "$tools_stage/LICENSE"
 install -m644 packaging/linux/copperline-tools-README.txt "$tools_stage/README.txt"

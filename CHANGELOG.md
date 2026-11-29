@@ -41,6 +41,18 @@ for the earlier release notes.
   warp slows for your input after you switch it on, a message on screen says
   so; before, warp seemed to stop working for no reason on a click (#1011).
 
+### Changed
+
+- The Linux AppImage is built with profile-guided optimisation and needs
+  about a fifth less host CPU for the same emulation: between 10% and 26%
+  fewer host cycles on eight runs of real titles
+  (docs/internals/jit-performance.md, "Profile-guided release builds"). The
+  emulated machine is unchanged: a save state from the new build matches
+  one from a plain build of the same source in every byte but the time it
+  was saved. `tools/pgo-build.sh` makes the same build from source
+  (docs/guide/getting-started.md, "Profile-guided builds"). The macOS,
+  Windows and libretro packages are built as before.
+
 ## 1.3.0 - 2026-11-28
 
 ### Added
