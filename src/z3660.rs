@@ -403,7 +403,6 @@ impl Z3660 {
         const OP_INVERTRECT: u32 = 9;
         const OP_SPRITE_XY: u32 = 11;
         const MINTERM_SRC_IDX: u8 = 12;
-        const MINTERM_NOTSRC_IDX: u8 = 3;
         const COMPLEMENT: u8 = 2;
         const OP_SPRITE_COLOR: u32 = 12;
         const OP_SPRITE_BITMAP: u32 = 13;
@@ -735,17 +734,11 @@ impl Z3660 {
                     pen
                 };
                 let at_of = |y: usize, x: usize| dst + (dyr + y) * dpitch + (dxr + x) * dbpp;
-                // P2D's pixel for a pen: the firmware reads the colour-table
-                // entry as an unswapped word, like the mailbox pens.
-                let entry_of =
-                    |z: &Self, pen: usize| colour_word_pixel(z.px_get(pal + 4 * pen, 4), bpp);
 
-                // Both the op and the blit function are fixed for the whole
-                // blit, so each combination we special-case gets its own loop
-                // rather than a loop-invariant test per pixel. The cases worth
-                // one are the functions of the source alone, which need no
-                // destination read: SRC everywhere, and NOTSRC on the direct
-                // path, where it is a lookup like SRC and not a bitwise op.
+                // P2C's SRC needs no destination read, so it gets its own
+                // loop rather than a loop-invariant test per pixel. P2D's
+                // store switch has no 8-bit case, so a P2D onto a CLUT surface
+                // writes nothing; P96 sends those blits to P2C anyway.
                 if op == OP_P2C {
                     if func == MINTERM_SRC_IDX {
                         for y in 0..h {
@@ -763,33 +756,74 @@ impl Z3660 {
                             }
                         }
                     }
-                } else if func == MINTERM_SRC_IDX {
+                } else if bpp != 1 {
+                    // P2D combines source and destination in the pen domain
+                    // (firmware p2d_rect), never bitwise on colours: it maps
+                    // the destination pixel back to a pen, mixes that with
+                    // the source pen as a byte, and stores the colour-table
+                    // entry the result selects.
+                    let depth_mask = ((1u16 << planes) - 1) as u8;
+                    // The table's pixels, read as unswapped words like the
+                    // mailbox pens. The driver stages it in scratch apart
+                    // from the destination, so one read serves the blit.
+                    let table: Vec<u32> = (0..256)
+                        .map(|pen| colour_word_pixel(self.px_get(pal + 4 * pen, 4), bpp))
+                        .collect();
+                    // reverse_lookup: the first entry below (1 << planes) - 1
+                    // that holds the pixel, so the depth's last entry never
+                    // matches, and pen 0 when none does. At 15/16 bits the
+                    // firmware reads dp[x] through its 32-bit row pointer,
+                    // which compares the pixel pair at byte 4x with the whole
+                    // entry word; this compares pixel x with the pixel an
+                    // entry stores, which is what the lookup is meant to do.
+                    let mut reverse: Vec<(u32, u8)> = table[..usize::from(depth_mask)]
+                        .iter()
+                        .enumerate()
+                        .map(|(pen, &px)| (px, pen as u8))
+                        .collect();
+                    // Sorted by pixel then pen, so dedup keeps the lowest pen.
+                    reverse.sort_unstable();
+                    reverse.dedup_by_key(|e| e.0);
+                    let pen_at = |z: &Self, at: usize| -> u8 {
+                        let px = z.px_get(at, bpp);
+                        reverse
+                            .binary_search_by_key(&px, |e| e.0)
+                            .map_or(0, |i| reverse[i].1)
+                    };
+                    // FALSE, NOTSRC, SRC and TRUE leave the destination unread.
+                    let reads_dst = !matches!(func, 0 | 3 | 12 | 15);
                     for y in 0..h {
                         for x in 0..w {
-                            let (pen, at) = (pen_of(self, y, x), at_of(y, x));
-                            let col = entry_of(self, pen);
-                            self.px_put(at, bpp, col);
-                        }
-                    }
-                } else if func == MINTERM_NOTSRC_IDX {
-                    // A function of the source alone acts on the pen, not on
-                    // the color the pen maps to: P96 expects ~pen to select
-                    // another entry of the ColorIndexMapping, while inverting
-                    // the color it mapped to lands outside the palette.
-                    for y in 0..h {
-                        for x in 0..w {
-                            let (pen, at) = (pen_of(self, y, x), at_of(y, x));
-                            let col = entry_of(self, pen ^ 0xFF);
-                            self.px_put(at, bpp, col);
-                        }
-                    }
-                } else {
-                    for y in 0..h {
-                        for x in 0..w {
-                            let (pen, at) = (pen_of(self, y, x), at_of(y, x));
-                            let col = entry_of(self, pen);
-                            let v = minterm_apply(func, col, self.px_get(at, bpp));
-                            self.px_put(at, bpp, v);
+                            let at = at_of(y, x);
+                            let b = pen_of(self, y, x) as u8;
+                            // DECODE_INVERTED_PLANAR_PIXEL: set only for an
+                            // enabled plane within the depth whose bit is
+                            // clear, not the whole byte complemented.
+                            let nb = !b & layer_mask & depth_mask;
+                            let c = if reads_dst { pen_at(self, at) } else { 0 };
+                            // A complemented destination pen is a whole byte,
+                            // as are NOR, NAND and NEOR, so INVERT,
+                            // NOTONLYDST and those three can select entries
+                            // above the depth.
+                            let d = match func {
+                                0 => 0,          // FALSE
+                                1 => !(c | b),   // NOR
+                                2 => c & nb,     // ONLYDST
+                                3 => nb,         // NOTSRC
+                                4 => !c & b,     // ONLYSRC
+                                5 => !c,         // INVERT
+                                6 => c ^ b,      // EOR
+                                7 => !(c & b),   // NAND
+                                8 => c & b,      // AND
+                                9 => !(c ^ b),   // NEOR
+                                10 => c,         // DST
+                                11 => c | nb,    // NOTONLYSRC
+                                12 => b,         // SRC
+                                13 => !c | b,    // NOTONLYDST
+                                14 => c | b,     // OR
+                                _ => depth_mask, // TRUE
+                            };
+                            self.px_put(at, bpp, table[usize::from(d)]);
                         }
                     }
                 }
@@ -1886,41 +1920,177 @@ mod exec_tests {
         }
     }
 
-    /// NOTSRC on a direct screen complements the pen and looks that entry up in
-    /// the ColorIndexMapping. Complementing the color the pen maps to instead
-    /// lands on a color the mapping never contains, which is what P96's own
-    /// reference rendering shows up.
-    #[test]
-    fn p2d_notsrc_inverts_the_pen() {
-        let (mut z, mut m) = (Z3660::new(), mem());
+    /// Stage a P2D: the colour table at 0x2000 (`entries` as (pen, word)
+    /// pairs, the rest zero) with `planes` planes of one-byte rows after it,
+    /// one row high, onto the surface at 0x100. Rings the op.
+    #[allow(clippy::too_many_arguments)]
+    fn p2d(
+        z: &mut Z3660,
+        m: &mut Memory,
+        colormode: u8,
+        planes: &[u8],
+        layer_mask: u16,
+        entries: &[(usize, u32)],
+        w: u16,
+        minterm: u8,
+    ) {
         let v = VRAM_OFFSET as usize;
         let g = GFXDATA_OFFSET;
-
-        // CLUT at 0x2000 with the planes at +1024, decoding to pens 1 and 3.
-        // Only the entries the complemented pens select are filled in, so a
-        // lookup by the pen itself reads zero.
-        z.vram[v + 0x2000 + 4 * 0xFE..v + 0x2000 + 4 * 0xFE + 2].copy_from_slice(&[0x12, 0x34]);
-        z.vram[v + 0x2000 + 4 * 0xFC..v + 0x2000 + 4 * 0xFC + 2].copy_from_slice(&[0x56, 0x78]);
-        z.vram[v + 0x2400] = 0xC0;
-        z.vram[v + 0x2401] = 0x40;
+        for &(pen, word) in entries {
+            let at = v + 0x2000 + 4 * pen;
+            z.vram[at..at + 4].copy_from_slice(&word.to_be_bytes());
+        }
+        // Plane p's row sits plane_size = pitch * h = 1 byte after plane p-1.
+        z.vram[v + 0x2400..v + 0x2400 + planes.len()].copy_from_slice(planes);
         gfxdata(
-            &mut z,
+            z,
             0x100,
             0x2000,
             0,
             0,
-            [0, 0, 2],
+            [0, 0, w],
             [0, 0, 1],
-            0xFF,
+            layer_mask,
             [4, 1],
-            1,
+            colormode,
             0,
             0xFF,
+            minterm,
+        );
+        z.vram[g + 0x22..g + 0x24].copy_from_slice(&(planes.len() as u16).to_be_bytes());
+        ring(z, m, 8);
+    }
+
+    /// NOTSRC on a direct screen complements the pen and looks that entry up in
+    /// the ColorIndexMapping, and the complement covers only the planes the
+    /// blit decodes: two planes turn pens 1 and 3 into 2 and 0, not 0xFE and
+    /// 0xFC. Complementing the color the pen maps to instead lands on a color
+    /// the mapping never contains.
+    #[test]
+    fn p2d_notsrc_inverts_the_pen() {
+        let (mut z, mut m) = (Z3660::new(), mem());
+        let v = VRAM_OFFSET as usize;
+        // Pens 1 and 3. Only the entries the complemented pens select are
+        // filled in, so a lookup by the pen itself, or by its whole-byte
+        // complement, reads zero.
+        p2d(
+            &mut z,
+            &mut m,
+            1,
+            &[0xC0, 0x40],
+            0xFF,
+            &[(2, 0x1234_0000), (0, 0x5678_0000)],
+            2,
             3,
         );
-        z.vram[g + 0x22..g + 0x24].copy_from_slice(&2u16.to_be_bytes());
-        ring(&mut z, &mut m, 8);
         assert_eq!(&z.vram[v + 0x100..v + 0x104], &[0x12, 0x34, 0x56, 0x78]);
+    }
+
+    /// At depth 8 the plane-masked complement is the whole byte: pen 0x5A
+    /// selects entry 0xA5 and pen 0 selects entry 0xFF, which the store reaches
+    /// even though the reverse lookup never matches it.
+    #[test]
+    fn p2d_notsrc_at_depth_8_complements_the_byte() {
+        let (mut z, mut m) = (Z3660::new(), mem());
+        let v = VRAM_OFFSET as usize;
+        // Pixel 0 is pen 0x5A (planes 1, 3, 4 and 6), pixel 1 pen 0.
+        let mut planes = [0u8; 8];
+        for (p, plane) in planes.iter_mut().enumerate() {
+            if 0x5A & (1 << p) != 0 {
+                *plane = 0x80;
+            }
+        }
+        p2d(
+            &mut z,
+            &mut m,
+            2,
+            &planes,
+            0xFF,
+            &[(0xA5, 0x1122_3344), (0xFF, 0x5566_7788)],
+            2,
+            3,
+        );
+        assert_eq!(
+            &z.vram[v + 0x100..v + 0x108],
+            &[0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88]
+        );
+    }
+
+    /// ONLYDST works on pens: yellow maps back to pen 2, source pen 1's
+    /// complement within two planes is 2, and 2 & 2 keeps yellow. Clearing
+    /// red's bits from yellow as colours would leave green (07E0) instead.
+    #[test]
+    fn p2d_onlydst_masks_the_destination_pen() {
+        let (mut z, mut m) = (Z3660::new(), mem());
+        let v = VRAM_OFFSET as usize;
+        // RGB565 yellow, followed by a zero pixel.
+        z.vram[v + 0x100..v + 0x104].copy_from_slice(&[0xFF, 0xE0, 0x00, 0x00]);
+        p2d(
+            &mut z,
+            &mut m,
+            1,
+            &[0x80, 0x00],
+            0xFF,
+            &[(1, 0xF800_0000), (2, 0xFFE0_0000)],
+            1,
+            2,
+        );
+        assert_eq!(&z.vram[v + 0x100..v + 0x104], &[0xFF, 0xE0, 0x00, 0x00]);
+    }
+
+    /// The reverse lookup scans entries 0 to (1 << planes) - 2 and takes the
+    /// first match, falling back to pen 0. INVERT then complements the whole
+    /// byte: over a pixel only the depth's last entry holds it stores entry
+    /// !0 = 0xFF, and over a colour two entries share it uses the lower pen.
+    #[test]
+    fn p2d_reverse_lookup_skips_the_last_entry() {
+        let (mut z, mut m) = (Z3660::new(), mem());
+        let v = VRAM_OFFSET as usize;
+        // 32-bit pixels: entry 3's colour, then the colour entries 1 and 2
+        // share. Matching entry 3 would store entry 0xFC (zero), matching
+        // entry 2 would store entry 0xFD.
+        z.vram[v + 0x100..v + 0x108].copy_from_slice(&[0, 0, 0x33, 0, 0, 0, 0x11, 0]);
+        p2d(
+            &mut z,
+            &mut m,
+            2,
+            &[0, 0],
+            0xFF,
+            &[
+                (1, 0x0000_1100),
+                (2, 0x0000_1100),
+                (3, 0x0000_3300),
+                (0xFF, 0x0000_00AA),
+                (0xFE, 0x0000_00BB),
+                (0xFD, 0x0000_00CC),
+            ],
+            2,
+            5,
+        );
+        assert_eq!(
+            &z.vram[v + 0x100..v + 0x108],
+            &[0, 0, 0, 0xAA, 0, 0, 0, 0xBB]
+        );
+    }
+
+    /// p2d_rect stores only at 15, 16 and 32 bits: onto an 8-bit surface the
+    /// op leaves the destination as it was.
+    #[test]
+    fn p2d_stores_nothing_at_8_bits() {
+        let (mut z, mut m) = (Z3660::new(), mem());
+        let v = VRAM_OFFSET as usize;
+        z.vram[v + 0x100..v + 0x102].copy_from_slice(&[0x42, 0x43]);
+        p2d(
+            &mut z,
+            &mut m,
+            0,
+            &[0xC0, 0x40],
+            0xFF,
+            &[(1, 0x0101_0101), (3, 0x0303_0303)],
+            2,
+            12,
+        );
+        assert_eq!(&z.vram[v + 0x100..v + 0x102], &[0x42, 0x43]);
     }
 }
 
