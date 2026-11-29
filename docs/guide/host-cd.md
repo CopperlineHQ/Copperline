@@ -25,7 +25,9 @@ Host CD/DVD drives (name one as [cd] image, a [scsi]/[ide]/[lide] CD slot, or --
   E:         ASUS BW-16D1HT (no disc)
 ```
 
-Listing opens no drive, so it spins nothing up and needs no privileges.
+Listing opens no drive, so it spins nothing up and needs no privileges. On
+Linux it does not say whether a disc is in, since the system cannot tell
+without opening the drive.
 
 ## Naming a drive
 
@@ -98,8 +100,8 @@ unit2 = "/dev/sr0"
 ## Changing discs
 
 While its disc is in the emulated drive, Copperline holds the host drive
-open, and neither Linux nor macOS will eject a disc that another program has
-open. To change discs:
+open, and Linux and macOS will not eject a disc from their own menus while
+another program has it open. To change discs:
 
 1. Eject the disc in Copperline: the status bar's CD eject button, or **CD
    Drive -> Eject Disc**. This lets the host drive go.
@@ -109,6 +111,14 @@ open. To change discs:
 If the guest reads the drive again after an eject while the same disc is
 still in it, Copperline opens the drive again. If a different disc is in it,
 the reads fail until the disc is put in through the menu.
+
+A drive's own eject button can still change the disc behind Copperline's
+back on Windows and Linux. Copperline notices on the guest's next reads,
+forgets everything it had read from the old disc, and fails the reads until
+the new disc is put in from **CD Drive**. Putting the old disc back makes
+it readable again. Two discs with the same tracks, such as two releases of
+the same data disc, are told apart by their volume descriptors, so a
+different disc is never read as if it were the one the machine has.
 
 ## Permissions
 
@@ -145,8 +155,11 @@ it.
 
 ## Save states and netplay
 
-A save state records the drive's name and the disc's layout. Loading the
-state opens the drive again, and fails rather than resuming if the disc in
-it is not the one the state was saved with.
+A save state records the drive's name, the disc's layout and its volume
+descriptor. Loading the state opens the drive again, and fails rather than
+resuming if the disc in it is not the one the state was saved with. A state
+saved with the emulated drive's tray open (the disc ejected in Copperline,
+or a swap under way) does not need the old disc: the drive is opened only
+if the guest reads that disc again.
 
 Netplay refuses host CD drives, as it refuses CD images.

@@ -15,7 +15,11 @@
 //! Cooked data is a plain read of the device at a 2048-byte offset, CD-DA
 //! is `IOCTL_CDROM_RAW_READ` in its `CDDA` mode, and Mode 2 sectors come
 //! from its `RawWithSubCode` mode (the whole sector, any type, then the
-//! subchannel), falling back to `XAForm2`.
+//! subchannel). A drive without that falls back to `XAForm2`, which reads
+//! only Form 2 sectors, so a Form 1 sector it refuses is read as user data
+//! and rebuilt ([`super::read_mode2_by_form`]). Nothing locks the tray, so
+//! the media-change count `IOCTL_STORAGE_CHECK_VERIFY2` reports is how a
+//! disc swapped by hand is noticed.
 
 use anyhow::{bail, Context, Result};
 use std::ffi::c_void;
@@ -35,6 +39,7 @@ const OPEN_EXISTING: u32 = 3;
 /// `GetDriveTypeW`'s answer for a CD-ROM (or DVD, or Blu-ray) drive.
 const DRIVE_CDROM: u32 = 5;
 const ERROR_NOT_READY: i32 = 21;
+const ERROR_MEDIA_CHANGED: i32 = 1110;
 
 /// `CTL_CODE(IOCTL_CDROM_BASE, 0x0015, METHOD_BUFFERED, FILE_READ_ACCESS)`.
 const IOCTL_CDROM_READ_TOC_EX: u32 = 0x0002_4054;
@@ -167,6 +172,14 @@ fn disc_ready(handle: RawHandle) -> std::io::Result<()> {
     device_io(handle, IOCTL_STORAGE_CHECK_VERIFY2, &[], &mut []).map(drop)
 }
 
+/// The drive's media-change count, which `IOCTL_STORAGE_CHECK_VERIFY2`
+/// returns when given room for it (`None` from a driver that does not).
+fn change_count(handle: RawHandle) -> std::io::Result<Option<u32>> {
+    let mut count = [0u8; 4];
+    let returned = device_io(handle, IOCTL_STORAGE_CHECK_VERIFY2, &[], &mut count)?;
+    Ok((returned == count.len()).then(|| u32::from_le_bytes(count)))
+}
+
 pub(super) fn recognize(path: &Path) -> Option<String> {
     let letter = super::drive_letter(path.to_str()?)?;
     is_cd_drive(letter).then(|| format!("{letter}:"))
@@ -175,6 +188,8 @@ pub(super) fn recognize(path: &Path) -> Option<String> {
 struct Drive {
     name: String,
     file: std::fs::File,
+    /// The media-change count when the drive was opened.
+    changes: Option<u32>,
 }
 
 pub(super) fn open(name: &str) -> Result<Box<dyn CdDevice>> {
@@ -196,9 +211,11 @@ pub(super) fn open(name: &str) -> Result<Box<dyn CdDevice>> {
             Err(error) => return Err(error).with_context(|| format!("{name}: checking the disc")),
         }
     }
+    let changes = change_count(handle.as_raw_handle()).ok().flatten();
     Ok(Box::new(Drive {
         name: name.to_string(),
         file: std::fs::File::from(handle),
+        changes,
     }))
 }
 
@@ -239,9 +256,8 @@ impl Drive {
     }
 
     fn read_mode2(&self, lba: u32, count: u32, buf: &mut [u8]) -> Result<()> {
-        let sectors = count as usize;
         let mode2 = Area::Mode2.bytes();
-        let mut raw = vec![0u8; sectors * RAW_SUBCODE_SECTOR];
+        let mut raw = vec![0u8; count as usize * RAW_SUBCODE_SECTOR];
         if self.raw_read(lba, count, RAW_WITH_SUBCODE, &mut raw).ok() == Some(raw.len()) {
             for (out, sector) in buf
                 .chunks_exact_mut(mode2)
@@ -251,8 +267,21 @@ impl Drive {
             }
             return Ok(());
         }
-        // XAForm2 returns either the 2336 bytes from the subheader on or the
-        // whole sector, depending on the driver; the length says which.
+        super::read_mode2_by_form(
+            lba,
+            count,
+            buf,
+            |lba, count, out| self.read_form2(lba, count, out),
+            |lba, out| self.read_cooked(lba, out),
+        )
+    }
+
+    /// Form 2 sectors through `XAForm2`, which returns either the 2336
+    /// bytes from the subheader on or the whole sector, depending on the
+    /// driver; the length says which.
+    fn read_form2(&self, lba: u32, count: u32, buf: &mut [u8]) -> Result<()> {
+        let sectors = count as usize;
+        let mode2 = Area::Mode2.bytes();
         let whole = crate::cdrom::RAW_SECTOR_BYTES;
         let mut raw = vec![0u8; sectors * whole];
         let returned = self
@@ -269,6 +298,23 @@ impl Drive {
                 "{}: {returned} bytes for {count} Mode 2 sectors from {lba}",
                 self.name
             );
+        }
+        Ok(())
+    }
+
+    /// User data: a plain read of the device at a 2048-byte offset.
+    fn read_cooked(&self, lba: u32, buf: &mut [u8]) -> Result<()> {
+        let mut done = 0;
+        let offset = u64::from(lba) * Area::Cooked.bytes() as u64;
+        while done < buf.len() {
+            let n = self
+                .file
+                .seek_read(&mut buf[done..], offset + done as u64)
+                .with_context(|| format!("{}: reading sectors from {lba}", self.name))?;
+            if n == 0 {
+                bail!("{}: the disc ends before sector {lba}", self.name);
+            }
+            done += n;
         }
         Ok(())
     }
@@ -297,21 +343,7 @@ impl CdDevice for Drive {
 
     fn read(&mut self, lba: u32, count: u32, area: Area, buf: &mut [u8]) -> Result<()> {
         match area {
-            Area::Cooked => {
-                let mut done = 0;
-                let offset = u64::from(lba) * Area::Cooked.bytes() as u64;
-                while done < buf.len() {
-                    let n = self
-                        .file
-                        .seek_read(&mut buf[done..], offset + done as u64)
-                        .with_context(|| format!("{}: reading sectors from {lba}", self.name))?;
-                    if n == 0 {
-                        bail!("{}: the disc ends before sector {lba}", self.name);
-                    }
-                    done += n;
-                }
-                Ok(())
-            }
+            Area::Cooked => self.read_cooked(lba, buf),
             Area::Audio => {
                 let returned = self
                     .raw_read(lba, count, CDDA, buf)
@@ -326,6 +358,18 @@ impl CdDevice for Drive {
                 Ok(())
             }
             Area::Mode2 => self.read_mode2(lba, count, buf),
+        }
+    }
+
+    fn media_changed(&mut self) -> bool {
+        match change_count(self.file.as_raw_handle()) {
+            Ok(count) => self.changes.is_some() && count != self.changes,
+            // The driver reports a change once as an error, and an empty
+            // drive as not ready.
+            Err(error) => matches!(
+                error.raw_os_error(),
+                Some(ERROR_MEDIA_CHANGED | ERROR_NOT_READY)
+            ),
         }
     }
 }

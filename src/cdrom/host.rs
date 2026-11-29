@@ -104,7 +104,7 @@ impl Area {
 }
 
 /// One track as the drive's table of contents gives it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct TocTrack {
     pub number: u8,
     /// The CONTROL field's data bit: a data track rather than CD-DA.
@@ -116,7 +116,7 @@ pub(crate) struct TocTrack {
 }
 
 /// A disc's table of contents.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Toc {
     pub tracks: Vec<TocTrack>,
     /// LBA of the (last session's) lead-out: the disc's length in sectors.
@@ -156,9 +156,7 @@ pub(crate) fn lba_msf(lba: u32) -> (u8, u8, u8) {
 /// disc type in PSEC, and A2h its lead-out.
 #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 pub(crate) fn parse_full_toc(bytes: &[u8]) -> Result<Toc> {
-    ensure!(bytes.len() >= 4, "a {}-byte full TOC", bytes.len());
-    let length = usize::from(u16::from_be_bytes([bytes[0], bytes[1]])) + 2;
-    let end = length.min(bytes.len());
+    let end = response_end(bytes)?;
     let mut xa_sessions = Vec::new();
     let mut tracks: Vec<(u8, TocTrack)> = Vec::new();
     let mut leadout: Option<(u8, u32)> = None;
@@ -210,13 +208,25 @@ pub(crate) fn parse_full_toc(bytes: &[u8]) -> Result<Toc> {
     Ok(toc)
 }
 
+/// Where a READ TOC response's entries end: its length field counts the
+/// bytes after itself, so it must cover the rest of the four-byte header,
+/// and a drive that says more than it returned is read as far as it did.
+fn response_end(bytes: &[u8]) -> Result<usize> {
+    ensure!(bytes.len() >= 4, "a {}-byte TOC response", bytes.len());
+    let length = usize::from(u16::from_be_bytes([bytes[0], bytes[1]])) + 2;
+    ensure!(
+        length >= 4,
+        "a TOC response whose length field says {} bytes, short of its header",
+        length - 2
+    );
+    Ok(length.min(bytes.len()))
+}
+
 /// Parse an MMC READ TOC response in format 0000b with LBA addresses (the
 /// MSF bit clear). It says nothing of the disc type, so no track is XA.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn parse_formatted_toc(bytes: &[u8]) -> Result<Toc> {
-    ensure!(bytes.len() >= 4, "a {}-byte TOC", bytes.len());
-    let length = usize::from(u16::from_be_bytes([bytes[0], bytes[1]])) + 2;
-    let end = length.min(bytes.len());
+    let end = response_end(bytes)?;
     let mut tracks = Vec::new();
     let mut leadout = None;
     for entry in bytes[4..end].chunks_exact(8) {
@@ -267,6 +277,20 @@ impl Toc {
         Ok(())
     }
 
+    /// Whether `other` describes the same disc: the same tracks, kinds of
+    /// track and lead-out. The XA flag is left out, since it can come from
+    /// a separate query (the full TOC, a probe read) that may not answer
+    /// the same way twice.
+    pub(crate) fn same_disc(&self, other: &Self) -> bool {
+        self.leadout == other.leadout
+            && self.tracks.len() == other.tracks.len()
+            && self
+                .tracks
+                .iter()
+                .zip(&other.tracks)
+                .all(|(a, b)| a.number == b.number && a.data == b.data && a.start == b.start)
+    }
+
     /// One Mode 1 track covering `sectors`: what a DVD, which has no CD
     /// table of contents, is read as.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -291,6 +315,42 @@ pub(crate) trait CdDevice: Send {
     /// `count` consecutive sectors from `lba`, each `area.bytes()` long,
     /// into `buf` (exactly `count * area.bytes()` bytes).
     fn read(&mut self, lba: u32, count: u32, area: Area, buf: &mut [u8]) -> Result<()>;
+
+    /// Whether the disc may have been taken out or changed since the drive
+    /// was opened (or this was last asked). A host that cannot tell says
+    /// no; one that will not eject a disc while it is open never needs to.
+    fn media_changed(&mut self) -> bool {
+        false
+    }
+}
+
+/// Read `count` Mode 2 sectors from `lba` with a drive whose only Mode 2
+/// read names the form it expects, as Windows' `XAForm2` does: a Form 1
+/// sector fails that read, so each sector the run will not give is read
+/// on its own, as Form 2, and failing that as its 2048 bytes of user data,
+/// from which the Form 1 sector's 2336 bytes are rebuilt. A track can mix
+/// both forms (a Video CD's files are Form 1, its video Form 2).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn read_mode2_by_form(
+    lba: u32,
+    count: u32,
+    buf: &mut [u8],
+    mut form2: impl FnMut(u32, u32, &mut [u8]) -> Result<()>,
+    mut cooked: impl FnMut(u32, &mut [u8]) -> Result<()>,
+) -> Result<()> {
+    if form2(lba, count, buf).is_ok() {
+        return Ok(());
+    }
+    for (i, sector) in buf.chunks_exact_mut(MODE2_SECTOR_BYTES).enumerate() {
+        let at = lba + i as u32;
+        if form2(at, 1, sector).is_ok() {
+            continue;
+        }
+        let mut data = [0u8; DATA_SECTOR_BYTES];
+        cooked(at, &mut data).with_context(|| format!("sector {at} as Form 1 or Form 2"))?;
+        sector.copy_from_slice(&super::mode2_form1_payload(&data));
+    }
+    Ok(())
 }
 
 /// A host optical drive as `--list-cd-drives` shows it.
@@ -359,7 +419,18 @@ pub fn names_a_device(path: &Path) -> bool {
     if cfg!(windows) {
         drive_letter(text).is_some()
     } else {
-        text.starts_with("/dev/")
+        text.starts_with("/dev/") && !names_a_file(path)
+    }
+}
+
+/// Whether a path under `/dev` is an ordinary file or folder after all
+/// (Linux's `/dev/shm` holds such things), or a missing one that names a
+/// file by its extension, so it keeps the image handling any other path
+/// gets. Following links, so `/dev/cdrom` is the drive it points at.
+fn names_a_file(path: &Path) -> bool {
+    match std::fs::metadata(path) {
+        Ok(meta) => meta.is_file() || meta.is_dir(),
+        Err(_) => path.extension().is_some(),
     }
 }
 
@@ -443,7 +514,8 @@ impl Cache {
 
 /// What the machine's reads and the worker share. Lock order is device,
 /// then cache; nothing holds the cache while it waits for the device. The
-/// device is `None` once [`HostCd::release`] has let the drive go.
+/// device is `None` while the drive is let go: after [`HostCd::release`],
+/// a disc change, or a restored state whose tray was open.
 struct Shared {
     device: Mutex<Option<Box<dyn CdDevice>>>,
     cache: Mutex<Cache>,
@@ -452,6 +524,10 @@ struct Shared {
 
 /// How a released drive is opened again.
 type Opener = dyn Fn() -> Result<Box<dyn CdDevice>> + Send + Sync;
+
+/// How often a read that finds its run cached also asks the drive whether
+/// its disc has changed. A read that goes to the drive always asks.
+const MEDIA_CHECK: std::time::Duration = std::time::Duration::from_millis(500);
 
 fn lock<T: ?Sized>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -467,9 +543,28 @@ fn read_span(device: &mut dyn CdDevice, span: Span) -> Result<Arc<[u8]>> {
     Ok(data.into())
 }
 
+/// Drop everything read from the disc: it is gone, or may be.
+fn forget(shared: &Shared) {
+    let mut cache = lock(&shared.cache);
+    cache.ahead.clear();
+    cache.runs.clear();
+    cache.order.clear();
+}
+
+/// Let the drive go if its disc has changed, so that nothing read from the
+/// old disc is served for the new one and the next read must prove which
+/// disc it is reading. Called with the device locked.
+fn drop_if_changed(shared: &Shared, slot: &mut Option<Box<dyn CdDevice>>, name: &str) {
+    if slot.as_mut().is_some_and(|device| device.media_changed()) {
+        *slot = None;
+        forget(shared);
+        log::warn!("cd: the disc in {name} has been taken out or changed");
+    }
+}
+
 /// The worker: fetch whatever the last read said comes next, until the
 /// drive is closed.
-fn fetch_ahead(shared: &Shared) {
+fn fetch_ahead(shared: &Shared, name: &str) {
     loop {
         let span = {
             let mut cache = lock(&shared.cache);
@@ -489,9 +584,12 @@ fn fetch_ahead(shared: &Shared) {
                 }
             }
         };
-        let mut device = lock(&shared.device);
-        // A released drive is reopened by the guest's next read, not here.
-        let Some(device) = device.as_mut() else {
+        let mut slot = lock(&shared.device);
+        // Asked before every run fetched, or a disc swapped since the last
+        // read would have its sectors cached under the old one's layout.
+        drop_if_changed(shared, &mut slot, name);
+        // A drive let go is opened again by the guest's next read, not here.
+        let Some(device) = slot.as_mut() else {
             continue;
         };
         if lock(&shared.cache).runs.contains_key(&span.key()) {
@@ -505,17 +603,46 @@ fn fetch_ahead(shared: &Shared) {
     }
 }
 
+/// What tells apart two discs with the same table of contents: the first
+/// data track's volume descriptor (its sector 16), which carries the
+/// volume's name and creation time. A disc with no data track has its
+/// table of contents alone; audio is not used, because reading it again
+/// need not give the same bytes.
+fn fingerprint(device: &mut dyn CdDevice, toc: &Toc, extents: &[Extent]) -> Option<String> {
+    let track = toc.tracks.iter().find(|t| t.data)?;
+    let sector = track.start + 16;
+    let extent = extents
+        .iter()
+        .find(|e| sector >= e.start && sector < e.end)?;
+    if extent.area == Area::Audio {
+        return None;
+    }
+    let span = Span {
+        area: extent.area,
+        first: sector,
+        count: 1,
+    };
+    read_span(device, span)
+        .ok()
+        .map(|data| crate::hash::sha256_hex(&data))
+}
+
 /// The disc in a host optical drive, as a [`super::CdImage`] backend.
 pub(crate) struct HostCd {
     name: String,
-    /// The disc's table of contents as it went in: what a reopened drive
-    /// must still hold.
+    /// The disc's table of contents and fingerprint as it went in: what a
+    /// reopened drive must still hold.
     toc: Toc,
+    fingerprint: Option<String>,
     extents: Vec<Extent>,
     total_sectors: u32,
     shared: Arc<Shared>,
     worker: Option<std::thread::JoinHandle<()>>,
     opener: Box<Opener>,
+    /// When a read last asked the drive whether its disc had changed, and
+    /// how often a read served from the cache asks again.
+    last_check: Option<std::time::Instant>,
+    check_every: std::time::Duration,
 }
 
 impl std::fmt::Debug for HostCd {
@@ -538,18 +665,104 @@ impl Drop for HostCd {
     }
 }
 
+/// The message for a drive whose disc is not the one the machine has.
+fn changed_disc(name: &str) -> String {
+    format!(
+        "{name}: the disc in the drive is not the one the machine has; put it in \
+         from the CD Drive menu"
+    )
+}
+
+/// The reads of each stretch of the disc, rebuilt from a save state's
+/// track list: what [`HostCd::with_device`] derived when the disc went in.
+fn extents_of(tracks: &[CdTrack], total: u32) -> Result<Vec<Extent>> {
+    let mut extents = Vec::with_capacity(tracks.len());
+    for (i, track) in tracks.iter().enumerate() {
+        let area = match track.kind {
+            TrackKind::Mode1_2048 => Area::Cooked,
+            TrackKind::Mode2_2336 => Area::Mode2,
+            TrackKind::Audio => Area::Audio,
+            kind => bail!(
+                "track {} is {kind:?}, which no host drive reads",
+                track.number
+            ),
+        };
+        let start = if i == 0 { 0 } else { track.start_sector };
+        let end = track.start_sector + track.sector_count;
+        ensure!(
+            start < end && extents.last().is_none_or(|e: &Extent| e.end == start),
+            "track {} does not follow on from the one before it",
+            track.number
+        );
+        extents.push(Extent { start, end, area });
+    }
+    ensure!(
+        extents.last().is_some_and(|e| e.end == total),
+        "the tracks do not end at the disc's {total} sectors"
+    );
+    Ok(extents)
+}
+
 impl HostCd {
     /// Open the host drive called `name` ([`drive_name`]'s answer) and
     /// read its disc's layout.
     pub(crate) fn open(name: &str) -> Result<(Self, Vec<CdTrack>, u32)> {
         let device = platform::open(name)?;
+        let (cd, tracks, total) = Self::with_device(name, device, Self::opener(name), true)?;
+        crate::hostbind::opened(crate::hostbind::Kind::Cd, Path::new(name));
+        Ok((cd, tracks, total))
+    }
+
+    fn opener(name: &str) -> Box<Opener> {
         let reopen = name.to_string();
-        Self::with_device(
+        Box::new(move || platform::open(&reopen))
+    }
+
+    /// Resume the disc a save state recorded: its layout comes from the
+    /// state, and the drive is opened and proved to hold that disc now, or,
+    /// for a state whose emulated tray was open (`released`), only when the
+    /// guest next reads it -- the disc may well be out of the drive.
+    pub(crate) fn restore(
+        name: &str,
+        toc: Toc,
+        fingerprint: Option<String>,
+        tracks: &[CdTrack],
+        total: u32,
+        released: bool,
+    ) -> Result<Self> {
+        Self::restore_with(
             name,
-            device,
-            Box::new(move || platform::open(&reopen)),
+            toc,
+            fingerprint,
+            tracks,
+            total,
+            released,
+            Self::opener(name),
             true,
         )
+    }
+
+    fn restore_with(
+        name: &str,
+        toc: Toc,
+        fingerprint: Option<String>,
+        tracks: &[CdTrack],
+        total: u32,
+        released: bool,
+        opener: Box<Opener>,
+        read_ahead: bool,
+    ) -> Result<Self> {
+        toc.validate()
+            .with_context(|| format!("{name}: the saved table of contents"))?;
+        let extents =
+            extents_of(tracks, total).with_context(|| format!("{name}: the saved layout"))?;
+        let cd = Self::assemble(name, toc, fingerprint, extents, None, opener, read_ahead)?;
+        if !released {
+            let shared = Arc::clone(&cd.shared);
+            let mut slot = lock(&shared.device);
+            cd.device(&mut slot)?;
+        }
+        Ok(cd)
     }
 
     /// The layout of the disc in `device`, reading ahead on a worker
@@ -593,36 +806,57 @@ impl HostCd {
                 sector_count: extent.end - track.start,
             })
             .collect();
+        let fingerprint = fingerprint(&mut *device, &toc, &extents);
+        let cd = Self::assemble(
+            name,
+            toc,
+            fingerprint,
+            extents,
+            Some(device),
+            opener,
+            read_ahead,
+        )?;
+        Ok((cd, tracks, total))
+    }
+
+    fn assemble(
+        name: &str,
+        toc: Toc,
+        fingerprint: Option<String>,
+        extents: Vec<Extent>,
+        device: Option<Box<dyn CdDevice>>,
+        opener: Box<Opener>,
+        read_ahead: bool,
+    ) -> Result<Self> {
         let shared = Arc::new(Shared {
-            device: Mutex::new(Some(device)),
+            device: Mutex::new(device),
             cache: Mutex::new(Cache::default()),
             wake: Condvar::new(),
         });
         let worker = if read_ahead {
             let shared = Arc::clone(&shared);
+            let name = name.to_string();
             Some(
                 std::thread::Builder::new()
                     .name("cd-read-ahead".into())
-                    .spawn(move || fetch_ahead(&shared))
+                    .spawn(move || fetch_ahead(&shared, &name))
                     .context("starting the CD read-ahead thread")?,
             )
         } else {
             None
         };
-        crate::hostbind::opened(crate::hostbind::Kind::Cd, Path::new(name));
-        Ok((
-            Self {
-                name: name.to_string(),
-                total_sectors: toc.leadout,
-                toc,
-                extents,
-                shared,
-                worker,
-                opener,
-            },
-            tracks,
-            total,
-        ))
+        Ok(Self {
+            name: name.to_string(),
+            total_sectors: toc.leadout,
+            toc,
+            fingerprint,
+            extents,
+            shared,
+            worker,
+            opener,
+            last_check: None,
+            check_every: MEDIA_CHECK,
+        })
     }
 
     /// Let go of the drive, so the host can eject the disc: an emulated
@@ -631,16 +865,22 @@ impl HostCd {
     /// read opens the drive again, and fails unless the same disc is in it.
     pub(crate) fn release(&self) {
         let released = lock(&self.shared.device).take().is_some();
-        let mut cache = lock(&self.shared.cache);
-        cache.ahead.clear();
-        cache.runs.clear();
-        cache.order.clear();
+        forget(&self.shared);
         if released {
             log::info!("cd: {} released to the host", self.name);
         }
     }
 
-    /// The drive, opened again if [`Self::release`] let it go.
+    /// Whether the drive is let go (see [`Shared`]): what a save state
+    /// records, so that resuming does not reach for a disc the emulated
+    /// drive was not holding.
+    pub(crate) fn is_released(&self) -> bool {
+        lock(&self.shared.device).is_none()
+    }
+
+    /// The drive, opened again if it was let go, and proved to hold the
+    /// disc the machine has: the same table of contents and, where the disc
+    /// has a data track, the same volume descriptor.
     fn device<'a>(
         &self,
         slot: &'a mut Option<Box<dyn CdDevice>>,
@@ -650,13 +890,12 @@ impl HostCd {
             let toc = device
                 .read_toc()
                 .with_context(|| format!("{}: reading the disc's table of contents", self.name))?;
-            ensure!(
-                toc == self.toc,
-                "{}: the disc has changed since it went in; put the new one in from \
-                 the CD Drive menu",
-                self.name
-            );
-            log::info!("cd: {} opened again", self.name);
+            ensure!(toc.same_disc(&self.toc), changed_disc(&self.name));
+            if self.fingerprint.is_some() {
+                let found = fingerprint(&mut *device, &toc, &self.extents);
+                ensure!(found == self.fingerprint, changed_disc(&self.name));
+            }
+            log::info!("cd: {} opened", self.name);
             *slot = Some(device);
         }
         Ok(slot.as_mut().expect("just filled"))
@@ -665,6 +904,14 @@ impl HostCd {
     /// The drive's name, as it was opened.
     pub(crate) fn name(&self) -> &str {
         &self.name
+    }
+
+    pub(crate) fn toc(&self) -> &Toc {
+        &self.toc
+    }
+
+    pub(crate) fn fingerprint(&self) -> Option<&str> {
+        self.fingerprint.as_deref()
     }
 
     fn extent(&self, sector: u32) -> Option<&Extent> {
@@ -730,17 +977,23 @@ impl HostCd {
             buf.len()
         );
         let offset = (sector - span.first) as usize * bytes;
-        let data = match self.cached(span) {
+        let check_due = self
+            .last_check
+            .is_none_or(|last| last.elapsed() >= self.check_every);
+        let data = match self.cached(span).filter(|_| !check_due) {
             Some(data) => data,
             None => {
-                let mut slot = lock(&self.shared.device);
+                let shared = Arc::clone(&self.shared);
+                let mut slot = lock(&shared.device);
+                self.last_check = Some(std::time::Instant::now());
+                drop_if_changed(&shared, &mut slot, &self.name);
                 let device = self.device(&mut slot)?;
                 // The worker may have fetched it while this waited.
                 match self.cached(span) {
                     Some(data) => data,
                     None => match read_span(&mut **device, span) {
                         Ok(data) => {
-                            lock(&self.shared.cache).insert(span, Arc::clone(&data));
+                            lock(&shared.cache).insert(span, Arc::clone(&data));
                             data
                         }
                         Err(error) => {
@@ -798,49 +1051,32 @@ fn mode2_or_cooked(device: &mut dyn CdDevice, name: &str, track: &TocTrack) -> A
     }
 }
 
-/// Fail unless `found` is the layout a save state recorded for the disc it
-/// is resuming: a host drive is reopened by name, and whatever disc is in
-/// it now must be the same one.
-pub(crate) fn check_same_disc(
-    name: &str,
-    saved: (&[CdTrack], u32),
-    found: (&[CdTrack], u32),
-) -> Result<()> {
-    if saved != found {
-        bail!(
-            "the disc in {name} is not the one the state was saved with \
-             (it had {} tracks and {} sectors, this one has {} and {})",
-            saved.0.len(),
-            saved.1,
-            found.0.len(),
-            found.1
-        );
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     /// A disc in memory: each sector's bytes are its LBA's low byte, then
-    /// its area's tag, repeated.
+    /// its area's tag, repeated, with `salt` mixed into the data so that
+    /// two discs can share a table of contents and still differ.
     struct FakeDrive {
         toc: Toc,
+        salt: u8,
         refuse_mode2: bool,
         bad_sector: Option<u32>,
         reads: Arc<AtomicUsize>,
+        /// Set to say the disc has been swapped since the drive was opened.
+        changed: Arc<AtomicBool>,
     }
 
-    fn fill(lba: u32, area: Area, out: &mut [u8]) {
+    fn fill(lba: u32, area: Area, salt: u8, out: &mut [u8]) {
         let tag = match area {
             Area::Cooked => 0x10,
             Area::Mode2 => 0x20,
             Area::Audio => 0x30,
         };
         for (i, byte) in out.iter_mut().enumerate() {
-            *byte = if i % 2 == 0 { lba as u8 } else { tag };
+            *byte = if i % 2 == 0 { lba as u8 } else { tag ^ salt };
         }
     }
 
@@ -861,9 +1097,13 @@ mod tests {
                 );
             }
             for (i, sector) in buf.chunks_exact_mut(area.bytes()).enumerate() {
-                fill(lba + i as u32, area, sector);
+                fill(lba + i as u32, area, self.salt, sector);
             }
             Ok(())
+        }
+
+        fn media_changed(&mut self) -> bool {
+            self.changed.swap(false, Ordering::SeqCst)
         }
     }
 
@@ -902,12 +1142,26 @@ mod tests {
         (
             FakeDrive {
                 toc,
+                salt: 0,
                 refuse_mode2: false,
                 bad_sector: None,
                 reads: Arc::clone(&reads),
+                changed: Arc::new(AtomicBool::new(false)),
             },
             reads,
         )
+    }
+
+    /// An opener handing out a fresh drive holding whatever disc `disc`
+    /// says: its table of contents and salt.
+    fn reopening(disc: &Arc<Mutex<(Toc, u8)>>) -> Box<Opener> {
+        let disc = Arc::clone(disc);
+        Box::new(move || {
+            let (toc, salt) = lock(&disc).clone();
+            let (mut fake, _) = drive(toc);
+            fake.salt = salt;
+            Ok(Box::new(fake) as Box<dyn CdDevice>)
+        })
     }
 
     /// A full TOC entry: session, ADR/CONTROL, POINT, PMIN/PSEC/PFRAME.
@@ -1105,13 +1359,14 @@ mod tests {
             cd.read_payload(sector, &mut audio).unwrap();
             assert_eq!((audio[0], audio[1]), (sector as u8, 0x30));
         }
-        // 0..40 is three runs (0-15, 16-31, 32-39); the audio 40-47,
-        // 48-63, 64-69, 70-79, 80-95, 96-99 six more.
-        assert_eq!(reads.load(Ordering::SeqCst), 9);
+        // The volume descriptor read for the fingerprint as the disc went
+        // in, then 0..40 as three runs (0-15, 16-31, 32-39); the audio
+        // 40-47, 48-63, 64-69, 70-79, 80-95, 96-99 six more.
+        assert_eq!(reads.load(Ordering::SeqCst), 10);
         // Wrong-sized buffers and sectors off the disc are refused.
         assert!(cd.read_payload(0, &mut audio).is_err());
         assert!(cd.read_payload(100, &mut audio).is_err());
-        assert_eq!(reads.load(Ordering::SeqCst), 9);
+        assert_eq!(reads.load(Ordering::SeqCst), 10);
     }
 
     #[test]
@@ -1165,23 +1420,208 @@ mod tests {
     #[test]
     fn a_released_drive_reopens_only_on_the_same_disc() {
         let (fake, _) = drive(mixed_toc());
-        let next_toc = Arc::new(Mutex::new(mixed_toc()));
-        let reopened = Arc::clone(&next_toc);
-        let opener: Box<Opener> = Box::new(move || {
-            let (fake, _) = drive(lock(&reopened).clone());
-            Ok(Box::new(fake) as Box<dyn CdDevice>)
-        });
-        let (mut cd, _, _) = HostCd::with_device("fake", Box::new(fake), opener, false).unwrap();
+        let disc = Arc::new(Mutex::new((mixed_toc(), 0u8)));
+        let (mut cd, _, _) =
+            HostCd::with_device("fake", Box::new(fake), reopening(&disc), false).unwrap();
         let mut data = [0u8; DATA_SECTOR_BYTES];
         cd.read_payload(1, &mut data).unwrap();
         cd.release();
-        assert!(lock(&cd.shared.device).is_none());
+        assert!(cd.is_released());
         cd.read_payload(2, &mut data).unwrap();
         assert_eq!(data[0], 2, "the same disc reads again");
         cd.release();
-        lock(&next_toc).leadout = 90;
+        lock(&disc).0.leadout = 90;
         let error = cd.read_payload(3, &mut data).unwrap_err();
-        assert!(format!("{error:#}").contains("the disc has changed"));
+        assert!(format!("{error:#}").contains("not the one the machine has"));
+    }
+
+    #[test]
+    fn discs_sharing_a_table_of_contents_are_told_apart() {
+        // Two pressings of a one-track data disc with the same length:
+        // only the volume descriptor differs.
+        let (fake, _) = drive(mixed_toc());
+        let disc = Arc::new(Mutex::new((mixed_toc(), 0x55u8)));
+        let (mut cd, _, _) =
+            HostCd::with_device("fake", Box::new(fake), reopening(&disc), false).unwrap();
+        assert!(cd.fingerprint().is_some());
+        cd.release();
+        let mut data = [0u8; DATA_SECTOR_BYTES];
+        let error = cd.read_payload(3, &mut data).unwrap_err();
+        assert!(format!("{error:#}").contains("not the one the machine has"));
+        lock(&disc).1 = 0;
+        cd.read_payload(3, &mut data).unwrap();
+        assert_eq!(data[0], 3, "the original disc back in reads again");
+    }
+
+    #[test]
+    fn a_disc_swapped_under_the_machine_is_noticed() {
+        let (fake, _) = drive(mixed_toc());
+        let changed = Arc::clone(&fake.changed);
+        let disc = Arc::new(Mutex::new((mixed_toc(), 0x55u8)));
+        let (mut cd, _, _) =
+            HostCd::with_device("fake", Box::new(fake), reopening(&disc), false).unwrap();
+        // Every read asks, so a hit on the cached run asks too.
+        cd.check_every = std::time::Duration::ZERO;
+        let mut data = [0u8; DATA_SECTOR_BYTES];
+        cd.read_payload(1, &mut data).unwrap();
+        changed.store(true, Ordering::SeqCst);
+        let error = cd.read_payload(2, &mut data).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("not the one the machine has"),
+            "neither the cached run nor the new disc is served: {error:#}"
+        );
+        assert!(cd.is_released());
+    }
+
+    #[test]
+    fn a_state_with_the_tray_open_resumes_without_the_disc() {
+        let (fake, _) = drive(mixed_toc());
+        let (cd, tracks, total) =
+            HostCd::with_device("fake", Box::new(fake), no_reopen(), false).unwrap();
+        let toc = cd.toc().clone();
+        let fingerprint = cd.fingerprint().map(str::to_string);
+        // Released: nothing is opened, so a drive with no disc is no error.
+        let restored = HostCd::restore_with(
+            "fake",
+            toc.clone(),
+            fingerprint.clone(),
+            &tracks,
+            total,
+            true,
+            no_reopen(),
+            false,
+        )
+        .unwrap();
+        assert!(restored.is_released());
+        assert_eq!(restored.sector_kind(45), Some(TrackKind::Audio));
+
+        // Held: the drive is opened at once and must hold the same disc.
+        let same = Arc::new(Mutex::new((mixed_toc(), 0u8)));
+        let mut held = HostCd::restore_with(
+            "fake",
+            toc.clone(),
+            fingerprint.clone(),
+            &tracks,
+            total,
+            false,
+            reopening(&same),
+            false,
+        )
+        .unwrap();
+        assert!(!held.is_released());
+        let mut data = [0u8; DATA_SECTOR_BYTES];
+        held.read_payload(7, &mut data).unwrap();
+        assert_eq!(data[0], 7);
+        let other = Arc::new(Mutex::new((mixed_toc(), 0x55u8)));
+        assert!(HostCd::restore_with(
+            "fake",
+            toc,
+            fingerprint,
+            &tracks,
+            total,
+            false,
+            reopening(&other),
+            false,
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn a_saved_layout_rebuilds_the_extents_it_came_from() {
+        let (fake, _) = drive(mixed_toc());
+        let (cd, tracks, total) =
+            HostCd::with_device("fake", Box::new(fake), no_reopen(), false).unwrap();
+        let rebuilt = extents_of(&tracks, total).unwrap();
+        assert_eq!(format!("{rebuilt:?}"), format!("{:?}", cd.extents));
+        let mut gap = tracks.clone();
+        gap[1].start_sector += 1;
+        gap[1].sector_count -= 1;
+        assert!(extents_of(&gap, total).is_err());
+        assert!(extents_of(&tracks, total + 1).is_err());
+    }
+
+    #[test]
+    fn mode2_by_form_rebuilds_the_form1_sectors_a_form2_read_refuses() {
+        // Sectors 10 and 11 are Form 1, 12 and 13 Form 2: the run read
+        // fails, and so does a single Form 2 read of either Form 1 sector.
+        let form1 = [10u32, 11];
+        let mut buf = vec![0u8; 4 * MODE2_SECTOR_BYTES];
+        read_mode2_by_form(
+            10,
+            4,
+            &mut buf,
+            |lba, count, out| {
+                ensure!(
+                    (lba..lba + count).all(|s| !form1.contains(&s)),
+                    "illegal mode for this track"
+                );
+                out.fill(0xF2);
+                Ok(())
+            },
+            |lba, out| {
+                out.fill(lba as u8);
+                Ok(())
+            },
+        )
+        .unwrap();
+        let sectors: Vec<&[u8]> = buf.chunks(MODE2_SECTOR_BYTES).collect();
+        for (i, sector) in sectors.iter().enumerate() {
+            let lba = 10 + i as u32;
+            if form1.contains(&lba) {
+                assert_eq!(
+                    *sector,
+                    &super::super::mode2_form1_payload(&[lba as u8; DATA_SECTOR_BYTES])[..]
+                );
+            } else {
+                assert!(sector.iter().all(|&b| b == 0xF2), "Form 2 read as is");
+            }
+        }
+        // A sector neither read gives is an error.
+        let mut one = vec![0u8; MODE2_SECTOR_BYTES];
+        assert!(
+            read_mode2_by_form(10, 1, &mut one, |_, _, _| bail!("no"), |_, _| bail!("no")).is_err()
+        );
+    }
+
+    #[test]
+    fn a_toc_length_short_of_its_header_is_an_error_not_a_panic() {
+        for length in [0u8, 1] {
+            let bytes = [0, length, 1, 1, 0, 0, 0, 0];
+            assert!(parse_full_toc(&bytes).is_err());
+            assert!(parse_formatted_toc(&bytes).is_err());
+        }
+    }
+
+    #[test]
+    fn the_same_disc_ignores_a_changed_xa_answer() {
+        let toc = mixed_toc();
+        let mut xa = toc.clone();
+        xa.tracks[0].xa = true;
+        assert!(toc.same_disc(&xa));
+        let mut moved = toc.clone();
+        moved.tracks[2].start += 1;
+        assert!(!toc.same_disc(&moved));
+    }
+
+    #[test]
+    fn plain_files_under_dev_keep_their_image_handling() {
+        let file =
+            std::env::temp_dir().join(format!("copperline-host-cd-{}.iso", std::process::id()));
+        std::fs::write(&file, [0u8; 16]).unwrap();
+        assert!(names_a_file(&file));
+        std::fs::remove_file(&file).unwrap();
+        assert!(names_a_file(&file), "a missing .iso is still a file");
+        assert!(!names_a_file(Path::new("/dev/disk99")));
+        if cfg!(unix) {
+            assert!(!names_a_file(Path::new("/dev/null")), "a device node");
+        }
+        #[cfg(target_os = "linux")]
+        if Path::new("/dev/shm").is_dir() {
+            let shm = Path::new("/dev/shm").join(format!("copperline-{}.iso", std::process::id()));
+            std::fs::write(&shm, [0u8; 16]).unwrap();
+            assert!(!names_a_device(&shm));
+            std::fs::remove_file(&shm).unwrap();
+        }
     }
 
     #[test]
@@ -1231,22 +1671,5 @@ mod tests {
         assert_eq!(host["total_sectors"], 100);
         assert_eq!(host["tracks"].as_array().map(Vec::len), Some(3));
         image.release_host_drive();
-    }
-
-    #[test]
-    fn a_state_resumes_only_on_the_same_disc() {
-        let track = |count| CdTrack {
-            number: 1,
-            kind: TrackKind::Mode1_2048,
-            start_sector: 0,
-            sector_count: count,
-        };
-        let saved = [track(100)];
-        assert!(check_same_disc("D:", (&saved, 100), (&saved, 100)).is_ok());
-        let other = [track(90)];
-        let error = check_same_disc("D:", (&saved, 100), (&other, 90)).unwrap_err();
-        assert!(error
-            .to_string()
-            .contains("not the one the state was saved with"));
     }
 }

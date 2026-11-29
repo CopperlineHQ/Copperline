@@ -318,10 +318,16 @@ enum CdImageState {
         #[serde(default)]
         fault: Box<crate::diskfault::FaultPolicySet>,
     },
-    /// A host drive is reopened by name, and the layout recorded here is
-    /// what proves the disc in it now is the one the state was saved with.
+    /// A host drive is reopened by name, and the table of contents and
+    /// fingerprint recorded here are what prove the disc in it now is the
+    /// one the state was saved with. `released` is a drive the machine had
+    /// let go (its emulated tray open): resuming opens it only when the
+    /// guest reads it again, since the disc may be out of it.
     Host {
         drive: String,
+        toc: host::Toc,
+        fingerprint: Option<String>,
+        released: bool,
         tracks: Vec<CdTrack>,
         total_sectors: u32,
         #[serde(default)]
@@ -356,6 +362,9 @@ impl serde::Serialize for CdImage {
             },
             Backend::Host(drive) => CdImageState::Host {
                 drive: drive.name().to_string(),
+                toc: drive.toc().clone(),
+                fingerprint: drive.fingerprint().map(str::to_string),
+                released: drive.is_released(),
                 tracks: self.tracks.clone(),
                 total_sectors: self.total_sectors,
                 fault: self.fault.clone(),
@@ -434,20 +443,20 @@ impl<'de> serde::Deserialize<'de> for CdImage {
                 }),
             CdImageState::Host {
                 drive,
+                toc,
+                fingerprint,
+                released,
                 tracks,
                 total_sectors,
                 fault,
             } => {
                 crate::hostbind::restored(crate::hostbind::Kind::Cd, Path::new(&drive));
-                Self::load_host(&drive)
-                    .and_then(|mut image| {
-                        host::check_same_disc(
-                            &drive,
-                            (&tracks, total_sectors),
-                            (&image.tracks, image.total_sectors),
-                        )?;
-                        image.fault = fault;
-                        Ok(image)
+                host::HostCd::restore(&drive, toc, fingerprint, &tracks, total_sectors, released)
+                    .map(|backend| Self {
+                        tracks,
+                        total_sectors,
+                        backend: Backend::Host(Box::new(backend)),
+                        fault,
                     })
                     .map_err(|e| {
                         serde::de::Error::custom(format!("reopening CD drive {drive}: {e:#}"))
@@ -1323,6 +1332,32 @@ fn synthesize_mode1_sector(
     mode1_ecc(&prefix[12..], 52, 43, 86, 88, &mut parity[..104]);
 }
 
+/// The 2336 bytes after the header of a Mode 2 Form 1 sector carrying
+/// `data`: a data subheader (submode `$08`, both copies), the user data,
+/// its EDC over subheader and data, and P/Q parity computed with the
+/// address bytes zeroed, as Form 1 defines it. For a host drive that gives
+/// a Form 1 sector's user data but not its raw bytes
+/// (`host::read_mode2_by_form`); the subheader's file, channel and coding
+/// bytes are zero rather than the disc's, which a reader of Form 1 data
+/// does not consult.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn mode2_form1_payload(data: &[u8; DATA_SECTOR_BYTES]) -> [u8; MODE2_SECTOR_BYTES] {
+    const SUBMODE_DATA: u8 = 0x08;
+    const EDC_AT: usize = 24 + DATA_SECTOR_BYTES;
+    let mut raw = [0u8; RAW_SECTOR_BYTES];
+    raw[16..24].copy_from_slice(&[0, 0, SUBMODE_DATA, 0, 0, 0, SUBMODE_DATA, 0]);
+    raw[24..EDC_AT].copy_from_slice(data);
+    let edc = mode1_edc(&raw[16..EDC_AT]);
+    raw[EDC_AT..EDC_AT + 4].copy_from_slice(&edc.to_le_bytes());
+    let (prefix, parity) = raw.split_at_mut(MODE1_ECC_P_OFFSET);
+    mode1_ecc(&prefix[12..], 86, 24, 2, 86, &mut parity[..172]);
+    let (prefix, parity) = raw.split_at_mut(MODE1_ECC_Q_OFFSET);
+    mode1_ecc(&prefix[12..], 52, 43, 86, 88, &mut parity[..104]);
+    let mut out = [0u8; MODE2_SECTOR_BYTES];
+    out.copy_from_slice(&raw[16..]);
+    out
+}
+
 /// Add the sync/address header omitted by a MODE2/2336 image. The stored
 /// bytes already contain the duplicated XA subheader, user data, EDC and
 /// (for Form 1) ECC, so no payload bytes are regenerated here.
@@ -1474,6 +1509,27 @@ mod tests {
         assert_eq!(parse_msf("62:03:74").unwrap(), (62 * 60 + 3) * 75 + 74);
         assert!(parse_msf("00:60:00").is_err());
         assert!(parse_msf("00:00:75").is_err());
+    }
+
+    #[test]
+    fn a_rebuilt_form1_sector_carries_its_data_and_edc() {
+        let data: [u8; DATA_SECTOR_BYTES] = std::array::from_fn(|i| (i * 7) as u8);
+        let payload = mode2_form1_payload(&data);
+        // Both copies of the subheader say data (submode bit 3).
+        assert_eq!(&payload[..8], &[0, 0, 0x08, 0, 0, 0, 0x08, 0]);
+        assert_eq!(&payload[8..8 + DATA_SECTOR_BYTES], &data[..]);
+        // The EDC covers subheader and data, little-endian, as in Mode 1.
+        let edc_at = 8 + DATA_SECTOR_BYTES;
+        assert_eq!(
+            &payload[edc_at..edc_at + 4],
+            &mode1_edc(&payload[..edc_at]).to_le_bytes()
+        );
+        assert!(payload[edc_at + 4..].iter().any(|&b| b != 0), "P/Q parity");
+        // Read back through a Mode 2 image's path, the cooked data is intact.
+        let mut raw = [0u8; RAW_SECTOR_BYTES];
+        synthesize_mode2_sector(20, &payload, &mut raw);
+        assert_eq!(raw[15], 2);
+        assert_eq!(&raw[24..24 + DATA_SECTOR_BYTES], &data[..]);
     }
 
     #[test]

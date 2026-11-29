@@ -5,12 +5,18 @@
 //!
 //! A disc is named by its media node, `/dev/diskN`, which macOS creates when
 //! the disc goes in and removes when it comes out; with the tray empty
-//! there is nothing to name. `DKIOCCDREADTOC` in format 2 gives the full TOC
-//! (every field binary, which IOKit guarantees), cooked data is a plain
-//! read at a 2048-byte offset of the raw node, and `DKIOCCDREAD` gives CD-DA
-//! frames and whole 2352-byte sectors, from which a Mode 2 sector's 2336
-//! bytes are cut. A DVD or Blu-ray disc has no CD table of contents; it is
-//! read as one Mode 1 track of its 2048-byte blocks.
+//! there is nothing to name, and a number freed by an ejected disc can go
+//! to another disk, so every open asks IOKit again what the node is.
+//!
+//! The whole node of CD media is the disc's 2352-byte frames, not its
+//! 2048-byte data: `IOCDMedia::read` asks for sector area `$F8` of every
+//! type. So all of a CD is read through `DKIOCCDREAD`: CD-DA frames, and
+//! whole sectors for data, from which a Mode 1 sector's user data, or a
+//! Mode 2 sector's 2336 bytes after the header, are cut by the mode byte.
+//! `DKIOCCDREADTOC` gives the full TOC with the MSF bit set, the one form
+//! in which the SCSI layer corrects a drive's BCD answer to binary. A DVD
+//! or Blu-ray disc has no CD table of contents and plain 2048-byte blocks;
+//! it is read as one Mode 1 track by ordinary reads of its node.
 //!
 //! The raw node is `root:operator 0640` behind the "Removable Volumes"
 //! privacy check, so opening it goes through the same `authopen` prompt as a
@@ -44,8 +50,10 @@ const AREA_WHOLE: u8 = 0xF8;
 const TYPE_ANY: u8 = 0x00;
 /// `kCDSectorTypeCDDA`.
 const TYPE_CDDA: u8 = 0x01;
-/// Sync and header bytes before a Mode 2 sector's subheader.
+/// Sync and header bytes before a sector's user data or subheader.
 const MODE2_HEADER: usize = 16;
+/// Where a Mode 2 Form 1 sector's user data starts: after the subheader.
+const FORM1_DATA: usize = MODE2_HEADER + 8;
 
 /// `dk_cd_read_t` (LP64). The kernel reads the fields this code only
 /// writes.
@@ -98,14 +106,22 @@ pub(super) fn recognize(path: &Path) -> Option<String> {
 struct Drive {
     name: String,
     file: std::fs::File,
+    /// CD media (`IOCDMedia`), read by frames; otherwise a DVD or Blu-ray,
+    /// read by 2048-byte blocks.
+    cd: bool,
 }
 
 pub(super) fn open(name: &str) -> Result<Box<dyn CdDevice>> {
     let disk = bsd_name(name).with_context(|| format!("{name} is not a disc's device node"))?;
+    // Asked before the prompt, so a number another disk has taken since is
+    // never what the user is asked to open.
+    let class = crate::blockdev::optical_disc_class(disk)
+        .with_context(|| format!("{name} is not a disc in an optical drive"))?;
     let file = crate::blockdev::open_read_only(&format!("/dev/r{disk}"))?;
     Ok(Box::new(Drive {
         name: name.to_string(),
         file,
+        cd: class == "IOCDMedia",
     }))
 }
 
@@ -152,38 +168,62 @@ impl Drive {
 
 impl CdDevice for Drive {
     fn read_toc(&mut self) -> Result<Toc> {
+        if !self.cd {
+            return self.blocks_as_one_track();
+        }
         let mut buffer = vec![0u8; 4096];
         let mut request = DkCdReadToc {
             format: TOC_FORMAT_FULL,
-            format_as_time: 0,
+            // The MSF bit, which is what has the SCSI layer correct a
+            // drive's BCD full TOC to binary.
+            format_as_time: 1,
             reserved0: [0; 5],
             session: 0,
             reserved1: [0; 6],
             buffer_length: buffer.len() as u16,
             buffer: buffer.as_mut_ptr(),
         };
-        match ioctl(&self.file, DKIOCCDREADTOC, &mut request) {
-            Ok(()) => {
-                buffer.truncate(usize::from(request.buffer_length));
-                super::parse_full_toc(&buffer)
-                    .with_context(|| format!("{}: the disc's full TOC", self.name))
-            }
-            // DVD and Blu-ray media have their own BSD clients, which do not
-            // answer the CD calls at all.
-            Err(error) if error.raw_os_error() == Some(libc::ENOTTY) => self.blocks_as_one_track(),
-            Err(error) => Err(error).with_context(|| format!("{}: reading the TOC", self.name)),
-        }
+        ioctl(&self.file, DKIOCCDREADTOC, &mut request)
+            .with_context(|| format!("{}: reading the TOC", self.name))?;
+        buffer.truncate(usize::from(request.buffer_length));
+        super::parse_full_toc(&buffer)
+            .with_context(|| format!("{}: the disc's full TOC", self.name))
     }
 
     fn read(&mut self, lba: u32, count: u32, area: Area, buf: &mut [u8]) -> Result<()> {
+        let whole = crate::cdrom::RAW_SECTOR_BYTES;
         match area {
-            Area::Cooked => self
+            Area::Cooked if !self.cd => self
                 .file
                 .read_exact_at(buf, u64::from(lba) * Area::Cooked.bytes() as u64)
                 .with_context(|| format!("{}: reading sectors from {lba}", self.name)),
+            Area::Cooked => {
+                let mut raw = vec![0u8; count as usize * whole];
+                self.cd_read(lba, AREA_WHOLE, TYPE_ANY, &mut raw)?;
+                let data = Area::Cooked.bytes();
+                for (i, (out, sector)) in buf
+                    .chunks_exact_mut(data)
+                    .zip(raw.chunks_exact(whole))
+                    .enumerate()
+                {
+                    // The header's mode byte says where the data starts: a
+                    // Mode 2 sector here is Form 1 of an XA track whose
+                    // Mode 2 reads the drive refused.
+                    let at = match sector[MODE2_HEADER - 1] {
+                        1 => MODE2_HEADER,
+                        2 => FORM1_DATA,
+                        mode => anyhow::bail!(
+                            "{}: sector {} has mode {mode}, not a data sector",
+                            self.name,
+                            lba + i as u32
+                        ),
+                    };
+                    out.copy_from_slice(&sector[at..at + data]);
+                }
+                Ok(())
+            }
             Area::Audio => self.cd_read(lba, AREA_USER, TYPE_CDDA, buf),
             Area::Mode2 => {
-                let whole = crate::cdrom::RAW_SECTOR_BYTES;
                 let mut raw = vec![0u8; count as usize * whole];
                 self.cd_read(lba, AREA_WHOLE, TYPE_ANY, &mut raw)?;
                 for (out, sector) in buf

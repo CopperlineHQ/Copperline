@@ -687,34 +687,48 @@ fn describe(media: io_registry_entry_t, mounts: &[(String, String)]) -> Option<H
 /// The registry classes of the media an optical drive presents.
 const OPTICAL_MEDIA_CLASSES: [&str; 3] = ["IOCDMedia", "IODVDMedia", "IOBDMedia"];
 
-fn is_optical_media(media: io_registry_entry_t) -> bool {
-    OPTICAL_MEDIA_CLASSES.iter().any(|class| {
+/// The optical media class `media` conforms to, if any: CD media first, as
+/// DVD and Blu-ray media are not CD media and answer none of its calls.
+fn optical_media_class(media: io_registry_entry_t) -> Option<&'static str> {
+    OPTICAL_MEDIA_CLASSES.into_iter().find(|class| {
         CString::new(*class).is_ok_and(|c| unsafe { IOObjectConformsTo(media, c.as_ptr()) } != 0)
     })
 }
 
-/// Whether `bsd_name` (`disk4`) is the whole medium of a disc in an
-/// optical drive, for the host CD backend (src/cdrom/host/macos.rs).
-pub(crate) fn is_optical_disc(bsd_name: &str) -> bool {
-    let Ok(name) = CString::new(bsd_name) else {
-        return false;
-    };
+fn is_optical_media(media: io_registry_entry_t) -> bool {
+    optical_media_class(media).is_some()
+}
+
+/// Which optical media `bsd_name` (`disk4`) is the whole of, if it is a
+/// disc in an optical drive: `IOCDMedia`, `IODVDMedia` or `IOBDMedia`. For
+/// the host CD backend (src/cdrom/host/macos.rs), which asks again on every
+/// open: a number freed by an ejected disc can go to another disk.
+pub(crate) fn optical_disc_class(bsd_name: &str) -> Option<&'static str> {
+    let name = CString::new(bsd_name).ok()?;
     // IOServiceGetMatchingService consumes the dictionary reference.
     let matching = unsafe { IOBSDNameMatching(kIOMainPortDefault, 0, name.as_ptr()) };
     if matching.is_null() {
-        return false;
+        return None;
     }
     let media = IoOwned(unsafe { IOServiceGetMatchingService(kIOMainPortDefault, matching) });
-    if media.0 == 0 || !is_optical_media(media.0) {
-        return false;
+    if media.0 == 0 {
+        return None;
     }
+    let class = optical_media_class(media.0)?;
     let mut raw: CFMutableDictionaryRef = std::ptr::null_mut();
     let rc = unsafe { IORegistryEntryCreateCFProperties(media.0, &mut raw, std::ptr::null(), 0) };
     if rc != KERN_SUCCESS || raw.is_null() {
-        return false;
+        return None;
     }
     let properties = CfOwned(raw.cast_const());
-    dict_bool(properties.0, "Whole").unwrap_or(false)
+    dict_bool(properties.0, "Whole")
+        .unwrap_or(false)
+        .then_some(class)
+}
+
+/// Whether `bsd_name` is the whole medium of a disc in an optical drive.
+pub(crate) fn is_optical_disc(bsd_name: &str) -> bool {
+    optical_disc_class(bsd_name).is_some()
 }
 
 /// The host's optical drives, each with the BSD name of the disc in it

@@ -7,15 +7,18 @@
 //! `CDROMREADTOCHDR`/`CDROMREADTOCENTRY` give the tracks, ordinary reads at
 //! 2048-byte offsets give cooked data, `CDROMREADAUDIO` gives CD-DA and
 //! `CDROMREADMODE2` gives Mode 2 sectors (subheader first, 2336 bytes).
-//! Whether the disc is CD-ROM XA comes from `CDROMMULTISESSION`, whose
-//! `xa_flag` the sr driver sets from the mode byte of the last session's
-//! volume descriptor.
+//! Whether a data track is CD-ROM XA is read from the mode byte of its
+//! first sector's header (`CDROMREADRAW`): the sr driver's own XA probe,
+//! behind `CDROMMULTISESSION`'s `xa_flag`, is off unless the `xa_test`
+//! module parameter is set, so that flag is only a fallback.
 //!
 //! The node is opened `O_NONBLOCK`, which the CD layer requires to open a
 //! drive whose tray is empty or still spinning up, and read only: nothing
-//! here ever writes to a disc. Desktop distributions give the logged-in
-//! user access to it (logind's `uaccess` tag), and otherwise membership of
-//! the group that owns the node (`cdrom` or `optical`) does.
+//! here ever writes to a disc. That open leaves the tray unlocked, so the
+//! disc can be swapped by hand under the machine; `CDROM_MEDIA_CHANGED`
+//! is what notices. Desktop distributions give the logged-in user access
+//! to the node (logind's `uaccess` tag), and otherwise membership of the
+//! group that owns it (`cdrom` or `optical`) does.
 
 use anyhow::{bail, Context, Result};
 use std::os::fd::AsRawFd;
@@ -30,6 +33,8 @@ const CDROMREADMODE2: libc::c_ulong = 0x530c;
 const CDROMREADMODE1: libc::c_ulong = 0x530d;
 const CDROMREADAUDIO: libc::c_ulong = 0x530e;
 const CDROMMULTISESSION: libc::c_ulong = 0x5310;
+const CDROMREADRAW: libc::c_ulong = 0x5314;
+const CDROM_MEDIA_CHANGED: libc::c_ulong = 0x5325;
 const CDROM_DRIVE_STATUS: libc::c_ulong = 0x5326;
 
 const CDROM_LBA: u8 = 0x01;
@@ -42,6 +47,7 @@ const CDSL_CURRENT: libc::c_int = libc::c_int::MAX;
 const CDS_NO_DISC: libc::c_int = 1;
 const CDS_TRAY_OPEN: libc::c_int = 2;
 const CDS_DRIVE_NOT_READY: libc::c_int = 3;
+const CDS_DISC_OK: libc::c_int = 4;
 
 /// `SCSI_CDROM_MAJOR`: the sr driver's block major.
 const SR_MAJOR: u64 = 11;
@@ -158,6 +164,11 @@ struct Drive {
 }
 
 pub(super) fn open(name: &str) -> Result<Box<dyn CdDevice>> {
+    // Asked on every open, a state's reopen included, not only by the
+    // first recognition of the name.
+    if optical_node(Path::new(name)).is_none() {
+        bail!("{name} is not a CD or DVD drive");
+    }
     let file = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK)
@@ -185,13 +196,23 @@ pub(super) fn open(name: &str) -> Result<Box<dyn CdDevice>> {
             _ => break,
         }
     }
-    Ok(Box::new(Drive {
+    let mut drive = Drive {
         name: name.to_string(),
         file,
-    }))
+    };
+    // A change from before this open (the disc just put in) is no news.
+    drive.media_changed();
+    Ok(Box::new(drive))
 }
 
 impl Drive {
+    /// The mode byte of `lba`'s header, from the whole sector.
+    fn sector_mode(&self, lba: u32) -> Option<u8> {
+        let mut raw = [0u8; crate::cdrom::RAW_SECTOR_BYTES];
+        self.read_one(CDROMREADRAW, lba, &mut raw).ok()?;
+        Some(raw[15])
+    }
+
     fn is_xa(&self) -> bool {
         let mut session = CdromMultisession {
             addr: CdromAddr { lba: 0 },
@@ -248,18 +269,24 @@ impl CdDevice for Drive {
                 header.last
             );
         }
-        let xa = self.is_xa();
+        let session_xa = self.is_xa();
         let mut tracks = Vec::new();
         for number in header.first..=header.last {
             let entry = self.entry(number)?;
             let lba = unsafe { entry.addr.lba };
             let data = entry.control() & CDROM_DATA_TRACK != 0;
+            let start = u32::try_from(lba)
+                .with_context(|| format!("{}: track {number} at {lba}", self.name))?;
+            let xa = data
+                && match self.sector_mode(start) {
+                    Some(mode) => mode == 2,
+                    None => session_xa,
+                };
             tracks.push(TocTrack {
                 number,
                 data,
-                xa: data && xa,
-                start: u32::try_from(lba)
-                    .with_context(|| format!("{}: track {number} at {lba}", self.name))?,
+                xa,
+                start,
             });
         }
         let leadout = self.entry(CDROM_LEADOUT)?;
@@ -315,6 +342,18 @@ impl CdDevice for Drive {
             }
         }
     }
+
+    fn media_changed(&mut self) -> bool {
+        // The ioctl's flag is the CD layer's own record of a change since
+        // the last ioctl asked; a tray standing open, or empty, is a change
+        // too, whatever the flag says.
+        let changed = matches!(
+            ioctl_int(&self.file, CDROM_MEDIA_CHANGED, CDSL_CURRENT),
+            Ok(1)
+        );
+        let status = ioctl_int(&self.file, CDROM_DRIVE_STATUS, CDSL_CURRENT).ok();
+        changed || status.is_some_and(|status| status != CDS_DISC_OK)
+    }
 }
 
 /// One line of a sysfs attribute, trimmed.
@@ -346,15 +385,14 @@ pub(super) fn list() -> Result<Vec<HostDrive>> {
             .flatten()
             .collect::<Vec<_>>()
             .join(" ");
-            // The block size the sr driver reports is the inserted disc's
-            // capacity, and zero with the tray empty.
-            let disc = sysfs(&dir.join("size"))
-                .and_then(|size| size.parse::<u64>().ok())
-                .map(|size| size > 0);
+            // Whether a disc is in is not answered: the capacity sysfs
+            // shows can outlive the disc (sr seeds it nonzero and skips
+            // revalidating an empty drive), and asking the drive means
+            // opening it, which listing does not do.
             HostDrive {
                 name: Some(format!("/dev/{name}")),
                 description,
-                disc,
+                disc: None,
             }
         })
         .collect())

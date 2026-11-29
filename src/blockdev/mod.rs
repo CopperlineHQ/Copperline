@@ -74,7 +74,7 @@ pub use broker_protocol::BROKER_FLAG;
 pub use platform::serve_broker_request;
 /// The IOKit and `authopen` plumbing the host CD backend shares on macOS.
 #[cfg(target_os = "macos")]
-pub(crate) use platform::{is_optical_disc, open_read_only, optical_drives};
+pub(crate) use platform::{is_optical_disc, open_read_only, optical_disc_class, optical_drives};
 
 /// Whether a device may be handed to the emulated machine at all.
 ///
