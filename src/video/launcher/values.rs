@@ -48,6 +48,7 @@ boolean_settings! {
     PowerOn => power_on,
     AutoLaunch => auto_launch,
     RealtimePriority => realtime_priority,
+    WarpInputYield => warp_input_yield,
     Toccata => toccata,
     #[cfg(feature = "mhi")]
     Mhi => mhi,

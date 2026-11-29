@@ -114,6 +114,7 @@ impl App {
             vsync: self.vsync,
             warp: !self.emu.paced(),
             warp_speed: self.warp_speed,
+            warp_input_yield: self.warp_yields_to_input,
             rewind: self.rewind_armed,
             recording: self.recorder.is_some(),
             video_format: self.video_format,
@@ -551,6 +552,20 @@ impl App {
                 } else {
                     self.show_osd(format!("Warp limit: {label}"));
                 }
+                self.request_redraw();
+            }
+            A::ToggleWarpInputYield => {
+                self.warp_yields_to_input = !self.warp_yields_to_input;
+                let state = if self.warp_yields_to_input {
+                    "on"
+                } else {
+                    "off"
+                };
+                info!("warp yield to input: {state}");
+                // Off takes hold at once rather than after the grace a
+                // click may have just started.
+                self.update_warp_input_yield();
+                self.show_osd(format!("Warp yield to input: {state}"));
                 self.request_redraw();
             }
 

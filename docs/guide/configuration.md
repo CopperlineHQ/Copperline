@@ -608,6 +608,7 @@ auto_launch = false        # true = the launcher runs this file at once
 pacing_budget = "cycles"   # "cycles" (hardware-accurate) or "instructions"
 realtime_priority = false  # true = raise the pacer/audio thread priority
 warp_speed = "max"         # turbo limit: "2x", "4x", "8x", "16x", or "max"
+warp_input_yield = true    # warp drops to real time while you hold keys/buttons
 warp_boot = false          # warp the boot until storage goes idle
 warp_boot_idle = 10        # ...for this many emulated seconds
 # warp_until = 12.0        # or warp until an absolute emulated time
@@ -668,6 +669,15 @@ carried no information.)
   frequency depends on host throughput. Adjust it live from the **Warp Limit**
   menu item or `Cmd+Shift+W` / `Alt+Shift+W` (see [The window and its
   controls](ui.md)).
+- `warp_input_yield = true` (default) makes warp drop to real-time speed while
+  you hold a host key or a button on the guest's mouse, and for 0.75 s after
+  you let go. Under warp a short key press or click would otherwise last
+  seconds of emulated time: keys repeat, and the two clicks of a double-click
+  land too far apart to count. Scheduled and control-protocol input never
+  slows warp. Set it to `false` to keep warp at full speed while you use the
+  mouse and keyboard. The **Warp Settings -> Yield to Input** menu item and
+  the launcher's **Warp yields to input** row (*A/V & Emu*, *Emulation*) change
+  it too.
 - `warp_boot = true` accelerates boot sequences: from power-on, the machine
   runs unthrottled in warp mode (with audio muted) until storage activity
   (floppy and hard disk) remains idle for `warp_boot_idle` emulated seconds

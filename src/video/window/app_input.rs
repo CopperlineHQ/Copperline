@@ -813,13 +813,20 @@ impl App {
     /// lasts as long in emulated time as it did in the hand and the two
     /// clicks of a double-click land as close together. Only live input
     /// counts: scheduled and control-protocol input is timed in emulated
-    /// time already, and pasted keystrokes keep their warp speed.
+    /// time already, and pasted keystrokes keep their warp speed. Turned
+    /// off (`[emulation] warp_input_yield = false`, or Warp Settings ->
+    /// Yield to Input), warp keeps its full speed through live input too.
     pub(super) fn update_warp_input_yield(&mut self) {
         self.prune_live_input_marks();
         if self.live_input_held() {
             self.note_live_input();
         }
-        let yielding = !self.emu.paced()
+        let warping = !self.emu.paced();
+        if !warping {
+            self.warp_input_yield_hinted = false;
+        }
+        let yielding = warping
+            && self.warp_yields_to_input
             && self
                 .warp_input_yield_until
                 .is_some_and(|until| Instant::now() < until);
@@ -833,7 +840,24 @@ impl App {
                 }
             );
         }
+        if yielding {
+            self.hint_warp_input_yield();
+        }
         self.emu.set_warp_input_yield(yielding);
+    }
+
+    /// Say once per stretch of warp why it has dropped to real speed: from
+    /// the operator's side warp just stopped working when they clicked.
+    /// Tried on every yielding pass, not only as the yield begins: a message
+    /// already on screen (the warp toggle's own, typically: its shortcut's
+    /// Cmd or Alt is itself a held Amiga key) is left alone, and a yield
+    /// kept up by a held key or by clicks inside the grace can outlast it.
+    fn hint_warp_input_yield(&mut self) {
+        if self.warp_input_yield_hinted || self.osd_showing() {
+            return;
+        }
+        self.warp_input_yield_hinted = true;
+        self.show_osd_with_short(WARP_INPUT_YIELD_HINT, WARP_INPUT_YIELD_HINT_SHORT);
     }
 
     /// A transition from the host keyboard.

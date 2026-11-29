@@ -3876,6 +3876,7 @@ fn panels_render_into_their_rects() {
         vsync: true,
         warp: false,
         warp_speed: WarpSpeed::Max,
+        warp_input_yield: true,
         rewind: false,
         recording: false,
         video_format: crate::config::VideoFormat::Avi,

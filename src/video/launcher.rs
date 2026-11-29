@@ -1003,6 +1003,7 @@ pub struct MachineSetup {
     pacing_budget: PacingBudget,
     realtime_priority: bool,
     warp: WarpSpeed,
+    warp_input_yield: bool,
     /// The config screen has no control for run-ahead yet, but must preserve
     /// a value loaded from TOML or the CLI when it rebuilds RawConfig.
     run_ahead_frames: u8,
@@ -1282,6 +1283,7 @@ impl MachineSetup {
         self.pacing_budget = base.emulation.pacing_budget;
         self.realtime_priority = base.emulation.realtime_priority;
         self.warp = base.emulation.warp_speed;
+        self.warp_input_yield = base.emulation.warp_input_yield;
         self.run_ahead_frames = base.emulation.run_ahead_frames;
         self.uaelib = base.emulation.uaelib;
         self.uaelib_files = base.emulation.uaelib_files;

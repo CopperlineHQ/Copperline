@@ -2263,6 +2263,39 @@ pub(super) fn draw_perf_overlay(
 /// and a much longer run.
 /// Returns the rect it painted, in texture pixels: the box, widened to
 /// the text when a message too long for the display runs out of it.
+/// Texture pixels the message text has inside its box over `anchor`, the
+/// display region [`draw_osd`] places it in (in canvas pixels), before it
+/// runs out of the box.
+fn osd_text_room(
+    texture_scale: usize,
+    corner_inset: usize,
+    anchor: (usize, usize, usize, usize),
+) -> usize {
+    let s = texture_scale;
+    let pad = 4 * s;
+    let margin = 8 * s;
+    let anchor_right = ((anchor.0 + anchor.2) * s).min(texture_width(s));
+    anchor_right.saturating_sub(anchor.0 * s + 2 * margin + corner_inset + 2 * pad)
+}
+
+/// The message [`draw_osd`] should draw over `anchor`: `text`, or its
+/// `short` form when the whole of `text` would run out of the box. Autocrop
+/// narrows the region to the guest's playfield, which can leave too little
+/// room for a line that fits the full display.
+pub(super) fn osd_fitted_text<'a>(
+    text: &'a str,
+    short: Option<&'a str>,
+    texture_scale: usize,
+    corner_inset: usize,
+    anchor: (usize, usize, usize, usize),
+) -> &'a str {
+    let room = osd_text_room(texture_scale, corner_inset, anchor);
+    match short {
+        Some(short) if font::text_width(text, 2 * texture_scale) > room => short,
+        _ => text,
+    }
+}
+
 pub(super) fn draw_osd(
     frame: &mut [u8],
     text: &str,
@@ -2283,8 +2316,7 @@ pub(super) fn draw_osd(
     let anchor_right = ((anchor.0 + anchor.2) * s).min(fw);
     let display_h = (anchor.1 + anchor.3) * s;
 
-    let text_w = font::text_width(text, px)
-        .min(anchor_right.saturating_sub(anchor.0 * s + 2 * margin + corner_inset + 2 * pad));
+    let text_w = font::text_width(text, px).min(osd_text_room(s, corner_inset, anchor));
     let text_h = font::text_height(px);
     let box_h = text_h + 2 * pad;
     let box_x = anchor.0 * s + margin + corner_inset;

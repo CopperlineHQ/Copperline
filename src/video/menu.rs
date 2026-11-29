@@ -106,6 +106,8 @@ pub enum MenuAction {
     // Warp.
     ToggleWarp,
     SetWarpLimit(WarpSpeed),
+    /// Whether warp drops to real speed for held keys and clicks.
+    ToggleWarpInputYield,
 
     // Recording.
     ToggleRecord,
@@ -489,6 +491,9 @@ pub struct MenuState<'a> {
     pub vsync: bool,
     pub warp: bool,
     pub warp_speed: WarpSpeed,
+    /// Warp yields to real-time pacing for live input
+    /// (`[emulation] warp_input_yield`).
+    pub warp_input_yield: bool,
     pub rewind: bool,
     pub recording: bool,
     /// What Record Video writes (`[recording] video_format`).
@@ -1252,6 +1257,11 @@ fn warp_rows(s: &MenuState) -> Vec<MenuRow> {
     vec![
         MenuRow::toggle("Warp Speed", MenuAction::ToggleWarp, s.warp),
         MenuRow::submenu("Warp Limit", limits),
+        MenuRow::toggle(
+            "Yield to Input",
+            MenuAction::ToggleWarpInputYield,
+            s.warp_input_yield,
+        ),
     ]
 }
 
@@ -1525,6 +1535,7 @@ mod tests {
             vsync: true,
             warp: false,
             warp_speed: WarpSpeed::Max,
+            warp_input_yield: true,
             rewind: false,
             recording: false,
             video_format: crate::config::VideoFormat::Avi,

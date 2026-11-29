@@ -679,12 +679,13 @@ the guest. Overlay panels remain modal: their keys and clicks stay in the UI.
   keyboard or a button on the guest's mouse, warp therefore yields to
   real-time pacing, and keeps yielding for three quarters of a second after
   you let go so the second click of a double-click lands in time. It picks
-  up again on its own; warp stays engaged throughout. Scheduled and
-  control-protocol input is timed in emulated time already and does not
-  slow warp down, so text pasted as keystrokes still types at warp speed.
-  For a Workbench that is fast while you use it, a faster CPU or the JIT
-  (`[cpu] jit`, 68020 and up) speeds the guest up while keeping its clock
-  real-time.
+  up again on its own; warp stays engaged throughout. The first time this
+  happens after warp is switched on, a message at the bottom of the display
+  says so. Scheduled and control-protocol input is timed in emulated time
+  already and does not slow warp down, so text pasted as keystrokes still
+  types at warp speed. For a Workbench that is fast while you use it, a
+  faster CPU or the JIT (`[cpu] jit`, 68020 and up) speeds the guest up
+  while keeping its clock real-time.
 - **Warp Limit** (also `Cmd+Shift+W` / `Alt+Shift+W`): how fast warp runs.
   With VSync enabled, emulating one frame per presented frame would cap
   warp at the host monitor's refresh rate (about 1.2x for 50 Hz PAL on a
@@ -695,6 +696,12 @@ the guest. Overlay panels remain modal: their keys and clicks stay in the UI.
   at vsync when enabled. With VSync off, presentation frequency depends on
   host throughput and compositor redraw scheduling. The default is set by
   `[emulation] warp_speed` (see [Configuration](configuration.md)).
+- **Yield to Input** (on by default): whether warp drops to real-time speed
+  while you hold a key or a mouse button, as described under **Warp Speed**
+  above. Turn it off to keep warp at full speed while you click and type,
+  for example to fast-forward a game you are playing. Held keys then repeat
+  and double-clicks usually fail. The setting is kept for the next launch,
+  and `[emulation] warp_input_yield` sets it in a configuration file.
 
 ### Serial Port and Parallel Port
 

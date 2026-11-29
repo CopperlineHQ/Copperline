@@ -395,6 +395,10 @@ impl RawConfig {
             &mut self.emulation.warp_speed,
             &overlay.emulation.warp_speed,
         );
+        take(
+            &mut self.emulation.warp_input_yield,
+            &overlay.emulation.warp_input_yield,
+        );
         take(&mut self.floppy.speed, &overlay.floppy.speed);
         take(&mut self.display.status_bar, &overlay.display.status_bar);
         take(
@@ -1577,6 +1581,11 @@ pub(crate) struct RawEmulation {
     /// UI warp/turbo speed: "2x", "4x", "8x", "16x", or "max" (default).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) warp_speed: Option<String>,
+    /// Whether warp drops to real-time pacing while the operator holds a
+    /// host key or a button on the guest's mouse, and briefly after
+    /// (default true).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) warp_input_yield: Option<bool>,
     /// Warp boot: run unpaced from power-on until the boot storage has
     /// been idle for `warp_boot_idle` emulated seconds (default false).
     #[serde(skip_serializing_if = "Option::is_none")]

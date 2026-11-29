@@ -2034,10 +2034,20 @@ impl App {
     pub(super) fn show_osd(&mut self, text: impl Into<String>) {
         self.osd = Some(Osd {
             text: text.into(),
+            short: None,
             expires_at: Instant::now() + OSD_DURATION,
             warning: false,
         });
         self.request_redraw();
+    }
+
+    /// [`Self::show_osd`] with a shorter form of the message for a display
+    /// region too narrow for the whole of `text`.
+    pub(super) fn show_osd_with_short(&mut self, text: impl Into<String>, short: &str) {
+        self.show_osd(text);
+        if let Some(osd) = self.osd.as_mut() {
+            osd.short = Some(short.to_string());
+        }
     }
 
     /// Say something that did not go as asked, in amber. Otherwise as
@@ -2046,10 +2056,18 @@ impl App {
     pub(super) fn warn_osd(&mut self, text: impl Into<String>) {
         self.osd = Some(Osd {
             text: text.into(),
+            short: None,
             expires_at: Instant::now() + OSD_DURATION,
             warning: true,
         });
         self.request_redraw();
+    }
+
+    /// Whether an overlay message is on screen now.
+    pub(super) fn osd_showing(&self) -> bool {
+        self.osd
+            .as_ref()
+            .is_some_and(|osd| Instant::now() < osd.expires_at)
     }
 
     /// The overlay text to draw this frame, or None when nothing is

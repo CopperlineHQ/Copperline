@@ -649,6 +649,7 @@ pub enum LauncherField {
     PacingBudget,
     RealtimePriority,
     Warp,
+    WarpInputYield,
     WarpBoot,
     WarpBootIdle,
     // Input
@@ -1273,24 +1274,26 @@ pub(super) const AUDIO_ROWS: [Row; 7] = [
 // whether timed drives spin up at power-on: machine behaviour like the warp
 // rows, kept here because the Storage page's twelve rows are spoken for.
 #[cfg(not(feature = "game-library"))]
-pub(super) const EMULATION_ROWS: [Row; 9] = [
-    row(F::PowerOn, "Power on startup", Cycle),
-    row(F::AutoLaunch, "Run on startup", Cycle),
-    row(F::RealtimePriority, "Realtime priority", Cycle),
-    row(F::PacingBudget, "Pacing budget", Cycle),
-    row(F::Warp, "Warp speed", Cycle),
-    row(F::WarpBoot, "Warp boot", Cycle),
-    row(F::WarpBootIdle, "Warp boot idle", Cycle),
-    row(F::DriveTiming, "Hard drive timing", Cycle),
-    row(F::DriveSpinUp, "Drive spin-up", Cycle),
-];
-#[cfg(feature = "game-library")]
 pub(super) const EMULATION_ROWS: [Row; 10] = [
     row(F::PowerOn, "Power on startup", Cycle),
     row(F::AutoLaunch, "Run on startup", Cycle),
     row(F::RealtimePriority, "Realtime priority", Cycle),
     row(F::PacingBudget, "Pacing budget", Cycle),
     row(F::Warp, "Warp speed", Cycle),
+    row(F::WarpInputYield, "Warp yields to input", Cycle),
+    row(F::WarpBoot, "Warp boot", Cycle),
+    row(F::WarpBootIdle, "Warp boot idle", Cycle),
+    row(F::DriveTiming, "Hard drive timing", Cycle),
+    row(F::DriveSpinUp, "Drive spin-up", Cycle),
+];
+#[cfg(feature = "game-library")]
+pub(super) const EMULATION_ROWS: [Row; 11] = [
+    row(F::PowerOn, "Power on startup", Cycle),
+    row(F::AutoLaunch, "Run on startup", Cycle),
+    row(F::RealtimePriority, "Realtime priority", Cycle),
+    row(F::PacingBudget, "Pacing budget", Cycle),
+    row(F::Warp, "Warp speed", Cycle),
+    row(F::WarpInputYield, "Warp yields to input", Cycle),
     row(F::WarpBoot, "Warp boot", Cycle),
     row(F::WarpBootIdle, "Warp boot idle", Cycle),
     row(F::DriveTiming, "Hard drive timing", Cycle),
