@@ -31,6 +31,21 @@ for the earlier release notes.
   the host time for the first 32 seconds of *Inside the Machine* by
   55–60% across three test machines. Polls of custom and CIA registers
   still synchronize with the hardware on every read.
+- A JIT batch no longer searches the rest of the frame for the Copper's
+  next wake-up before it starts. A batch ends within 64 colour clocks or
+  at the end of the line, so the search stops there. Emulated behaviour
+  is unchanged.
+- On a JIT machine a bus access keeps no interrupt sample: the batch path
+  takes interrupts from the live level and never read it. This cut host
+  work by 2-5% for programs that run from chip RAM under JIT. Emulated
+  behaviour is unchanged.
+- A JIT machine waiting in a loop on a value in directly mapped memory no
+  longer executes every turn of it. One turn that comes back to the
+  loop's head proves the rest of the batch would repeat it, so the rest
+  is counted without being run. With a 68040 at 100 MHz this cut the host
+  work for the first 32 seconds of *Inside the Machine* by a further 37%,
+  and for a 110 second run of *Frontier* into its rendered intro by 26%
+  together with the two changes above.
 - Beam advancement and Copper DMA slots do less work per colour clock.
   With the precise CPU, this cut host time for the first 60 seconds of
   *State of the Art* on an A500 by 2.8–4.6% on the two Intel hosts tested.

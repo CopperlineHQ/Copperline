@@ -115,9 +115,13 @@ compiled Cranelift traces (the `cpu-jit` cargo feature; without it, wasm
 builds included, the same trace machinery runs interpreted). The native
 build also compiles loops that test or compare a directly mapped memory
 location and branch back to repeat the test. Polls of custom or CIA
-registers leave the trace at the read. Each iteration consumes the usual instruction
-budget. Copperline services devices between batches, and the next batch
-reads the operand again.
+registers leave the trace at the read. A turn of such a loop that comes
+back to its head has changed nothing but the condition codes, and no
+device advances inside a batch, so every turn left in the batch's budget
+would repeat it: the core executes one turn and retires the rest of the
+budget without executing it. The instruction count, and so the time
+billed, is what running every turn would have given. Copperline services
+devices between batches, and the next batch reads the operand again.
 
 Local memory reaches the core as direct-memory regions, read and written
 without a bus call. The primary window (`AddressBus::fast_mem`) is the
@@ -183,7 +187,11 @@ The timing contract is deliberately approximate
   interrupt's recognition latency; then at the end of the scanline, and in
   any case within 64 colour clocks. The budget converts that horizon to instructions with both
   fractional clock carries, so a batch overshoots it by at most one
-  instruction;
+  instruction. Because the batch ends at the end of the line or 64 colour
+  clocks on at the latest, the horizon it asks for
+  (`Bus::cpu_event_horizon_before`) stops looking for the Copper's
+  wake-up there: a `WAIT` for a position further down the frame is
+  otherwise searched for line by line at the start of every batch;
 - inside such a batch the core reports each completed instruction through
   `AddressBus::batch_boundary`, which only records the count: no device
   advances while the batch runs from local memory. Because it runs before
@@ -276,7 +284,13 @@ fetch or RAM write inside one straight from memory. Nothing is skipped that
 the batch contract uses, since such an access bills no bus time, finds no
 cache line, has no watch, heatmap or fault injection to pass (their
 presence withholds the regions) and takes no interrupt sample (the batch
-path reads the live level). About one instruction in eight of compiled C
+path reads the live level). For the same reason an access that does go
+through the bus keeps no interrupt sample on a JIT machine
+(`CpuBus::sample_ipl`): it only lets a staged CIA request that is due
+reach Paula, and switching JIT off takes one sample for the precise
+core's first boundary. A state saved by a JIT machine records the level
+a sample taken at the save would latch, so a precise core that resumes
+it starts the same way. About one instruction in eight of compiled C
 still goes through the bus this way, so the ordinary decode of every such
 access had been a measurable share of host time. The descriptors are
 dropped the moment `run_batch` returns: exception entry, interrupt service
