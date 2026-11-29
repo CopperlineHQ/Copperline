@@ -1189,6 +1189,13 @@ impl App {
     /// the normal frame path nothing feeds back into the machine: toggling
     /// a layer while paused cannot perturb the emulation.
     pub(super) fn rerender_after_debug_view_change(&mut self) {
+        self.drain_recording_renders();
+        // Layer isolation affects the chipset picture only. Keep the native
+        // board's screen and its capture geometry while it drives the display.
+        if self.rtg_present_dims.is_some() {
+            self.request_redraw();
+            return;
+        }
         let visible_start_vpos = self.emu.bus().frame_visible_start_vpos();
         let h_shift = if self.hcenter {
             // Re-resolving the same frame through the latch is idempotent:

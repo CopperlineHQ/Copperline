@@ -87,6 +87,9 @@ fn decode_switch_strobe(off: u32) -> Option<bool> {
 /// 128 KB register aperture (product 33, window 0).
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct GraffityZ2 {
+    /// Set after the desktop has sampled this board. Any board write invalidates scanout.
+    #[serde(skip)]
+    scanout_sampled: bool,
     chip: CirrusGd5426,
     show_rtg: bool,
 }
@@ -94,9 +97,14 @@ pub struct GraffityZ2 {
 impl GraffityZ2 {
     pub fn new(vram_bytes: usize) -> Self {
         Self {
+            scanout_sampled: false,
             chip: CirrusGd5426::new_gd5428(vram_bytes),
             show_rtg: false,
         }
+    }
+
+    pub(crate) fn take_scanout_dirty(&mut self) -> bool {
+        !std::mem::replace(&mut self.scanout_sampled, true)
     }
 
     pub fn rtg_active(&self) -> bool {
@@ -149,6 +157,7 @@ impl ZorroDevice for GraffityZ2 {
     }
 
     fn write(&mut self, tagged_off: u32, size: usize, value: u32, _host: &mut DeviceHost) {
+        self.scanout_sampled = false;
         let window = tagged_off >> DEVICE_WINDOW_SHIFT;
         let off = tagged_off & WINDOW_MASK;
         match window {
@@ -182,6 +191,7 @@ impl ZorroDevice for GraffityZ2 {
     }
 
     fn reset(&mut self) {
+        self.scanout_sampled = false;
         self.chip.reset();
         self.show_rtg = false;
     }
@@ -209,6 +219,9 @@ const VRAM_BASE: u32 = 0x00c0_0000;
 /// switch strobe, register, and VRAM sub-apertures at fixed offsets.
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct GraffityZ3 {
+    /// Set after the desktop has sampled this board. Any board write invalidates scanout.
+    #[serde(skip)]
+    scanout_sampled: bool,
     chip: CirrusGd5426,
     show_rtg: bool,
 }
@@ -216,9 +229,14 @@ pub struct GraffityZ3 {
 impl GraffityZ3 {
     pub fn new(vram_bytes: usize) -> Self {
         Self {
+            scanout_sampled: false,
             chip: CirrusGd5426::new_gd5428(vram_bytes),
             show_rtg: false,
         }
+    }
+
+    pub(crate) fn take_scanout_dirty(&mut self) -> bool {
+        !std::mem::replace(&mut self.scanout_sampled, true)
     }
 
     pub fn rtg_active(&self) -> bool {
@@ -259,6 +277,7 @@ impl ZorroDevice for GraffityZ3 {
     }
 
     fn write(&mut self, off: u32, size: usize, value: u32, _host: &mut DeviceHost) {
+        self.scanout_sampled = false;
         if (SWITCH_BASE..SWITCH_BASE + SWITCH_SIZE).contains(&off) {
             if let Some(show_rtg) = decode_switch_strobe(off) {
                 self.set_monitor_switch(show_rtg);
@@ -298,6 +317,7 @@ impl ZorroDevice for GraffityZ3 {
     }
 
     fn reset(&mut self) {
+        self.scanout_sampled = false;
         self.chip.reset();
         self.show_rtg = false;
     }

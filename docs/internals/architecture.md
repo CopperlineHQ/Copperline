@@ -353,14 +353,15 @@ The flow of a frame:
    `copperline-render` worker while the main thread advances the next frame.
    The worker paints into a CPU framebuffer, owns the deinterlacer history,
    and returns a presentation buffer tagged with the emulated frame. The
-   main thread composes the window image (picture, status bar, panels,
-   overlays) and hands it to the `copperline-present` worker, which uploads
-   it, runs the GPU passes and presents. The main thread reclaims the GPU
-   side for surface changes and for frames only it can draw (the RTG
-   texture, the egui debugger), and winit window operations stay on it
+   main thread supplies chrome and overlay state to `copperline-present`.
+   That worker handles ordinary chipset and RTG presentation, including
+   composing unobstructed CRT, bezel and tinted pictures. The main thread
+   reclaims the GPU for surface changes, debugger painting and output
+   screenshots. Winit window operations stay on the main thread
    ([](video.md)).
-6. For screenshots, frame dumps, video recording, debugger stepping, and
-   run-to-PC commands, the window code waits for the worker result for the
+6. A recording pairs mixer samples with completed render results and sends
+   them to a bounded encoder queue. For screenshots, frame dumps, debugger
+   stepping, and run-to-PC commands, the window code waits for the worker result for the
    exact emulated frame being captured or inspected. For normal interactive
    display, one frame of presentation latency is allowed.
 7. For the interactive window the loop sleeps to pace emulated time to

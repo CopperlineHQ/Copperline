@@ -1298,7 +1298,8 @@ capture made under Warp Speed plays back at normal speed. The audio
 track is tapped before the status bar's volume slider, so recordings
 keep full level regardless of the live output volume. Pausing (or
 powering off) suspends the capture; recording resumes when emulation
-continues.
+continues. The desktop encodes frames in the background. Stopping the
+recording finishes queued pictures and audio before closing the AVI.
 
 (recording-mp4)=
 ### MP4 recordings

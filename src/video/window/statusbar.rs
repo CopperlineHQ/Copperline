@@ -1952,12 +1952,13 @@ pub(super) fn draw_record_badge(
             }
         }
     }
+    let frame_height = frame.len() / (texture_width(s) * 4);
     let text_x = box_x + pad + dot_d + gap;
     let text_y = box_y + pad;
     font::draw_text(
         frame,
         texture_width(s),
-        texture_height(s),
+        frame_height,
         text_x + s,
         text_y + s,
         text,
@@ -1967,7 +1968,7 @@ pub(super) fn draw_record_badge(
     font::draw_text(
         frame,
         texture_width(s),
-        texture_height(s),
+        frame_height,
         text_x,
         text_y,
         text,
@@ -2371,9 +2372,10 @@ pub(in crate::video) fn fill_rect_blend(
     alpha: f32,
     texture_scale: usize,
 ) {
+    let frame_height = frame.len() / (texture_width(texture_scale) * 4);
     let x1 = (rect.x + rect.w).min(texture_width(texture_scale));
-    let y1 = (rect.y + rect.h).min(texture_height(texture_scale));
-    for y in rect.y.min(texture_height(texture_scale))..y1 {
+    let y1 = (rect.y + rect.h).min(frame_height);
+    for y in rect.y.min(frame_height)..y1 {
         for x in rect.x.min(texture_width(texture_scale))..x1 {
             blend_pixel(frame, x, y, color, alpha, texture_scale);
         }
@@ -2519,10 +2521,11 @@ pub(in crate::video) fn fill_rect(frame: &mut [u8], rect: Rect, color: u32, text
 }
 
 pub(super) fn put_pixel(frame: &mut [u8], x: usize, y: usize, color: u32, texture_scale: usize) {
-    if x >= texture_width(texture_scale) || y >= texture_height(texture_scale) {
+    let width = texture_width(texture_scale);
+    if x >= width || y >= frame.len() / (4 * width) {
         return;
     }
-    let off = (y * texture_width(texture_scale) + x) * 4;
+    let off = (y * width + x) * 4;
     frame[off..off + 4].copy_from_slice(&color.to_le_bytes());
 }
 
@@ -2538,11 +2541,12 @@ pub(in crate::video) fn blend_pixel(
         put_pixel(frame, x, y, color, texture_scale);
         return;
     }
-    if x >= texture_width(texture_scale) || y >= texture_height(texture_scale) {
+    let width = texture_width(texture_scale);
+    if x >= width || y >= frame.len() / (4 * width) {
         return;
     }
     let alpha = alpha.clamp(0.0, 1.0);
-    let off = (y * texture_width(texture_scale) + x) * 4;
+    let off = (y * width + x) * 4;
     let src = color.to_le_bytes();
     if frame[off + 3] < 0xFF {
         // Straight-alpha UI layers can sit over a native GPU picture. Keep
