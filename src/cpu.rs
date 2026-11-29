@@ -6382,21 +6382,19 @@ impl CpuBus {
     }
 
     /// Take the board boot ROMs back out of the regions a lump batch is
-    /// about to hand the core. A device owns those bytes and may replace
-    /// their storage when the guest writes to it or resets it: the services
-    /// board builds a new window image when its DiagPoint rings the
-    /// doorbell. A deferred-billing batch ends at such an access, before its
-    /// next fetch, and the batch after it takes the pointer afresh. A lump
-    /// has no boundary calls: it runs on to its budget, and a pointer it
-    /// held would read freed memory from there on. Kickstart calls each
-    /// DiagPoint from a copy in RAM, so on a machine with no fast RAM the
-    /// rest of the DiagPoint is exactly what such a lump went on to execute,
-    /// and whether the freed bytes were still intact was up to the host's
-    /// allocator.
+    /// about to hand the core. What a direct region maps must not change
+    /// while a batch can still execute from it. A deferred-billing batch
+    /// ends at the device write or RESET that reconfigures a board, before
+    /// its next fetch. A lump has no boundary calls and runs on to its
+    /// budget, and nothing it has been handed can be taken back from the
+    /// core: so it is handed nothing a device access can unmap.
     ///
-    /// The ROM stays in `jit_local`, which reads the device's current bytes
-    /// for each access, and in the cache exclusions: the lump's accesses
-    /// there go through the bus and bill the same nothing.
+    /// The ROM stays in `jit_local` and in the cache exclusions. A lump's
+    /// accesses there go through the bus, which looks the board up where it
+    /// is configured now (`jit_local_read`), and bill the same nothing.
+    /// Kickstart calls each DiagPoint from a copy in RAM, so on a machine
+    /// with no fast RAM the lump holding that call is how the board's own
+    /// expansion-init code runs.
     fn withhold_board_roms(&self, regions: &mut [Option<FastMemRegion>; MAX_FAST_MEM_REGIONS]) {
         for (region, local) in regions.iter_mut().zip(self.jit_local.captured_extra) {
             if matches!(
@@ -6426,10 +6424,15 @@ impl CpuBus {
         if self.jit_local.count == 0 || self.bus.buster.cpu_locked || self.bus.buster.pending() {
             return None;
         }
-        let (region, off) = self
-            .jit_local
-            .find(address & self.address_mask, size as u32)?;
-        let bytes = self.jit_local_bytes(region)?.get(off..off + size)?;
+        let addr = address & self.address_mask;
+        let (region, off) = self.jit_local.find(addr, size as u32)?;
+        let bytes = match region.backing {
+            // A board answers only where it is configured now. RESET or a
+            // configuration write may have unmapped it since the batch
+            // captured its regions, and a lump runs on past either.
+            JitLocalBacking::BoardRom(_) => self.board_plain_rom(addr, size)?,
+            _ => self.jit_local_bytes(region)?.get(off..off + size)?,
+        };
         let value = match *bytes {
             [a, b, c, d] => u32::from_be_bytes([a, b, c, d]),
             [a, b] => u32::from(u16::from_be_bytes([a, b])),
@@ -12251,20 +12254,19 @@ mod tests {
         Ok(())
     }
 
-    /// A board may replace the storage behind its plain boot ROM when the
-    /// guest writes to it: the services board builds a new window image when
-    /// its DiagPoint rings the doorbell. Kickstart calls a DiagPoint from the
-    /// copy of the DiagArea it made in RAM, which is chip RAM on a machine
-    /// with no fast RAM, and a batch that starts there is a lump: no bus
-    /// access ends it, so it runs the rest of the DiagPoint too. Handed the
-    /// ROM as a direct region, the core went on fetching from the image the
-    /// doorbell had just freed, and the boot then depended on what the
-    /// host's allocator had left there. A lump is not handed a board's ROM.
-    /// It reaches it through the bus, for the same nothing, and computes
-    /// what the precise core computes. (Under test the board scribbles over
-    /// an image it is about to free, so a stale reader fails on every host.)
+    /// The services board rebuilds its window image when its DiagPoint
+    /// rings the doorbell, and the handler ROM the JIT maps is part of that
+    /// image. Kickstart calls a DiagPoint from the copy of the DiagArea it
+    /// made in RAM, which is chip RAM on a machine with no fast RAM, and a
+    /// batch that starts there is a lump: no bus access ends it, so it runs
+    /// the rest of the DiagPoint after the doorbell too. The board used to
+    /// free the old image there, with the core still holding its address,
+    /// and whether the rest of the DiagPoint ran or took an illegal
+    /// instruction was up to the host's allocator. The image now keeps its
+    /// storage, a lump reaches a board's ROM through the bus, and the JIT
+    /// machine computes what the precise core computes.
     #[test]
-    fn jit_lump_runs_a_diag_point_that_makes_the_board_replace_its_rom() -> Result<()> {
+    fn jit_lump_runs_a_diag_point_that_makes_the_board_rebuild_its_rom() -> Result<()> {
         const BOARD: u32 = 0x00EA_0000;
         const CODE: u32 = BOARD + crate::filesys::ROM_OFFSET as u32;
         // Kickstart's RAM copy of the DiagArea, and the DiagPoint in it:
@@ -12306,8 +12308,13 @@ mod tests {
             Ok(machine)
         }
 
+        let rom_at = |machine: &M68kMachine| {
+            crate::zorro_device::ZorroDevice::plain_rom(&machine.bus.bus.devices[0])
+                .map(|(_, rom)| rom.as_ptr())
+        };
         let mut precise = machine(false)?;
         let mut jit = machine(true)?;
+        let storage = rom_at(&jit);
         // One lump takes the JIT machine through the call, the whole entry
         // and back; the precise core gets as many instructions.
         assert_eq!(
@@ -12330,9 +12337,14 @@ mod tests {
             }
         }
 
-        // The rule itself: a lump is handed every region but the board's
-        // ROM, which its accesses still read from the board for nothing;
-        // a batch that ends at a device write is handed the ROM too.
+        // The doorbell rebuilt the image where it was: an address a batch
+        // was handed is good until that batch returns.
+        assert!(storage.is_some());
+        assert_eq!(rom_at(&jit), storage);
+
+        // A lump is handed every region but the board's ROM, which its
+        // accesses still read from the board for nothing; a batch that
+        // ends at a device write is handed the ROM too.
         let rom = |regions: [Option<FastMemRegion>; MAX_FAST_MEM_REGIONS]| {
             regions.iter().flatten().any(|r| r.base == CODE)
         };
@@ -12350,6 +12362,68 @@ mod tests {
         assert_eq!(jit.bus.bus.emulated_cck(), before);
         jit.bus.begin_test_jit_batch();
         assert!(rom(jit.bus.fast_mem_regions()));
+        Ok(())
+    }
+
+    /// RESET unconfigures every expansion board, and a lump that executes
+    /// one runs on with the regions it captured before. A board's ROM is
+    /// not among the regions the core holds, and the bus-side table that
+    /// serves it looks the board up where it is configured now: the read
+    /// after the RESET finds no board there, as on the precise core.
+    #[test]
+    fn jit_lump_stops_seeing_a_board_rom_once_reset_unconfigures_the_board() -> Result<()> {
+        const BOARD: u32 = 0x00EA_0000;
+        const CODE: u32 = BOARD + crate::filesys::ROM_OFFSET as u32;
+        // Slow RAM: RESET puts the overlay back over low chip RAM.
+        const START: u32 = SLOW_RAM_BASE as u32 + 0x100;
+        const PROGRAM: [u16; 5] = [
+            0x3210, // move.w (a0),d1
+            0x4E70, // reset
+            0x3010, // move.w (a0),d0
+            0x60FE, // bra.s *
+            0x4E71,
+        ];
+        fn machine(jit: bool) -> Result<M68kMachine> {
+            let mut bus = test_bus_with_pc(START);
+            bus.mem
+                .zorro
+                .add_board_configured_at(BoardSpec::copperline_services(0), BOARD)?;
+            bus.devices.push(crate::zorro_device::BoardDevice::Filesys(
+                crate::filesys::FilesysBoard::new(Vec::new()),
+            ));
+            write_program(&mut bus, START, &PROGRAM);
+            let mut machine = M68kMachine::new(bus, CpuModel::M68020, false)?;
+            machine.bus_mut().agnus.hpos = 0x21;
+            machine.set_jit_enabled(jit);
+            machine.cpu.dar[8] = CODE;
+            Ok(machine)
+        }
+        let entry = u32::from(u16::from_be_bytes([
+            crate::filesys::FILESYS_HANDLER[0],
+            crate::filesys::FILESYS_HANDLER[1],
+        ]));
+
+        let mut precise = machine(false)?;
+        let mut instructions = 0;
+        while instructions < 8 {
+            instructions += precise.step_slice(1)?.instructions;
+        }
+        let mut jit = machine(true)?;
+        assert_eq!(
+            jit.step_slice(JIT_SHARED_BATCH_INSTRUCTIONS)?.instructions,
+            64,
+            "one lump"
+        );
+        for (name, machine) in [("precise", &precise), ("jit", &jit)] {
+            assert_eq!(machine.d(1) & 0xFFFF, entry, "{name}: board configured");
+            assert_ne!(machine.d(0) & 0xFFFF, entry, "{name}: board gone");
+        }
+        assert!(jit.bus.board_plain_rom(CODE, 2).is_none());
+        assert_eq!(
+            jit.d(0),
+            precise.d(0),
+            "what an unconfigured board reads as"
+        );
         Ok(())
     }
 

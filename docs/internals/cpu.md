@@ -146,11 +146,15 @@ batches and compiled traces, which more than halves the emulated time
 small-file traffic on a `copperhf` volume takes. Only the ROM bytes are
 mapped: a board's registers, tables and pools, and every write to its
 window, stay on the device path, and the precise core keeps the
-expansion-bus timing for all of it. Chip and slow RAM, the boot-time ROM
-overlay, WCS and every other device or cartridge mapping stay on the bus. A
-store or a whole read-modify-write instruction aimed at ROM, and an access
-that crosses a region boundary, falls back to the bus before the
-instruction changes any register.
+expansion-bus timing for all of it. The core holds the ROM's address until
+its batch returns, and the batch can contain the access that makes the
+board reset or rebuild itself, so a board keeps those bytes in one place
+for as long as it exists: the services board writes its power-on image
+back into the same storage when its DiagPoint rings the doorbell. Chip and
+slow RAM, the boot-time ROM overlay, WCS and every other device or cartridge
+mapping stay on the bus. A store or a whole read-modify-write instruction
+aimed at ROM, and an access that crosses a region boundary, falls back to
+the bus before the instruction changes any register.
 
 The host pointers are taken afresh for each native batch and never
 serialized. Which regions exist is worked out once and reused by the
@@ -222,17 +226,18 @@ The timing contract is deliberately approximate
   instruction there, since a shared-bus access ends it. A lump captures
   its direct regions when it starts, so a board it configures becomes
   direct, and leaves the cache models, from the next batch. It also holds
-  those pointers until it returns, through any device write it makes, so
-  it is never handed a board's boot ROM as a direct region
-  (`CpuBus::withhold_board_roms`). The board owns that storage and may
-  replace it when the guest writes to the board or resets it: the services
-  board builds a new window image when its DiagPoint rings the doorbell,
-  and Kickstart calls each DiagPoint from a copy in RAM, which is chip RAM
-  on a machine with no fast RAM. A batch of local code ends at that write
-  and the next one takes the new pointer; a lump would go on fetching from
-  the freed image, and what it then executed would depend on the host's
-  allocator. Its accesses to the ROM go through the bus instead, which
-  reads the board's current bytes and bills the same nothing. A
+  those regions until it returns, through any device write or RESET it
+  executes, where a batch of local code ends at such an access and the
+  next one maps afresh. So a lump is never handed a board's boot ROM as a
+  direct region (`CpuBus::withhold_board_roms`): a RESET or a
+  configuration write can unmap the board under it. Its accesses to the
+  ROM go through the bus instead, which looks the board up where it is
+  configured now, takes its current bytes and bills the same nothing.
+  This is how a board's expansion-init code runs on a machine with no
+  fast RAM: Kickstart calls each DiagPoint from a copy in RAM, which is
+  chip RAM there. RAM banks stay direct in a lump, so a board's RAM that a
+  RESET unconfigures stays readable there until the lump returns, at most
+  63 instructions later. A
   one-instruction batch gets no direct pointers (it cannot enter a native
   trace), but its local accesses keep the same cache exclusions as the
   batches around it.

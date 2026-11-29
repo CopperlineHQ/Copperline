@@ -20,10 +20,11 @@ for the earlier release notes.
   Kickstart crashed and reset during expansion setup, several times over
   or without end, and how often varied from one start to the next: a
   headless JIT run was not reproducible either. On macOS the freed bytes
-  stayed intact and the machine booted. A batch that starts in chip or
-  slow RAM is no longer given a board's ROM directly. The precise core,
-  and JIT machines whose expansion code runs from fast RAM, were not
-  affected.
+  stayed intact and the machine booted. The board now rebuilds its image
+  in the storage it already has, and a batch that starts in chip or slow
+  RAM reads a board's ROM through the bus, where the board is configured
+  at that moment. The precise core, and JIT machines whose expansion code
+  runs from fast RAM, were not affected.
 
 - On Wayland, leaving fullscreen with `Alt+F` no longer saves fullscreen as
   the default. The remembered setting was read before the compositor had
