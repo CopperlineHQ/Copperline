@@ -1883,7 +1883,16 @@ impl M68kMachine {
             cpu_clock_carry: self.cpu_clock_carry,
             stop_poll_phase: self.stop_poll_phase,
             jit_window_bank: self.bus.jit_window_bank,
-            sampled_irq_level: Some(self.bus.sampled_irq_level),
+            // A JIT machine keeps no sample (CpuBus::sample_ipl), but the
+            // state it writes may be resumed by the precise core, whose
+            // first boundary holds the live level to this one. Hand it the
+            // level a sample taken now would latch, as switching JIT off
+            // does.
+            sampled_irq_level: Some(if self.jit_enabled {
+                self.bus.ipl_sample_now()
+            } else {
+                self.bus.sampled_irq_level
+            }),
             ipl_sample_held: Some(self.bus.ipl_sample_held),
             ipl_latched_level: Some(self.bus.ipl_latched_level),
         }
@@ -6053,6 +6062,37 @@ impl CpuBus {
     /// each candidate's poll point; the core's poll marker selects which one
     /// `refresh_irq_line` consumes.
     #[inline]
+    /// The levels a sample taken now latches: the qualified poll and the
+    /// operand poll (`sampled_irq_level`, `sampled_operand_irq_level`).
+    fn ipl_sample_levels(&self, nmi: bool, master_enabled: bool) -> (u8, u8) {
+        let qualified_lead = if self.m68000_ipl_poll { 2 } else { 0 };
+        let operand_lead = if self.m68000_ipl_poll { 4 } else { 0 };
+        // A source masked again before its unmask reached the pins is still
+        // on its way there (Bus::note_cpu_masked_irq_sources).
+        let pulse = self.bus.cpu_masked_irq_pulse();
+        let level = |lead_cck| {
+            if nmi {
+                7
+            } else if master_enabled {
+                pending_ipl(self.bus.paula.intena & self.bus.cpu_poll_intreq(lead_cck) | pulse)
+            } else {
+                pending_ipl(pulse)
+            }
+        };
+        (level(qualified_lead), level(operand_lead))
+    }
+
+    /// The level `sample_ipl` would latch at this instant, without the
+    /// device flush: for a machine that keeps no sample of its own.
+    fn ipl_sample_now(&self) -> u8 {
+        let nmi = self.bus.cartridge_nmi_pending();
+        if !nmi && self.bus.gary_interrupts_disabled() {
+            return 0;
+        }
+        let master_enabled = self.bus.paula.intena & INT_MASTER != 0;
+        self.ipl_sample_levels(nmi, master_enabled).0
+    }
+
     fn sample_ipl(&mut self) {
         // A poll-point hold (AddressBus::ipl_hold_sample) pins the sample
         // taken at the instruction's microcode poll access; accesses after
@@ -6084,25 +6124,8 @@ impl CpuBus {
         if master_enabled && self.bus.cia_irq_forwarding_due() {
             self.flush_timed_devices_dcache_coherent();
         }
-        let qualified_lead = if self.m68000_ipl_poll { 2 } else { 0 };
-        let operand_lead = if self.m68000_ipl_poll { 4 } else { 0 };
-        // A source masked again before its unmask reached the pins is still
-        // on its way there (Bus::note_cpu_masked_irq_sources).
-        let pulse = self.bus.cpu_masked_irq_pulse();
-        self.sampled_irq_level = if nmi {
-            7
-        } else if master_enabled {
-            pending_ipl(self.bus.paula.intena & self.bus.cpu_poll_intreq(qualified_lead) | pulse)
-        } else {
-            pending_ipl(pulse)
-        };
-        self.sampled_operand_irq_level = if nmi {
-            7
-        } else if master_enabled {
-            pending_ipl(self.bus.paula.intena & self.bus.cpu_poll_intreq(operand_lead) | pulse)
-        } else {
-            pending_ipl(pulse)
-        };
+        (self.sampled_irq_level, self.sampled_operand_irq_level) =
+            self.ipl_sample_levels(nmi, master_enabled);
         // 68020+ IPEND: a level above the mask that the processor has
         // sampled stays pending until the instruction boundary. The 68010
         // polls like the 68000 and has no such latch.
@@ -11414,6 +11437,64 @@ mod tests {
 
         machine.set_jit_enabled(false);
         assert_eq!(machine.bus.sampled_irq_level, 3);
+        Ok(())
+    }
+
+    /// A JIT machine keeps no IPL sample, so the state it writes carries
+    /// the level a sample taken at the save would latch. Resumed by the
+    /// precise core just after the guest unmasked a pending interrupt, the
+    /// interrupt is taken before the next instruction, as it is when JIT is
+    /// switched off on the live machine.
+    #[test]
+    fn jit_state_resumed_by_the_precise_core_takes_an_unmasked_interrupt_first() -> Result<()> {
+        let code = FAST_RAM_BASE as u32 + 0x100;
+        let handler = code + 0x200;
+        let make = |jit: bool| -> Result<M68kMachine> {
+            let mut bus = test_bus_with_pc(code);
+            write_program(
+                &mut bus,
+                code,
+                &[
+                    0x46fc, 0x2000, // MOVE.W #$2000,SR
+                    0x722a, // MOVEQ #42,D1
+                    0x4e71, // NOP
+                    0x4e71, // NOP
+                ],
+            );
+            write_program(&mut bus, handler, &[0x4e72, 0x2700]); // STOP #$2700
+            set_autovector(&mut bus, 3, handler);
+            bus.paula.intena = INT_MASTER | INT_VERTB;
+            let mut machine = M68kMachine::new(bus, CpuModel::M68040, true)?;
+            machine.cpu.set_sr(0x2700);
+            machine.set_jit_enabled(jit);
+            Ok(machine)
+        };
+        let mut live = make(true)?;
+        // The request arrives once JIT is on: the last sample the machine
+        // took, while it was being built, saw no interrupt.
+        assert_eq!(live.bus.sampled_irq_level, 0);
+        live.bus.bus.paula.intreq |= INT_VERTB;
+        assert_eq!(live.step_slice(1)?.instructions, 1);
+        assert_eq!(live.bus.sampled_irq_level, 0);
+        assert_eq!(
+            live.pc(),
+            code + 4,
+            "MOVE to SR ran, the interrupt is pending"
+        );
+        let mut saved = Vec::new();
+        live.write_state(&mut saved)?;
+
+        let mut precise = make(false)?;
+        precise.apply_state(&mut &saved[..])?;
+        precise.step_slice(1)?;
+        assert_eq!(precise.cpu.d(1), 0, "the handler runs before MOVEQ");
+        assert!((handler..=handler + 4).contains(&precise.pc()));
+
+        // The live machine agrees when its JIT is switched off instead.
+        live.set_jit_enabled(false);
+        live.step_slice(1)?;
+        assert_eq!(live.cpu.d(1), 0);
+        assert!((handler..=handler + 4).contains(&live.pc()));
         Ok(())
     }
 
