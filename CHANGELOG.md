@@ -35,6 +35,14 @@ for the earlier release notes.
   With the precise CPU, this cut host time for the first 60 seconds of
   *State of the Art* on an A500 by 2.8–4.6% on the two Intel hosts tested.
 
+- On the Z3660 RTG board, 15- and 16-bit hardware fills, lines, templates,
+  patterns and planar-to-direct blits take their colour from the bytes the
+  board's firmware uses: the first two bytes of the colour word, not the
+  last two. A driver that sends the 16-bit pixel only in those first two
+  bytes, as PrismRTG does, drew those operations black. P96's own
+  `Z3660.card` passes on colours with the pixel in both halves, so it draws
+  as before (#1016).
+
 ## 1.3.0 - 2026-11-28
 
 ### Added

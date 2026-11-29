@@ -1240,8 +1240,11 @@ and monitor switch). The core blitter operations (fill, copy, invert,
 template, pattern, line, and planar) execute into VRAM on the doorbell, the
 four MNTVA pixel formats (8-bit paletted, 15-bit, 16-bit 565, 32-bit) scan
 out with hardware sprite compositing when the driver switches to RTG, and
-synthetic 60 Hz vblank status pulses drive `WaitVerticalSync`. `ACC_OP`
-surface ops and exotic minterms remain stubbed.
+synthetic 60 Hz vblank status pulses drive `WaitVerticalSync`. The firmware
+byteswaps a blit's coordinates, pitches and offsets but not its `rgb` pen
+words or a planar-to-direct colour table, so a pen's pixel is the word's
+last byte at 8 bits, its first two bytes at 15 and 16 bits, and all four
+bytes at 32 bits. `ACC_OP` surface ops and exotic minterms remain stubbed.
 
 ## Video Toaster 4000 and Video Flyer (`toaster/`, `flyer/`)
 
