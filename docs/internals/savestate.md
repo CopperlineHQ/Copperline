@@ -351,7 +351,9 @@ the chunk directory of a file without restoring anything; it inflates the
 body to walk it, checking the framing and end marker as a load does.
 `savestate::machine_body_offset` gives the offset of the zlib stream in a
 file's bytes, for comparing the machine of two files regardless of their
-metadata.
+metadata. `tools/compare-states.py` makes that comparison from the command
+line, and compares the clear-text chunks as well, apart from the time the
+state was saved.
 
 The zlib stream holds the chunks `M68kMachine::write_chunks` produces, in
 this order (the `Bus` chunks follow the order of their fields in `Bus`,
