@@ -35,6 +35,10 @@ for the earlier release notes.
   next wake-up before it starts. A batch ends within 64 colour clocks or
   at the end of the line, so the search stops there. Emulated behaviour
   is unchanged.
+- On a JIT machine a bus access keeps no interrupt sample: the batch path
+  takes interrupts from the live level and never read it. This cut host
+  work by 2-5% for programs that run from chip RAM under JIT. Emulated
+  behaviour is unchanged.
 - Beam advancement and Copper DMA slots do less work per colour clock.
   With the precise CPU, this cut host time for the first 60 seconds of
   *State of the Art* on an A500 by 2.8–4.6% on the two Intel hosts tested.

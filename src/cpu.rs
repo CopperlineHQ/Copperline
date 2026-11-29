@@ -3318,8 +3318,14 @@ impl M68kMachine {
             );
             return;
         }
+        let was_on = self.jit_enabled;
         self.jit_enabled = on;
         self.bus.jit_enabled = on;
+        if was_on && !on {
+            // The precise core decides interrupts from the sampled level,
+            // which a JIT machine does not keep (CpuBus::sample_ipl).
+            self.bus.sample_ipl();
+        }
         self.note_jit_debug_fallback();
     }
 
@@ -6052,6 +6058,20 @@ impl CpuBus {
         // taken at the instruction's microcode poll access; accesses after
         // the poll point (e.g. an RMW writeback) do not re-latch.
         if self.ipl_sample_held {
+            return;
+        }
+        // A JIT machine recognizes interrupts from the live level
+        // (M68kMachine::refresh_irq_line) and never reads the sampled or
+        // latched levels, so the only part of a sample it can observe is
+        // the staged CIA request reaching Paula below. Keep that, under the
+        // same conditions, and skip the two INTREQ polls.
+        if self.jit_enabled {
+            if self.bus.paula.intena & INT_MASTER != 0
+                && self.bus.cia_irq_forwarding_due()
+                && (self.bus.cartridge_nmi_pending() || !self.bus.gary_interrupts_disabled())
+            {
+                self.flush_timed_devices_dcache_coherent();
+            }
             return;
         }
         let nmi = self.bus.cartridge_nmi_pending();
@@ -11364,6 +11384,36 @@ mod tests {
         machine.step_slice(8)?;
         assert_eq!(machine.d(0), 42);
         assert_eq!(machine.pc(), 0x0000_0202);
+        Ok(())
+    }
+
+    /// A JIT machine takes interrupts from the live level, so its bus
+    /// accesses keep no IPL sample. Switching JIT off takes one, for the
+    /// precise core's first boundary.
+    #[test]
+    fn jit_bus_accesses_keep_no_ipl_sample_until_jit_is_switched_off() -> Result<()> {
+        let mut bus = test_bus_with_pc(0x1000);
+        bus.paula.intena = INT_MASTER | INT_VERTB;
+        bus.irq_latency_setting = 0;
+        let mut machine = M68kMachine::new(bus, CpuModel::M68040, true)?;
+        machine.cpu.set_sr(0x2000);
+
+        // The precise core samples on a chip-RAM access.
+        machine.bus.bus.paula.intreq |= INT_VERTB;
+        let _ = AddressBus::read_word(&mut machine.bus, 0x2000);
+        assert_eq!(machine.bus.sampled_irq_level, 3);
+
+        machine.bus.bus.paula.intreq &= !INT_VERTB;
+        let _ = AddressBus::read_word(&mut machine.bus, 0x2000);
+        assert_eq!(machine.bus.sampled_irq_level, 0);
+
+        machine.set_jit_enabled(true);
+        machine.bus.bus.paula.intreq |= INT_VERTB;
+        let _ = AddressBus::read_word(&mut machine.bus, 0x2000);
+        assert_eq!(machine.bus.sampled_irq_level, 0);
+
+        machine.set_jit_enabled(false);
+        assert_eq!(machine.bus.sampled_irq_level, 3);
         Ok(())
     }
 

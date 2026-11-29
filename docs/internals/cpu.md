@@ -280,7 +280,11 @@ fetch or RAM write inside one straight from memory. Nothing is skipped that
 the batch contract uses, since such an access bills no bus time, finds no
 cache line, has no watch, heatmap or fault injection to pass (their
 presence withholds the regions) and takes no interrupt sample (the batch
-path reads the live level). About one instruction in eight of compiled C
+path reads the live level). For the same reason an access that does go
+through the bus keeps no interrupt sample on a JIT machine
+(`CpuBus::sample_ipl`): it only lets a staged CIA request that is due
+reach Paula, and switching JIT off takes one sample for the precise
+core's first boundary. About one instruction in eight of compiled C
 still goes through the bus this way, so the ordinary decode of every such
 access had been a measurable share of host time. The descriptors are
 dropped the moment `run_batch` returns: exception entry, interrupt service
