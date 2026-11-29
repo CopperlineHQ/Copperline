@@ -763,12 +763,15 @@ impl Z3660 {
                     // the source pen as a byte, and stores the colour-table
                     // entry the result selects.
                     let depth_mask = ((1u16 << planes) - 1) as u8;
-                    // The table's pixels, read as unswapped words like the
-                    // mailbox pens. The driver stages it in scratch apart
-                    // from the destination, so one read serves the blit.
-                    let table: Vec<u32> = (0..256)
-                        .map(|pen| colour_word_pixel(self.px_get(pal + 4 * pen, 4), bpp))
-                        .collect();
+                    // An entry's pixel, read as an unswapped word like the
+                    // mailbox pens. The firmware reads the table in VRAM at
+                    // every store, so a destination that overlaps it sees
+                    // the entries earlier pixels replaced.
+                    let entry_of = |z: &Self, pen: u8| {
+                        colour_word_pixel(z.px_get(pal + 4 * usize::from(pen), 4), bpp)
+                    };
+                    // FALSE, NOTSRC, SRC and TRUE leave the destination unread.
+                    let reads_dst = !matches!(func, 0 | 3 | 12 | 15);
                     // reverse_lookup: the first entry below (1 << planes) - 1
                     // that holds the pixel, so the depth's last entry never
                     // matches, and pen 0 when none does. At 15/16 bits the
@@ -776,22 +779,39 @@ impl Z3660 {
                     // which compares the pixel pair at byte 4x with the whole
                     // entry word; this compares pixel x with the pixel an
                     // entry stores, which is what the lookup is meant to do.
-                    let mut reverse: Vec<(u32, u8)> = table[..usize::from(depth_mask)]
-                        .iter()
-                        .enumerate()
-                        .map(|(pen, &px)| (px, pen as u8))
-                        .collect();
-                    // Sorted by pixel then pen, so dedup keeps the lowest pen.
-                    reverse.sort_unstable();
-                    reverse.dedup_by_key(|e| e.0);
+                    let lookup_end = pal.saturating_add(4 * usize::from(depth_mask));
+                    // The bytes the blit stores, first row start to last row
+                    // end. While they stay clear of the entries the lookup
+                    // scans, those entries hold still and a sorted copy gives
+                    // the same answer as the firmware's scan; otherwise scan
+                    // the live table as it does.
+                    let row_start = dst.saturating_add(dxr * bpp);
+                    let first = row_start.saturating_add(dyr.saturating_mul(dpitch));
+                    let end = row_start
+                        .saturating_add((dyr + h).saturating_sub(1).saturating_mul(dpitch))
+                        .saturating_add(w * bpp);
+                    let live = w > 0 && h > 0 && first < lookup_end && pal < end;
+                    let mut sorted: Vec<(u32, u8)> = Vec::new();
+                    if reads_dst && !live {
+                        sorted = (0..depth_mask)
+                            .map(|pen| (entry_of(self, pen), pen))
+                            .collect();
+                        // Sorted by pixel then pen, so dedup keeps the lowest.
+                        sorted.sort_unstable();
+                        sorted.dedup_by_key(|e| e.0);
+                    }
                     let pen_at = |z: &Self, at: usize| -> u8 {
                         let px = z.px_get(at, bpp);
-                        reverse
-                            .binary_search_by_key(&px, |e| e.0)
-                            .map_or(0, |i| reverse[i].1)
+                        if live {
+                            (0..depth_mask)
+                                .find(|&pen| entry_of(z, pen) == px)
+                                .unwrap_or(0)
+                        } else {
+                            sorted
+                                .binary_search_by_key(&px, |e| e.0)
+                                .map_or(0, |i| sorted[i].1)
+                        }
                     };
-                    // FALSE, NOTSRC, SRC and TRUE leave the destination unread.
-                    let reads_dst = !matches!(func, 0 | 3 | 12 | 15);
                     for y in 0..h {
                         for x in 0..w {
                             let at = at_of(y, x);
@@ -823,7 +843,8 @@ impl Z3660 {
                                 14 => c | b,     // OR
                                 _ => depth_mask, // TRUE
                             };
-                            self.px_put(at, bpp, table[usize::from(d)]);
+                            let col = entry_of(self, d);
+                            self.px_put(at, bpp, col);
                         }
                     }
                 }
@@ -2036,6 +2057,84 @@ mod exec_tests {
             2,
         );
         assert_eq!(&z.vram[v + 0x100..v + 0x104], &[0xFF, 0xE0, 0x00, 0x00]);
+    }
+
+    /// At 16 bits the reverse lookup compares the one destination pixel with
+    /// the pixel each entry stores, not the firmware's 32-bit read of the
+    /// pixel pair at byte 4x. Yellow beside a non-zero pixel still maps to pen
+    /// 3, and ONLYDST of pen 1 (3 & 6) stores pen 2's green. The paired read
+    /// would match nothing and store pen 0's black; a skipped store would
+    /// leave yellow.
+    #[test]
+    fn p2d_16bit_lookup_matches_one_pixel() {
+        let (mut z, mut m) = (Z3660::new(), mem());
+        let v = VRAM_OFFSET as usize;
+        z.vram[v + 0x100..v + 0x104].copy_from_slice(&[0xFF, 0xE0, 0x12, 0x34]);
+        p2d(
+            &mut z,
+            &mut m,
+            1,
+            &[0x80, 0x00, 0x00],
+            0xFF,
+            &[(3, 0xFFE0_0000), (2, 0x07E0_0000)],
+            1,
+            2,
+        );
+        assert_eq!(&z.vram[v + 0x100..v + 0x104], &[0x07, 0xE0, 0x12, 0x34]);
+    }
+
+    /// The firmware reads the colour table in VRAM at every lookup and store,
+    /// so a destination laid over the table sees the entries earlier pixels
+    /// replaced. SRC of pens 1, 0 onto entries 0 and 1 copies entry 1 into
+    /// entry 0 and then stores the new entry 0. OR of pens 1, 2 turns entry 0
+    /// into entry 1's colour, so the second pixel maps back to pen 0 rather
+    /// than 1 and stores entry 2, not entry 3.
+    #[test]
+    fn p2d_over_its_own_table_reads_it_live() {
+        let v = VRAM_OFFSET as usize;
+        let g = GFXDATA_OFFSET;
+        for (planes, entries, minterm, want) in [
+            (
+                &[0x80u8][..],
+                &[0x1122_3344u32, 0xAABB_CCDD][..],
+                12u8,
+                [0xAABB_CCDDu32, 0xAABB_CCDD],
+            ),
+            (
+                &[0x80, 0x40][..],
+                &[0x10, 0x20, 0x30, 0x40][..],
+                14,
+                [0x20, 0x30],
+            ),
+        ] {
+            let (mut z, mut m) = (Z3660::new(), mem());
+            for (pen, word) in entries.iter().enumerate() {
+                let at = v + 0x2000 + 4 * pen;
+                z.vram[at..at + 4].copy_from_slice(&word.to_be_bytes());
+            }
+            z.vram[v + 0x2400..v + 0x2400 + planes.len()].copy_from_slice(planes);
+            // 32-bit destination at the table itself: pixels 0 and 1 are
+            // entries 0 and 1.
+            gfxdata(
+                &mut z,
+                0x2000,
+                0x2000,
+                0,
+                0,
+                [0, 0, 2],
+                [0, 0, 1],
+                0xFF,
+                [4, 1],
+                2,
+                0,
+                0xFF,
+                minterm,
+            );
+            z.vram[g + 0x22..g + 0x24].copy_from_slice(&(planes.len() as u16).to_be_bytes());
+            ring(&mut z, &mut m, 8);
+            let got: Vec<u32> = (0..2).map(|i| z.px_get(v + 0x2000 + 4 * i, 4)).collect();
+            assert_eq!(got, want, "minterm {minterm}");
+        }
     }
 
     /// The reverse lookup scans entries 0 to (1 << planes) - 2 and takes the
