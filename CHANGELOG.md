@@ -43,6 +43,15 @@ for the earlier release notes.
   `Z3660.card` passes on colours with the pixel in both halves, so it draws
   as before (#1016).
 
+- On the Z3660 RTG board, a planar-to-direct blit combines source and
+  destination as pens, the way the board's firmware does, rather than
+  bitwise on colours. The destination pixel maps back to a pen through the
+  blit's colour table, the two pens combine, and the result picks the
+  colour stored: ONLYDST of pen 1 over yellow keeps yellow instead of
+  leaving green. NOTSRC complements only the planes the source has, so a
+  shallow source selects an entry within its depth. As on the board, such a
+  blit onto an 8-bit screen writes nothing.
+
 ## 1.3.0 - 2026-11-28
 
 ### Added

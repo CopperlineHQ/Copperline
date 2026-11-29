@@ -1244,7 +1244,19 @@ synthetic 60 Hz vblank status pulses drive `WaitVerticalSync`. The firmware
 byteswaps a blit's coordinates, pitches and offsets but not its `rgb` pen
 words or a planar-to-direct colour table, so a pen's pixel is the word's
 last byte at 8 bits, its first two bytes at 15 and 16 bits, and all four
-bytes at 32 bits. `ACC_OP` surface ops and exotic minterms remain stubbed.
+bytes at 32 bits. A planar-to-direct blit works in the pen domain, as the
+firmware's `p2d_rect` does: the destination pixel maps back to the first
+colour-table entry below `(1 << depth) - 1` that holds it (pen 0 if none),
+the minterm combines that pen with the source pen as a byte -- an inverted
+source covers only the enabled planes within the depth, while a complemented
+destination pen, like NOR, NAND and NEOR, is a whole byte -- and the result
+selects the entry stored. At 8 bits the firmware stores
+nothing. At 15 and 16 bits the firmware's lookup reads `dp[x]` through a
+32-bit pointer, comparing the pixel pair at byte `4x` with the whole entry
+word; the model compares pixel `x` with the pixel the entry stores, which is
+what the lookup is for. p96cts, whose BltBitMap scenes passed under the
+earlier bitwise-colour model, has not been run against this one. `ACC_OP`
+surface ops remain stubbed.
 
 ## Video Toaster 4000 and Video Flyer (`toaster/`, `flyer/`)
 
