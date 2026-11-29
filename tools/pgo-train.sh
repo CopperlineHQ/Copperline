@@ -44,10 +44,14 @@
 # run when a subsystem none of these touch turns up as a host-time cost,
 # and measure again.
 #
+# Runs under bash on Linux and macOS, and under Git Bash on Windows.
+#
 # Environment:
 #   PGO_TRAIN_JOBS   runs to keep going at once (default: the CPU count)
-#   PGO_TRAIN_WORK   scratch directory to use and keep (default: a temporary
-#                    one, removed afterwards)
+#   PGO_TRAIN_WORK   directory to keep each invocation's logs, screenshots
+#                    and configurations in, one fresh subdirectory per
+#                    invocation (default: a temporary directory, removed
+#                    afterwards)
 set -euo pipefail
 
 if [ $# -ne 1 ]; then
@@ -55,21 +59,43 @@ if [ $# -ne 1 ]; then
   exit 2
 fi
 
+# Under Git Bash on Windows the emulator is a native program: where bash
+# says /d/x/y it needs D:/x/y, in its arguments and in the configuration
+# files written below. Bash there takes that form too, so the two roots
+# every path here is built from are converted once. Elsewhere there is no
+# cygpath and the path is returned as it came.
+native_path() {
+  if command -v cygpath >/dev/null 2>&1; then
+    cygpath -m "$1"
+  else
+    printf '%s\n' "$1"
+  fi
+}
+if command -v cygpath >/dev/null 2>&1; then
+  # Every path handed to the emulator is already in its own form; keep the
+  # MSYS runtime from guessing at arguments that only look like paths.
+  export MSYS2_ARG_CONV_EXCL='*' MSYS_NO_PATHCONV=1
+fi
+
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-repo_root="$(cd "$here/.." && pwd)"
+repo_root="$(native_path "$(cd "$here/.." && pwd)")"
 bin="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
 if [ ! -x "$bin" ]; then
   echo "error: $bin is not an executable" >&2
   exit 1
 fi
 
-jobs_max="${PGO_TRAIN_JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)}"
+jobs_max="${PGO_TRAIN_JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo "${NUMBER_OF_PROCESSORS:-2}")}"
 
+# A fresh directory for every invocation, so that a screenshot, a guest log
+# or a failure marker left by an earlier one can never stand in for this
+# one's.
 if [ -n "${PGO_TRAIN_WORK:-}" ]; then
   mkdir -p "$PGO_TRAIN_WORK"
-  work="$(cd "$PGO_TRAIN_WORK" && pwd)"
+  work="$(native_path "$(mktemp -d "$(cd "$PGO_TRAIN_WORK" && pwd)/run.XXXXXX")")"
+  echo "==> PGO training: keeping this run's files in $work"
 else
-  work="$(mktemp -d "${TMPDIR:-/tmp}/copperline-pgo-train.XXXXXX")"
+  work="$(native_path "$(mktemp -d "${TMPDIR:-/tmp}/copperline-pgo-train.XXXXXX")")"
   trap 'rm -rf "$work"' EXIT
 fi
 
@@ -151,6 +177,57 @@ probe_config() {
   printf "[floppy.df0]\npath = '%s'\nwrite_protected = true\n" "$adf"
 }
 
+# A probe disk is what timing-test/make_adf.py builds: the boot block in
+# the first 1024 bytes with its checksum at offset 4, the probe after it,
+# zeros up to 901120 bytes. Done here with od and printf so that the
+# training needs nothing but a shell. The boot block is the same for every
+# probe, so its checksum is worked out once.
+adf_size=901120
+boot_block_size=1024
+zeros() {
+  # BSD head refuses a count of zero.
+  [ "$1" -eq 0 ] || head -c "$1" /dev/zero
+}
+make_boot_block() {
+  local boot="$1" out="$2" size sum=0 i word
+  size="$(wc -c <"$boot" | tr -d ' ')"
+  if [ "$size" -lt 8 ] || [ "$size" -gt "$boot_block_size" ]; then
+    echo "error: $boot is $size bytes, not a boot block" >&2
+    return 1
+  fi
+  { cat "$boot" && zeros $((boot_block_size - size)); } >"$out.padded"
+  # The checksum makes the block's big-endian longwords sum to all ones
+  # with end-around carry: the complement of the sum of the others.
+  local bytes
+  read -r -a bytes <<<"$(od -An -v -tx1 "$out.padded" | tr -s ' \n' ' ')"
+  for ((i = 0; i < boot_block_size; i += 4)); do
+    [ "$i" -eq 4 ] && continue
+    word=$((16#${bytes[i]}${bytes[i + 1]}${bytes[i + 2]}${bytes[i + 3]}))
+    sum=$((sum + word))
+    sum=$(((sum & 0xFFFFFFFF) + (sum >> 32)))
+  done
+  sum=$((~sum & 0xFFFFFFFF))
+  {
+    head -c 4 "$out.padded"
+    for i in 24 16 8 0; do
+      # shellcheck disable=SC2059  # the format is the byte itself
+      printf "\\x$(printf '%02x' $(((sum >> i) & 255)))"
+    done
+    tail -c +9 "$out.padded"
+  } >"$out"
+  rm -f "$out.padded"
+}
+make_adf() {
+  local program="$1" out="$2" size
+  size="$(wc -c <"$program" | tr -d ' ')"
+  if [ $((boot_block_size + size)) -gt "$adf_size" ]; then
+    echo "error: $program does not fit on a disk" >&2
+    return 1
+  fi
+  { cat "$work/boot-block.bin" "$program" && zeros $((adf_size - boot_block_size - size)); } >"$out"
+}
+make_boot_block "$repo_root/timing-test/boot.bin" "$work/boot-block.bin"
+
 # PROBE SECONDS MACHINE...: AROS hands over to the boot block about 11
 # seconds in and a probe's display has settled by 16; the timing test
 # prints its rows until 32.
@@ -160,9 +237,7 @@ while read -r probe seconds machines; do
     "" | "#"*) continue ;;
   esac
   adf="$work/$probe.adf"
-  python3 "$repo_root/timing-test/make_adf.py" \
-    "$repo_root/timing-test/boot.bin" "$repo_root/timing-test/$probe.bin" \
-    "$adf" >/dev/null
+  make_adf "$repo_root/timing-test/$probe.bin" "$adf"
   for machine in $machines; do
     probe_config "$machine" "$adf" >"$work/$probe-$machine.toml"
     train "$probe-$machine" "$seconds" --config "$work/$probe-$machine.toml"

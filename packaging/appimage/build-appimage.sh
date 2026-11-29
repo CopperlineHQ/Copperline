@@ -8,7 +8,7 @@
 #      profile-guided optimisation (tools/pgo-build.sh): an instrumented
 #      build, training runs on files in this repository, then the build
 #      that ships. That needs rustc's own llvm-profdata (rustup component
-#      add llvm-tools) and a little over twice the build time;
+#      add llvm-tools) and about three times the build time;
 #      COPPERLINE_PGO=0 skips it for a plain release build.
 #   2. Stages an AppDir laid out like a /usr prefix, so romsearch.rs finds
 #      the bundled AROS ROM via <bindir>/../share/copperline/aros.
@@ -39,16 +39,20 @@ arch="$(uname -m)"
 tools_dir="${LINUXDEPLOY_DIR:-$repo_root/.appimage-tools}"
 linuxdeploy="$tools_dir/linuxdeploy-$arch.AppImage"
 
+# Where Cargo puts its output, resolved once for the build and the staging
+# below: with CARGO_TARGET_DIR set, the checkout's own target/ may hold
+# older binaries, or none.
+cargo_target_dir="${CARGO_TARGET_DIR:-$repo_root/target}"
 if [ "${COPPERLINE_PGO:-1}" = "0" ]; then
   echo "==> Building release binaries (no PGO)"
   cargo build --release --locked
-  bin_dir="target/release"
+  bin_dir="$cargo_target_dir/release"
 else
   echo "==> Building release binaries (PGO)"
   tools/pgo-build.sh
   # pgo-build.sh names the host triple explicitly, which moves Cargo's
-  # output from target/release to target/<triple>/release.
-  bin_dir="target/$(rustc -vV | sed -n 's/^host: //p')/release"
+  # output from <target>/release to <target>/<triple>/release.
+  bin_dir="$cargo_target_dir/$(rustc -vV | sed -n 's/^host: //p')/release"
 fi
 
 echo "==> Staging AppDir"

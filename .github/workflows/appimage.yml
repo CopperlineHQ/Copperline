@@ -27,7 +27,6 @@ on:
       - "tools/pgo-build.sh"
       - "tools/pgo-train.sh"
       - "timing-test/*.bin"
-      - "timing-test/make_adf.py"
       - "guest/osbench/osbench"
       - ".github/workflows/appimage.yml"
   pull_request:
