@@ -6381,6 +6381,36 @@ impl CpuBus {
         Some(regions)
     }
 
+    /// Take the board boot ROMs back out of the regions a lump batch is
+    /// about to hand the core. A device owns those bytes and may replace
+    /// their storage when the guest writes to it or resets it: the services
+    /// board builds a new window image when its DiagPoint rings the
+    /// doorbell. A deferred-billing batch ends at such an access, before its
+    /// next fetch, and the batch after it takes the pointer afresh. A lump
+    /// has no boundary calls: it runs on to its budget, and a pointer it
+    /// held would read freed memory from there on. Kickstart calls each
+    /// DiagPoint from a copy in RAM, so on a machine with no fast RAM the
+    /// rest of the DiagPoint is exactly what such a lump went on to execute,
+    /// and whether the freed bytes were still intact was up to the host's
+    /// allocator.
+    ///
+    /// The ROM stays in `jit_local`, which reads the device's current bytes
+    /// for each access, and in the cache exclusions: the lump's accesses
+    /// there go through the bus and bill the same nothing.
+    fn withhold_board_roms(&self, regions: &mut [Option<FastMemRegion>; MAX_FAST_MEM_REGIONS]) {
+        for (region, local) in regions.iter_mut().zip(self.jit_local.captured_extra) {
+            if matches!(
+                local,
+                Some(JitLocalRegion {
+                    backing: JitLocalBacking::BoardRom(_),
+                    ..
+                })
+            ) {
+                *region = None;
+            }
+        }
+    }
+
     /// Serve a read or fetch the core sent through the bus from the local
     /// memory its batch was offered. The decoded loop and compiled traces
     /// reach these regions directly; the instructions the core hands to its
@@ -6672,7 +6702,11 @@ impl AddressBus for CpuBus {
             }
             return [None; MAX_FAST_MEM_REGIONS];
         }
-        self.jit_extra_regions()
+        let mut regions = self.jit_extra_regions();
+        if matches!(self.jit_batch, Some(JitBatchTiming::Lump)) {
+            self.withhold_board_roms(&mut regions);
+        }
+        regions
     }
 
     /// A CACR write or CINV/CPUSH inside a JIT batch takes effect before
@@ -12214,6 +12248,108 @@ mod tests {
         // An access running off the end of the ROM is not plain.
         assert!(jit.bus.board_plain_rom(CODE + rom_len - 2, 4).is_none());
         assert!(jit.bus.board_plain_rom(CODE + rom_len - 2, 2).is_some());
+        Ok(())
+    }
+
+    /// A board may replace the storage behind its plain boot ROM when the
+    /// guest writes to it: the services board builds a new window image when
+    /// its DiagPoint rings the doorbell. Kickstart calls a DiagPoint from the
+    /// copy of the DiagArea it made in RAM, which is chip RAM on a machine
+    /// with no fast RAM, and a batch that starts there is a lump: no bus
+    /// access ends it, so it runs the rest of the DiagPoint too. Handed the
+    /// ROM as a direct region, the core went on fetching from the image the
+    /// doorbell had just freed, and the boot then depended on what the
+    /// host's allocator had left there. A lump is not handed a board's ROM.
+    /// It reaches it through the bus, for the same nothing, and computes
+    /// what the precise core computes. (Under test the board scribbles over
+    /// an image it is about to free, so a stale reader fails on every host.)
+    #[test]
+    fn jit_lump_runs_a_diag_point_that_makes_the_board_replace_its_rom() -> Result<()> {
+        const BOARD: u32 = 0x00EA_0000;
+        const CODE: u32 = BOARD + crate::filesys::ROM_OFFSET as u32;
+        // Kickstart's RAM copy of the DiagArea, and the DiagPoint in it:
+        // a call to the ROM's expansion-init entry with A0 = board base and
+        // A2 = the copy (guest/services/entry.s).
+        const COPY: u32 = 0x0002_0000;
+        const CALL: u32 = 0x0002_1000;
+        const PROGRAM: [u16; 3] = [
+            0x4EA8, 0x0010, // jsr 0x10(a0)
+            0x60FE, // bra.s *
+        ];
+        // The longwords the entry relocates in the copy: four by the copy's
+        // base, the last by the board's.
+        const RELOCATED: [(u32, u32); 5] = [
+            (0x3E, COPY),
+            (0x42, COPY),
+            (0x4A, COPY),
+            (0x4E, COPY),
+            (0x52, BOARD),
+        ];
+        fn machine(jit: bool) -> Result<M68kMachine> {
+            let mut bus = test_bus_with_pc(CALL);
+            bus.mem
+                .zorro
+                .add_board_configured_at(BoardSpec::copperline_services(0), BOARD)?;
+            bus.devices.push(crate::zorro_device::BoardDevice::Filesys(
+                crate::filesys::FilesysBoard::new(Vec::new()),
+            ));
+            write_program(&mut bus, CALL, &PROGRAM);
+            for (idx, (off, _)) in RELOCATED.iter().enumerate() {
+                let seed = 0x100 * (idx as u32 + 1);
+                write_program(&mut bus, COPY + off, &[(seed >> 16) as u16, seed as u16]);
+            }
+            let mut machine = M68kMachine::new(bus, CpuModel::M68020, false)?;
+            machine.bus_mut().agnus.hpos = 0x21;
+            machine.set_jit_enabled(jit);
+            machine.cpu.dar[8] = BOARD;
+            machine.cpu.dar[10] = COPY;
+            Ok(machine)
+        }
+
+        let mut precise = machine(false)?;
+        let mut jit = machine(true)?;
+        // One lump takes the JIT machine through the call, the whole entry
+        // and back; the precise core gets as many instructions.
+        assert_eq!(
+            jit.step_slice(JIT_SHARED_BATCH_INSTRUCTIONS)?.instructions,
+            64
+        );
+        let mut instructions = 0;
+        while instructions < 64 {
+            instructions += precise.step_slice(1)?.instructions;
+        }
+        for (name, machine) in [("precise", &precise), ("jit", &jit)] {
+            assert_eq!(machine.pc(), CALL + 4, "{name}: back from the entry");
+            assert_eq!(machine.d(0), 1, "{name}: the entry's result");
+            for (idx, (off, base)) in RELOCATED.iter().enumerate() {
+                assert_eq!(
+                    machine.bus.peek_long(COPY + off),
+                    0x100 * (idx as u32 + 1) + base,
+                    "{name}: longword at {off:#X}"
+                );
+            }
+        }
+
+        // The rule itself: a lump is handed every region but the board's
+        // ROM, which its accesses still read from the board for nothing;
+        // a batch that ends at a device write is handed the ROM too.
+        let rom = |regions: [Option<FastMemRegion>; MAX_FAST_MEM_REGIONS]| {
+            regions.iter().flatten().any(|r| r.base == CODE)
+        };
+        jit.bus.jit_batch = Some(JitBatchTiming::Lump);
+        let lump = jit.bus.fast_mem_regions();
+        assert!(lump.iter().flatten().any(|r| r.base == ROM_BASE as u32));
+        assert!(!rom(lump));
+        let entry = u16::from_be_bytes([
+            crate::filesys::FILESYS_HANDLER[0],
+            crate::filesys::FILESYS_HANDLER[1],
+        ]);
+        jit.bus.bus.set_cpu_bus_arbitration_enabled(true);
+        let before = jit.bus.bus.emulated_cck();
+        assert_eq!(jit.bus.read_word(CODE), entry);
+        assert_eq!(jit.bus.bus.emulated_cck(), before);
+        jit.bus.begin_test_jit_batch();
+        assert!(rom(jit.bus.fast_mem_regions()));
         Ok(())
     }
 

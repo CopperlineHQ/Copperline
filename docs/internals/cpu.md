@@ -221,7 +221,18 @@ The timing contract is deliberately approximate
   the precise CPU mode. A spare-time burst (below) still runs one
   instruction there, since a shared-bus access ends it. A lump captures
   its direct regions when it starts, so a board it configures becomes
-  direct, and leaves the cache models, from the next batch. A
+  direct, and leaves the cache models, from the next batch. It also holds
+  those pointers until it returns, through any device write it makes, so
+  it is never handed a board's boot ROM as a direct region
+  (`CpuBus::withhold_board_roms`). The board owns that storage and may
+  replace it when the guest writes to the board or resets it: the services
+  board builds a new window image when its DiagPoint rings the doorbell,
+  and Kickstart calls each DiagPoint from a copy in RAM, which is chip RAM
+  on a machine with no fast RAM. A batch of local code ends at that write
+  and the next one takes the new pointer; a lump would go on fetching from
+  the freed image, and what it then executed would depend on the host's
+  allocator. Its accesses to the ROM go through the bus instead, which
+  reads the board's current bytes and bills the same nothing. A
   one-instruction batch gets no direct pointers (it cannot enter a native
   trace), but its local accesses keep the same cache exclusions as the
   batches around it.

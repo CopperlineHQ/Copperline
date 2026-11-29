@@ -635,6 +635,12 @@ impl FilesysBoard {
             .collect();
         let cull = self.cull_rom_scsi_device;
         let mut clipboard = std::mem::take(&mut self.clipboard);
+        // The assignment below frees the window image, handler ROM included
+        // (`plain_rom`). Under test, scribble over it first: a reader that
+        // kept a pointer into it then fails on every host, not only where
+        // the allocator happens to reuse freed memory at once.
+        #[cfg(test)]
+        self.image.fill(0xFF);
         *self = FilesysBoard::new_with_clipboard(mounts, self.clipboard_fitted);
         self.cull_rom_scsi_device = cull;
         clipboard.reset(&mut self.image);
