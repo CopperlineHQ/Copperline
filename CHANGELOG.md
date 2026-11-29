@@ -10,6 +10,18 @@ for the earlier release notes.
 
 ### Added
 
+- A disc in one of the host's CD or DVD drives can be the disc in the
+  emulated machine's CD drive, so original CD32, CDTV and Amiga CD-ROM discs
+  play without being copied to an image first (#1006). Name the drive the
+  way the host does, `D:` on Windows, `/dev/sr0` on Linux or `/dev/disk4` on
+  macOS, anywhere a CD image goes: `[cd] image`, a CD slot on `[scsi]`,
+  `[ide]` or `[lide]` (a RIPPLE's ATAPI CD-ROM drive, say),
+  `--insert-cd-after`, or a positional argument. `--list-cd-drives` lists
+  the host's drives, the launcher's CD page has a **Host CD drive** row, and
+  the main menu's new **CD Drive** category puts a drive's disc in during a
+  session. No administrator rights are needed on Windows (see
+  docs/guide/host-cd.md).
+
 - Host keys can be remapped to other Amiga keys. Copperline reads a host
   key's position, not the symbol the host keymap gives it, so `xmodmap` and
   XKB remaps never reached the Amiga. The new **Amiga Keys** tab of the

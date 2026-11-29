@@ -101,6 +101,18 @@ impl App {
         let csynth_custom_font = false;
 
         let save_slots = self.save_slot_stamps();
+        // Listed on each build, which is each open and each pick: listing
+        // opens no drive, and a disc put in since the last open shows up.
+        let cd_drive = self.emu.bus().cd_drive_present();
+        let host_cd_drives = if cd_drive {
+            crate::cdrom::host::list_drives().unwrap_or_else(|e| {
+                warn!("cd: could not list the host's CD/DVD drives: {e:#}");
+                Vec::new()
+            })
+        } else {
+            Vec::new()
+        };
+        let cd_host_drive = self.emu.bus().cd_host_drive().map(str::to_string);
         let state = MenuState {
             player: crate::video::player_profile(),
             player_save_states: crate::video::player_save_states(),
@@ -144,6 +156,10 @@ impl App {
                 card.path()
                     .map_or_else(|| card.describe(), display_file_name)
             }),
+            cd_drive,
+            cd_disc: self.emu.bus().cd_disc_inserted(),
+            cd_host_drive: cd_host_drive.as_deref(),
+            host_cd_drives: &host_cd_drives,
             pixel_aspect: crate::video::pixel_aspect(),
             overscan: self.overscan,
             scaling: crate::video::display_scaling(),
@@ -281,6 +297,8 @@ impl App {
             A::EjectPcmciaCard => {
                 self.eject_pcmcia_card();
             }
+            A::InsertHostCd(drive) => self.insert_cd_image_from_path(std::path::Path::new(&drive)),
+            A::EjectCd => self.eject_cd(),
 
             A::SetAudioOutput(choice) => {
                 let want = match choice {

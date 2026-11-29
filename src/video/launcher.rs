@@ -1544,7 +1544,7 @@ impl MachineSetup {
             // rows never reach: listing those buses in the condition read as
             // an enable condition they are not, so the clause after the
             // semicolon points at where that is done instead.
-            F::CdImage | F::CdInsertDelay => {
+            F::CdImage | F::CdHostDrive | F::CdInsertDelay => {
                 reason(self.has_cd(), "needs CDTV/CD32; on a bus, use a drive slot")
             }
             F::Cd32Nvram => reason(self.model == Some(MachineModel::Cd32), "CD32 only"),

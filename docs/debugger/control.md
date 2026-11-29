@@ -747,7 +747,7 @@ an absolute emulated time; an absent or past time applies the input now.
 - `media.floppy.insert {"drive": 0, "path": "...", "write_protected": true}`: Insert a floppy disk image into drive 0-3 (`write_protected` defaults to false). The guest sees an ordinary disk change.
 - `media.floppy.eject {"drive": 0}`: Eject floppy disk.
 - `media.floppy.query`: Query the four floppy drive slots: each entry gives `drive`, `inserted`, and the inserted image's `name`.
-- `media.cd.insert {"path": "..."}`: Swap the CD image in the machine's CD drive (CDTV, CD32, or SCSI CD-ROM).
+- `media.cd.insert {"path": "..."}`: Swap the CD image in the machine's CD drive (CDTV, CD32, or SCSI CD-ROM). `path` may also name a host CD/DVD drive (`D:`, `/dev/sr0`, `/dev/disk4`) to put the real disc from that drive into the machine; see the user guide's "Host CD and DVD drives".
 - `media.cd.eject`: Eject CD image.
 - `pcmcia.insert {"card": "cf"|"sram", "path": "...", "size": "2M", "read_only": false}`: Push a card into the A600/A1200 PCMCIA slot: a CompactFlash card over the hard-disk image at `path` (the default kind), or an SRAM card of `size` (a size string such as `"2M"`, not a number) optionally mirrored to `path`. Any card already in the slot is ejected first. Gayle latches the card-detect change, so the guest sees a real insertion (INT6 once card.resource has enabled it). Fails on a machine without the slot.
 - `pcmcia.eject`: Pull the card out of the slot (latches the card-detect change the same way).

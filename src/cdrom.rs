@@ -15,7 +15,9 @@
 //! sectors, no cue sheet) loads as a single-track data disc, and a `.chd`
 //! loads through the compressed CHD backend in the `chd` child module. Nero
 //! `.nrg` images use their footer's CUE/DAO or ETN layout to address the same
-//! plain-file extent backend.
+//! plain-file extent backend. A host CD/DVD drive (`D:`, `/dev/sr0`,
+//! `/dev/disk4`) stands in for an image anywhere one is taken: the `host`
+//! child module reads the disc in it.
 
 use anyhow::{bail, Context, Result};
 use std::fs::File;
@@ -24,6 +26,7 @@ use std::path::{Path, PathBuf};
 
 mod audio;
 mod chd;
+pub mod host;
 #[cfg(feature = "cd-mp3")]
 mod mp3;
 mod nrg;
@@ -68,7 +71,7 @@ impl TrackKind {
     }
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CdTrack {
     pub number: u8,
     pub kind: TrackKind,
@@ -124,11 +127,13 @@ pub struct CdImage {
 }
 
 /// Sector storage behind a `CdImage`: cue sheet files (or a bare ISO)
-/// addressed by extent, or a compressed CHD hunk store.
+/// addressed by extent, a compressed CHD hunk store, or the disc in a host
+/// optical drive.
 #[derive(Debug)]
 enum Backend {
     Bin(BinBackend),
     Chd(Box<chd::ChdImage>),
+    Host(Box<host::HostCd>),
 }
 
 /// The plain-file backend shared by cue sheets and bare ISO images.
@@ -313,6 +318,21 @@ enum CdImageState {
         #[serde(default)]
         fault: Box<crate::diskfault::FaultPolicySet>,
     },
+    /// A host drive is reopened by name, and the table of contents and
+    /// fingerprint recorded here are what prove the disc in it now is the
+    /// one the state was saved with. `released` is a drive the machine had
+    /// let go (its emulated tray open): resuming opens it only when the
+    /// guest reads it again, since the disc may be out of it.
+    Host {
+        drive: String,
+        toc: host::Toc,
+        fingerprint: Option<String>,
+        released: bool,
+        tracks: Vec<CdTrack>,
+        total_sectors: u32,
+        #[serde(default)]
+        fault: Box<crate::diskfault::FaultPolicySet>,
+    },
 }
 
 impl serde::Serialize for CdImage {
@@ -338,6 +358,15 @@ impl serde::Serialize for CdImage {
             },
             Backend::Chd(chd) => CdImageState::Chd {
                 path: state_path(chd.path(), false).map_err(serde::ser::Error::custom)?,
+                fault: self.fault.clone(),
+            },
+            Backend::Host(drive) => CdImageState::Host {
+                drive: drive.name().to_string(),
+                toc: drive.toc().clone(),
+                fingerprint: drive.fingerprint().map(str::to_string),
+                released: drive.is_released(),
+                tracks: self.tracks.clone(),
+                total_sectors: self.total_sectors,
                 fault: self.fault.clone(),
             },
         }
@@ -412,6 +441,27 @@ impl<'de> serde::Deserialize<'de> for CdImage {
                         path.display()
                     ))
                 }),
+            CdImageState::Host {
+                drive,
+                toc,
+                fingerprint,
+                released,
+                tracks,
+                total_sectors,
+                fault,
+            } => {
+                crate::hostbind::restored(crate::hostbind::Kind::Cd, Path::new(&drive));
+                host::HostCd::restore(&drive, toc, fingerprint, &tracks, total_sectors, released)
+                    .map(|backend| Self {
+                        tracks,
+                        total_sectors,
+                        backend: Backend::Host(Box::new(backend)),
+                        fault,
+                    })
+                    .map_err(|e| {
+                        serde::de::Error::custom(format!("reopening CD drive {drive}: {e:#}"))
+                    })
+            }
         }
     }
 }
@@ -435,8 +485,19 @@ struct RawTrack {
 
 impl CdImage {
     /// Load a CD image: a cue sheet (with its BINARY/WAVE/MP3 files), a
-    /// bare `.iso` data image, a Nero `.nrg`, or a `.chd`.
+    /// bare `.iso` data image, a Nero `.nrg`, or a `.chd` -- or the disc in
+    /// the host optical drive `path` names (see [`host`]).
     pub fn load(path: &Path) -> Result<Self> {
+        if let Some(drive) = host::drive_name(path) {
+            return Self::load_host(&drive);
+        }
+        if host::names_a_device(path) {
+            bail!(
+                "{} is not a CD or DVD drive with a disc in it \
+                 (`copperline --list-cd-drives` lists the host's drives)",
+                path.display()
+            );
+        }
         let ext = path.extension().and_then(|e| e.to_str());
         if ext.is_some_and(|e| e.eq_ignore_ascii_case("chd")) {
             Self::load_chd(path)
@@ -447,6 +508,18 @@ impl CdImage {
         } else {
             Self::load_cue(path)
         }
+    }
+
+    /// Open the disc in the host optical drive `drive` (as
+    /// [`host::drive_name`] gives it).
+    fn load_host(drive: &str) -> Result<Self> {
+        let (backend, tracks, total_sectors) = host::HostCd::open(drive)?;
+        Ok(Self {
+            tracks,
+            total_sectors,
+            backend: Backend::Host(Box::new(backend)),
+            fault: Box::new(crate::diskfault::FaultPolicySet::default()),
+        })
     }
 
     /// Load a CHD (MAME "Compressed Hunks of Data") CD image.
@@ -843,6 +916,7 @@ impl CdImage {
         match &self.backend {
             Backend::Bin(bin) => bin.extent_for_sector(sector).map(|e| e.kind),
             Backend::Chd(chd) => chd.sector_kind(sector),
+            Backend::Host(drive) => drive.sector_kind(sector),
         }
     }
 
@@ -852,6 +926,7 @@ impl CdImage {
         match &mut self.backend {
             Backend::Bin(bin) => bin.read_payload(sector, buf),
             Backend::Chd(chd) => chd.read_payload(sector, buf),
+            Backend::Host(drive) => drive.read_payload(sector, buf),
         }
     }
 
@@ -989,6 +1064,9 @@ impl CdImage {
         let stored = match &mut self.backend {
             Backend::Bin(bin) => bin.read_subcode(sector),
             Backend::Chd(chd) => chd.read_subcode(sector),
+            // Not read from the drive: Q is regenerated from the TOC, which
+            // is what the drive's own Q says anyway, and R-W is blank.
+            Backend::Host(_) => None,
         };
         match stored {
             Some(frame) => subcode::with_position(frame, &self.tracks, sector),
@@ -1007,6 +1085,7 @@ impl CdImage {
                         .any(|e| matches!(e.storage, Storage::SourceWithSubcode { .. }))
             }
             Backend::Chd(chd) => chd.has_raw_subcode(),
+            Backend::Host(_) => false,
         }
     }
 
@@ -1253,6 +1332,32 @@ fn synthesize_mode1_sector(
     mode1_ecc(&prefix[12..], 52, 43, 86, 88, &mut parity[..104]);
 }
 
+/// The 2336 bytes after the header of a Mode 2 Form 1 sector carrying
+/// `data`: a data subheader (submode `$08`, both copies), the user data,
+/// its EDC over subheader and data, and P/Q parity computed with the
+/// address bytes zeroed, as Form 1 defines it. For a host drive that gives
+/// a Form 1 sector's user data but not its raw bytes
+/// (`host::read_mode2_by_form`); the subheader's file, channel and coding
+/// bytes are zero rather than the disc's, which a reader of Form 1 data
+/// does not consult.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn mode2_form1_payload(data: &[u8; DATA_SECTOR_BYTES]) -> [u8; MODE2_SECTOR_BYTES] {
+    const SUBMODE_DATA: u8 = 0x08;
+    const EDC_AT: usize = 24 + DATA_SECTOR_BYTES;
+    let mut raw = [0u8; RAW_SECTOR_BYTES];
+    raw[16..24].copy_from_slice(&[0, 0, SUBMODE_DATA, 0, 0, 0, SUBMODE_DATA, 0]);
+    raw[24..EDC_AT].copy_from_slice(data);
+    let edc = mode1_edc(&raw[16..EDC_AT]);
+    raw[EDC_AT..EDC_AT + 4].copy_from_slice(&edc.to_le_bytes());
+    let (prefix, parity) = raw.split_at_mut(MODE1_ECC_P_OFFSET);
+    mode1_ecc(&prefix[12..], 86, 24, 2, 86, &mut parity[..172]);
+    let (prefix, parity) = raw.split_at_mut(MODE1_ECC_Q_OFFSET);
+    mode1_ecc(&prefix[12..], 52, 43, 86, 88, &mut parity[..104]);
+    let mut out = [0u8; MODE2_SECTOR_BYTES];
+    out.copy_from_slice(&raw[16..]);
+    out
+}
+
 /// Add the sync/address header omitted by a MODE2/2336 image. The stored
 /// bytes already contain the duplicated XA subheader, user data, EDC and
 /// (for Form 1) ECC, so no payload bytes are regenerated here.
@@ -1353,6 +1458,26 @@ impl CdImage {
                 .chain(bin.subcode.iter().map(|sub| sub.path.clone()))
                 .collect(),
             Backend::Chd(chd) => vec![chd.path().to_path_buf()],
+            Backend::Host(drive) => vec![PathBuf::from(drive.name())],
+        }
+    }
+
+    /// The host drive this disc is in, when it is a real disc rather than an
+    /// image.
+    pub fn host_drive(&self) -> Option<&str> {
+        match &self.backend {
+            Backend::Host(drive) => Some(drive.name()),
+            Backend::Bin(_) | Backend::Chd(_) => None,
+        }
+    }
+
+    /// The emulated drive's tray has opened: a disc in a host drive lets the
+    /// drive go, so the host can eject it, and is opened again (the same
+    /// disc, or an error) only if it is read again. An image holds nothing
+    /// anybody else wants.
+    pub fn release_host_drive(&self) {
+        if let Backend::Host(drive) = &self.backend {
+            drive.release();
         }
     }
 }
@@ -1384,6 +1509,27 @@ mod tests {
         assert_eq!(parse_msf("62:03:74").unwrap(), (62 * 60 + 3) * 75 + 74);
         assert!(parse_msf("00:60:00").is_err());
         assert!(parse_msf("00:00:75").is_err());
+    }
+
+    #[test]
+    fn a_rebuilt_form1_sector_carries_its_data_and_edc() {
+        let data: [u8; DATA_SECTOR_BYTES] = std::array::from_fn(|i| (i * 7) as u8);
+        let payload = mode2_form1_payload(&data);
+        // Both copies of the subheader say data (submode bit 3).
+        assert_eq!(&payload[..8], &[0, 0, 0x08, 0, 0, 0, 0x08, 0]);
+        assert_eq!(&payload[8..8 + DATA_SECTOR_BYTES], &data[..]);
+        // The EDC covers subheader and data, little-endian, as in Mode 1.
+        let edc_at = 8 + DATA_SECTOR_BYTES;
+        assert_eq!(
+            &payload[edc_at..edc_at + 4],
+            &mode1_edc(&payload[..edc_at]).to_le_bytes()
+        );
+        assert!(payload[edc_at + 4..].iter().any(|&b| b != 0), "P/Q parity");
+        // Read back through a Mode 2 image's path, the cooked data is intact.
+        let mut raw = [0u8; RAW_SECTOR_BYTES];
+        synthesize_mode2_sector(20, &payload, &mut raw);
+        assert_eq!(raw[15], 2);
+        assert_eq!(&raw[24..24 + DATA_SECTOR_BYTES], &data[..]);
     }
 
     #[test]

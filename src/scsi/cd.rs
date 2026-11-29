@@ -150,6 +150,8 @@ impl ScsiCdRom {
     pub fn eject(&mut self) {
         self.loaded = false;
         self.pending = None;
+        // A real disc in a host drive is the host's to eject now.
+        self.image.release_host_drive();
         self.play = PlayPhase::Idle;
         self.play_pos = 0;
         self.play_end = 0;
@@ -160,6 +162,14 @@ impl ScsiCdRom {
     /// board-chain search rather than a second one.
     pub fn image_mut(&mut self) -> &mut CdImage {
         &mut self.image
+    }
+
+    /// The disc in the drive or travelling into it, if there is one.
+    pub fn disc(&self) -> Option<&CdImage> {
+        match &self.pending {
+            Some(pending) => Some(&pending.image),
+            None => self.loaded.then_some(&self.image),
+        }
     }
 
     /// Runtime disc swap: eject now and mount the new disc after the

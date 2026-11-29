@@ -644,6 +644,27 @@ fn print_host_disks() -> Result<()> {
     Ok(())
 }
 
+/// List the host's CD/DVD drives, named the way a CD slot takes them.
+///
+/// Listing opens no drive, so it spins nothing up and needs no privileges. A
+/// macOS drive with its tray empty has no name yet: the node is the disc's,
+/// and macOS makes it when the disc goes in.
+fn print_host_cd_drives() -> Result<()> {
+    println!(
+        "Host CD/DVD drives (name one as [cd] image, a [scsi]/[ide]/[lide] CD slot, \
+         or --insert-cd-after):"
+    );
+    let drives = copperline::cdrom::host::list_drives()?;
+    if drives.is_empty() {
+        println!("  (none found)");
+    }
+    for drive in drives {
+        let name = drive.name.as_deref().unwrap_or("-");
+        println!("  {name:<10} {}", drive.label());
+    }
+    Ok(())
+}
+
 fn print_net_interfaces() -> Result<()> {
     #[cfg(all(feature = "net-bridge", not(target_arch = "wasm32")))]
     {
@@ -921,6 +942,9 @@ fn run(args: Vec<String>, desktop: bool, error_dialog: &mut bool) -> Result<()> 
     }
     if cli.list_disks {
         return print_host_disks();
+    }
+    if cli.list_cd_drives {
+        return print_host_cd_drives();
     }
     // Before anything else this process might do: it exists only to open the
     // disks for the Copperline that could not, and it must not open a window,

@@ -50,6 +50,7 @@ pub fn error_dialog_allowed(desktop: bool, cli: &CliArgs) -> bool {
         && !cli.list_monitors
         && !cli.list_net_interfaces
         && !cli.list_disks
+        && !cli.list_cd_drives
         && !cli.list_sampler_inputs
         && !cli.list_drive_profiles
         && cli.host_disk_broker.is_none()
@@ -135,6 +136,7 @@ mod tests {
             vec!["--list-audio-devices"],
             vec!["--list-net-interfaces"],
             vec!["--list-disks"],
+            vec!["--list-cd-drives"],
             vec!["--sampler-list-audio-inputs"],
             vec!["--list-drive-profiles"],
             vec!["--net-helper-status"],

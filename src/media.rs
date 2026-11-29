@@ -18,8 +18,16 @@ pub enum MediaKind {
 }
 
 /// Extensions route most files. ZIP member names distinguish WHDLoad games
-/// from floppy images; CHD metadata distinguishes CDs from hard disks.
+/// from floppy images; CHD metadata distinguishes CDs from hard disks. A
+/// host CD/DVD drive (`D:`, `/dev/sr0`) is a CD.
 pub fn classify(path: &Path) -> MediaKind {
+    // Before the folder test: a Windows CD drive's root is a folder too. A
+    // path written as a device (`D:`, `/dev/...`) is never a ROM or a
+    // floppy, so one that is not a CD drive with a disc in it goes to the CD
+    // drive anyway, whose open says so.
+    if crate::cdrom::host::names_a_device(path) {
+        return MediaKind::Cd;
+    }
     if path.is_dir() && crate::package::one_game(path) {
         return MediaKind::WhdloadGame;
     }

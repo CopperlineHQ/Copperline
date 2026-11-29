@@ -6321,6 +6321,22 @@ impl Bus {
         })
     }
 
+    /// The host CD/DVD drive the machine's disc is in (`D:`, `/dev/sr0`),
+    /// when the disc is a real one rather than an image. The drive asked is
+    /// the one `cd_insert_disc`/`cd_eject_disc` act on -- the CDTV's, then
+    /// the CD32's, then a SCSI/ATAPI CD-ROM -- chosen by its presence, not
+    /// by which has a disc, so an empty built-in drive answers for itself.
+    pub fn cd_host_drive(&self) -> Option<&str> {
+        let disc = if let Some(cdtv) = self.cdtv.as_ref() {
+            cdtv.disc_ref()
+        } else if let Some(akiko) = self.akiko.as_ref() {
+            akiko.disc_ref()
+        } else {
+            self.scsi_cd_ref().and_then(crate::scsi::ScsiCdRom::disc)
+        };
+        disc.and_then(crate::cdrom::CdImage::host_drive)
+    }
+
     /// Whether a disc is mounted (or waiting in the tray).
     pub fn cd_disc_inserted(&self) -> bool {
         self.cdtv

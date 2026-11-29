@@ -79,6 +79,47 @@ impl MachineSetup {
         options
     }
 
+    /// The host drive `[cd] image` names, when it names one rather than an
+    /// image file. Written as a device (`D:`, `/dev/sr0`), so nothing is
+    /// looked up to tell: this runs every time the row is drawn.
+    fn cd_host_drive(&self) -> Option<&std::path::Path> {
+        self.cd_image
+            .as_deref()
+            .filter(|path| crate::cdrom::host::names_a_device(path))
+    }
+
+    /// Step the Host CD drive row through Off and the drives the host has
+    /// now (listed afresh each step, so a drive plugged in since the
+    /// launcher opened is there). Picking a drive replaces any image;
+    /// stepping back to Off clears only a drive, never an image.
+    fn cycle_cd_host_drive(&mut self, forward: bool) {
+        let drives: Vec<std::path::PathBuf> = crate::cdrom::host::list_drives()
+            .unwrap_or_else(|e| {
+                log::warn!("cd: could not list the host's CD/DVD drives: {e:#}");
+                Vec::new()
+            })
+            .into_iter()
+            .filter_map(|drive| drive.name.map(std::path::PathBuf::from))
+            .collect();
+        let mut options: Vec<Option<std::path::PathBuf>> = vec![None];
+        options.extend(drives.into_iter().map(Some));
+        let current = self.cd_host_drive().map(std::path::Path::to_path_buf);
+        if current.is_some() && !options.contains(&current) {
+            options.push(current.clone());
+        }
+        let index = options.iter().position(|o| *o == current).unwrap_or(0);
+        let next = if forward {
+            (index + 1) % options.len()
+        } else {
+            (index + options.len() - 1) % options.len()
+        };
+        match options[next].clone() {
+            Some(drive) => self.cd_image = Some(drive),
+            None if current.is_some() => self.cd_image = None,
+            None => {}
+        }
+    }
+
     fn host_monitor_label(&self) -> String {
         use crate::config::HostMonitor;
         match &self.host_monitor {
@@ -153,6 +194,9 @@ impl MachineSetup {
             F::Z3Ram => size_label(self.z3_ram),
             F::FloppyDrives => self.floppy_drives.to_string(),
             F::FloppySpeed => crate::floppy::speed_label(self.floppy_speed),
+            F::CdHostDrive => self
+                .cd_host_drive()
+                .map_or_else(|| "Off".to_string(), |drive| drive.display().to_string()),
             F::CdInsertDelay => {
                 if self.cd_insert_delay <= 0.0 {
                     "At boot".to_string()
@@ -514,6 +558,11 @@ impl MachineSetup {
             F::LideRom => self.path_label(field, "(bundled lide.rom)"),
             F::LideRomBank2 if self.lide_rom_bank2_disabled => "(none)".to_string(),
             F::LideRomBank2 => self.path_label(field, "(bundled cdfs.rom)"),
+            // A drive's name is all of it: `/dev/sr0` is not a file `sr0`.
+            F::CdImage if self.cd_host_drive().is_some() => self
+                .cd_host_drive()
+                .map(|drive| drive.display().to_string())
+                .unwrap_or_default(),
             _ if rows_contains_kind(field, RowKind::Path)
                 || rows_contains_kind(field, RowKind::Drive)
                 || rows_contains_kind(field, RowKind::FloppyMedia) =>
@@ -690,6 +739,7 @@ impl MachineSetup {
             F::FloppySpeed => {
                 self.floppy_speed = cycle_slice(&FLOPPY_SPEEDS, self.floppy_speed, forward)
             }
+            F::CdHostDrive => self.cycle_cd_host_drive(forward),
             F::CdInsertDelay => {
                 let secs = self.cd_insert_delay + if forward { 1.0 } else { -1.0 };
                 self.cd_insert_delay = secs.clamp(0.0, 60.0);

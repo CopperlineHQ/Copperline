@@ -1,6 +1,40 @@
 use super::*;
 
 #[test]
+fn host_cd_drive_row_names_a_drive_and_never_clears_an_image() {
+    // Written the way each host names a drive, so the row recognises it
+    // without the drive having to exist on the machine running the test.
+    let drive = if cfg!(windows) { "Z:" } else { "/dev/sr9" };
+    let raw = RawConfig::parse(&format!(
+        "[machine]\nprofile = \"CD32\"\n[cd]\nimage = '{drive}'\n"
+    ))
+    .unwrap();
+    let mut setup = MachineSetup::from_raw(&raw).unwrap();
+    assert_eq!(setup.value_label(F::CdHostDrive), drive);
+    assert_eq!(
+        setup.value_label(F::CdImage),
+        drive,
+        "the whole name, not sr9"
+    );
+    assert_eq!(setup.to_raw().cd.image.as_deref(), Some(drive));
+    // The drive in force is the last option (it was added for not being
+    // found), so a step forward wraps round to Off and lets it go.
+    setup.cycle(F::CdHostDrive, true);
+    assert_eq!(setup.value_label(F::CdHostDrive), "Off");
+    assert_eq!(setup.to_raw().cd.image, None);
+
+    let raw =
+        RawConfig::parse("[machine]\nprofile = \"CD32\"\n[cd]\nimage = \"game.cue\"\n").unwrap();
+    let setup = MachineSetup::from_raw(&raw).unwrap();
+    assert_eq!(
+        setup.value_label(F::CdHostDrive),
+        "Off",
+        "an image is no drive"
+    );
+    assert_eq!(setup.value_label(F::CdImage), "game.cue");
+}
+
+#[test]
 fn host_monitor_picker_preserves_saved_and_disconnected_choices() {
     use crate::config::HostMonitor;
     let raw = RawConfig::parse("[display]\nmonitor = \"2\"\n").unwrap();

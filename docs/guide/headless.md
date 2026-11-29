@@ -266,7 +266,7 @@ timestamps. Every flag repeats:
 | `--insert-disk-after SECS DFN PATH` | Insert a disk image into `df0`..`df3` |
 | `--defer-disk-insert SECS DFN` | Start with DFN empty and insert its configured disk at SECS |
 | `--eject-disk-after SECS DFN` | Eject the disk in DFN at SECS, leaving the drive empty ([below](#ejecting-floppy-disks)) |
-| `--insert-cd-after SECS PATH` | Swap the CD image (`.cue`, `.iso`, `.nrg`, `.chd`) in the machine's CD drive |
+| `--insert-cd-after SECS PATH` | Swap the CD image (`.cue`, `.iso`, `.nrg`, `.chd`), or the disc in a host CD/DVD drive (`D:`, `/dev/sr0`; see [Host CD and DVD drives](host-cd.md)), into the machine's CD drive |
 | `--freeze-after SECS` | Press the fitted freezer cartridge's button at SECS |
 | `--expect-screenshot SECS PATH [TOLERANCE]` | Compare the frame at SECS with a PNG ([above](#screenshot-expectations)) |
 | `--script FILE` | Read scripted-input directives from FILE ([below](#input-recording-and-script-files)) |
