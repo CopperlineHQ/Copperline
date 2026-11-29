@@ -115,9 +115,13 @@ compiled Cranelift traces (the `cpu-jit` cargo feature; without it, wasm
 builds included, the same trace machinery runs interpreted). The native
 build also compiles loops that test or compare a directly mapped memory
 location and branch back to repeat the test. Polls of custom or CIA
-registers leave the trace at the read. Each iteration consumes the usual instruction
-budget. Copperline services devices between batches, and the next batch
-reads the operand again.
+registers leave the trace at the read. A turn of such a loop that comes
+back to its head has changed nothing but the condition codes, and no
+device advances inside a batch, so every turn left in the batch's budget
+would repeat it: the core executes one turn and retires the rest of the
+budget without executing it. The instruction count, and so the time
+billed, is what running every turn would have given. Copperline services
+devices between batches, and the next batch reads the operand again.
 
 Local memory reaches the core as direct-memory regions, read and written
 without a bus call. The primary window (`AddressBus::fast_mem`) is the
