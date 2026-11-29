@@ -490,8 +490,10 @@ A file state carries the CPU's interrupt sample too (`sampled_irq_level`,
 last value driven on the chip data bus (`Bus::data_bus`): both are live at the
 instruction boundary a state is taken on, where the next boundary compares the
 live interrupt level against the sample and an open-bus read returns the bus
-value. States written before these fields existed resume with the reset
-values. The Bus rollback state's presentation fields stay out of file
+value. A JIT machine keeps no sample of its own (the batch path takes the
+live level), so it writes the level a sample taken at the save would latch,
+which is what a precise core resuming the state needs. States written
+before these fields existed resume with the reset values. The Bus rollback state's presentation fields stay out of file
 states, which block rendering of the partly reconstructed field instead.
 `DeviceClock::realtime_enabled` is host policy and is never read from a
 state.

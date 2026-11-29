@@ -8192,9 +8192,16 @@ impl Bus {
         // this line), and finding its end walks every line left in the
         // frame, once per batch.
         let line = self.agnus.cck_until_line_ticks(1);
+        // The batch ends at the ceiling or the end of the line at the
+        // latest, so the horizon need not look for anything past the nearer
+        // of the two: a Copper WAIT for a position further down the frame
+        // would otherwise be searched for line by line on every batch.
+        let before = line
+            .unwrap_or(JIT_BATCH_CEILING_CCK)
+            .min(JIT_BATCH_CEILING_CCK);
         [
             Some(JIT_BATCH_CEILING_CCK),
-            self.cpu_event_horizon().cck,
+            self.cpu_event_horizon_before(Some(before)).cck,
             line,
         ]
         .into_iter()
@@ -8640,6 +8647,13 @@ impl Bus {
     }
 
     pub fn next_copper_wakeup_cck(&self) -> Option<u32> {
+        self.next_copper_wakeup_cck_before(None)
+    }
+
+    /// [`Self::next_copper_wakeup_cck`] for a caller that ignores anything
+    /// at or past `before` colour clocks
+    /// (see [`Self::cpu_event_horizon_before`]).
+    fn next_copper_wakeup_cck_before(&self, before: Option<u32>) -> Option<u32> {
         if !self.copper_dma_enabled() {
             return None;
         }
@@ -8658,7 +8672,7 @@ impl Bus {
             }
             return Some(2);
         };
-        self.copper_wait_wakeup_cck(wait)
+        self.copper_wait_wakeup_cck(wait, before)
     }
 
     /// Exact deadline before which the Copper state is invariant: either a
@@ -8673,7 +8687,7 @@ impl Bus {
         if let Some(cck) = self.cck_until_pending_copper_frame_start() {
             return Some(cck);
         }
-        let wait_deadline = self.copper_wait_wakeup_cck(self.copper.sleeping_wait()?)?;
+        let wait_deadline = self.copper_wait_wakeup_cck(self.copper.sleeping_wait()?, None)?;
         // A field wrap stops the current Copper and schedules the vertical-
         // blank COP1LC strobe. That state transition can precede a wait whose
         // low-byte vertical target lies in the next field, so never carry a
@@ -8681,8 +8695,8 @@ impl Bus {
         Some(wait_deadline.min(self.agnus.cck_until_next_frame()))
     }
 
-    fn copper_wait_wakeup_cck(&self, wait: CopperWait) -> Option<u32> {
-        let position_cck = self.cck_until_copper_wait_position(wait)?;
+    fn copper_wait_wakeup_cck(&self, wait: CopperWait, before: Option<u32>) -> Option<u32> {
+        let position_cck = self.cck_until_copper_wait_position_before(wait, before)?;
         if position_cck == 0 && wait.blitter_wait_enabled() && self.blitter.busy {
             return self.next_blitter_completion_cck();
         }

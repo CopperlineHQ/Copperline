@@ -449,6 +449,13 @@ pub trait ZorroDevice {
     /// the way it maps Kickstart, so a driver that executes in place from
     /// the board window stops paying a device access for every opcode word.
     /// `None` (the default) keeps every access on the device path.
+    ///
+    /// The bytes must stay at one address for as long as the board exists.
+    /// The batch path hands the core that address and the core keeps it
+    /// until its batch returns, and a batch can hold the access that makes
+    /// the board reset or rebuild itself. A board that renews its ROM
+    /// writes the new bytes into the same storage; it never swaps the
+    /// storage for another.
     fn plain_rom(&self) -> Option<(u32, &[u8])> {
         None
     }

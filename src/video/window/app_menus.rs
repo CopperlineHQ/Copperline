@@ -256,10 +256,7 @@ impl App {
         if !closes {
             // The menu stays up, so rebuild it: a toggle that has just been
             // flipped should read as flipped.
-            let fullscreen = self
-                .render
-                .as_ref()
-                .is_some_and(|r| r.window.fullscreen().is_some());
+            let fullscreen = self.window_fullscreen();
             self.ui.menu_rows = self.build_menu(fullscreen);
         }
         self.request_redraw();
@@ -1226,10 +1223,7 @@ impl App {
         self.ui.menu_nav.reset();
         if self.ui.menu_open {
             self.set_mouse_captured(false);
-            let fullscreen = self
-                .render
-                .as_ref()
-                .is_some_and(|r| r.window.fullscreen().is_some());
+            let fullscreen = self.window_fullscreen();
             self.ui.menu_rows = self.build_menu(fullscreen);
             // The menu opens with its last row chosen -- the foot of
             // the list is where it hangs from -- so a hand on the

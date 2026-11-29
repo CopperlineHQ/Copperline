@@ -56,6 +56,81 @@ for the earlier release notes.
   (docs/guide/getting-started.md, "Profile-guided builds"). The libretro
   cores and the Homebrew formula are built as before.
 
+### Fixed
+
+- A `[cpu] jit` machine with no fast RAM (an A1200 with the JIT turned on,
+  say) boots at the first attempt, and the same way on every run. Since
+  1.2.0 the JIT mapped the services board's handler ROM straight into the
+  CPU core, and a batch of code in chip RAM kept that mapping through the
+  board's own DiagPoint, which makes the board build a new window image
+  and free the old one: the rest of the DiagPoint then ran from freed
+  memory. On Linux the allocator had usually reused it by then, so
+  Kickstart crashed and reset during expansion setup, several times over
+  or without end, and how often varied from one start to the next: a
+  headless JIT run was not reproducible either. On macOS the freed bytes
+  stayed intact and the machine booted. The board now rebuilds its image
+  in the storage it already has, and a batch that starts in chip or slow
+  RAM reads a board's ROM through the bus, where the board is configured
+  at that moment. The precise core, and JIT machines whose expansion code
+  runs from fast RAM, were not affected.
+
+- On Wayland, leaving fullscreen with `Alt+F` no longer saves fullscreen as
+  the default. The remembered setting was read before the compositor had
+  answered the toggle, so it recorded the state being left: the next
+  dropped WHDLoad game, and every later Run from the configuration screen,
+  opened fullscreen. A default already saved that way keeps
+  `full_screen = true` until fullscreen is toggled off again or *Start
+  fullscreen* is turned off and saved with **Save default**.
+
+- The precise CPU core is fast again on machines without a Buster. Since
+  1.3.0 every CPU access that missed the cache models also ran the address
+  decode the A2000, A3000 and A4000 Buster model added (expansion-board
+  /OVR, Super Buster cacheability, Zorro bus widths, line bursts), even on
+  an A500, A600 or A1200, which made a 68040 A1200 up to 9% slower than
+  1.2.0 with the wait-loop skip off. That decode now runs only where its
+  parts are fitted. Emulated behaviour is unchanged.
+
+- The native JIT now compiles loops that wait for a value in directly
+  mapped memory. On an A1200 with a 68040 configured at 100 MHz, this cut
+  the host time for the first 32 seconds of *Inside the Machine* by
+  55–60% across three test machines. Polls of custom and CIA registers
+  still synchronize with the hardware on every read.
+- A JIT batch no longer searches the rest of the frame for the Copper's
+  next wake-up before it starts. A batch ends within 64 colour clocks or
+  at the end of the line, so the search stops there. Emulated behaviour
+  is unchanged.
+- On a JIT machine a bus access keeps no interrupt sample: the batch path
+  takes interrupts from the live level and never read it. This cut host
+  work by 2-5% for programs that run from chip RAM under JIT. Emulated
+  behaviour is unchanged.
+- A JIT machine waiting in a loop on a value in directly mapped memory no
+  longer executes every turn of it. One turn that comes back to the
+  loop's head proves the rest of the batch would repeat it, so the rest
+  is counted without being run. With a 68040 at 100 MHz this cut the host
+  work for the first 32 seconds of *Inside the Machine* by a further 37%,
+  and for a 110 second run of *Frontier* into its rendered intro by 26%
+  together with the two changes above.
+- Beam advancement and Copper DMA slots do less work per colour clock.
+  With the precise CPU, this cut host time for the first 60 seconds of
+  *State of the Art* on an A500 by 2.8–4.6% on the two Intel hosts tested.
+
+- On the Z3660 RTG board, 15- and 16-bit hardware fills, lines, templates,
+  patterns and planar-to-direct blits take their colour from the bytes the
+  board's firmware uses: the first two bytes of the colour word, not the
+  last two. A driver that sends the 16-bit pixel only in those first two
+  bytes, as PrismRTG does, drew those operations black. P96's own
+  `Z3660.card` passes on colours with the pixel in both halves, so it draws
+  as before (#1016).
+
+- On the Z3660 RTG board, a planar-to-direct blit combines source and
+  destination as pens, the way the board's firmware does, rather than
+  bitwise on colours. The destination pixel maps back to a pen through the
+  blit's colour table, the two pens combine, and the result picks the
+  colour stored: ONLYDST of pen 1 over yellow keeps yellow instead of
+  leaving green. NOTSRC complements only the planes the source has, so a
+  shallow source selects an entry within its depth. As on the board, such a
+  blit onto an 8-bit screen writes nothing.
+
 ## 1.3.0 - 2026-11-28
 
 ### Added

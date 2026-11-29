@@ -628,6 +628,13 @@ impl FilesysBoard {
     /// Rebuild to power-on state keeping only configuration: the mounts,
     /// the scsi.device cull, the clipboard unit and its host-side sharing
     /// switch (and what the host last saw on its clipboard).
+    ///
+    /// The window image keeps its storage. `plain_rom` hands the batch CPU
+    /// path a slice of it, and that path holds the address until its batch
+    /// returns: across this rebuild, when the DiagPoint's doorbell or a
+    /// RESET inside the batch is what asked for it. The fresh contents are
+    /// therefore copied into the old allocation, never swapped in. Every
+    /// image is the same 64K (`board_image`), so the copy does not grow it.
     fn rebuild_from_config(&mut self) {
         let mounts: Vec<MountSpec> = std::mem::take(&mut self.units)
             .into_iter()
@@ -635,7 +642,11 @@ impl FilesysBoard {
             .collect();
         let cull = self.cull_rom_scsi_device;
         let mut clipboard = std::mem::take(&mut self.clipboard);
+        let mut image = std::mem::take(&mut self.image);
         *self = FilesysBoard::new_with_clipboard(mounts, self.clipboard_fitted);
+        image.clear();
+        image.extend_from_slice(&self.image);
+        self.image = image;
         self.cull_rom_scsi_device = cull;
         clipboard.reset(&mut self.image);
         self.clipboard = clipboard;
@@ -3052,6 +3063,56 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.root);
         }
+    }
+
+    /// The handler ROM stays where it is for as long as the board exists.
+    /// The batch CPU path maps it into the core by address and keeps that
+    /// address until its batch returns, and the batch can hold the very
+    /// access that makes the board rebuild itself: the DiagPoint's doorbell,
+    /// or a RESET. Both put the power-on contents back, in the same storage.
+    #[test]
+    fn the_handler_rom_keeps_its_storage_across_expansion_init_and_reset() {
+        fn rom(board: &FilesysBoard) -> (*const u8, Vec<u8>) {
+            let (off, rom) = board.plain_rom().expect("handler ROM");
+            assert_eq!(off, ROM_OFFSET as u32);
+            (rom.as_ptr(), rom.to_vec())
+        }
+        let mut board = FilesysBoard::new_with_clipboard(Vec::new(), true);
+        let mut mem = Memory {
+            chip_ram: vec![0u8; 0x1_0000],
+            slow_ram: Vec::new(),
+            mb_ram: Vec::new(),
+            accel_ram: Vec::new(),
+            rom: Vec::new(),
+            overlay: false,
+            zorro: crate::zorro::ZorroChain::default(),
+            extended_rom: Vec::new(),
+            extended_rom_base: 0,
+            wcs: Vec::new(),
+            wcs_write_protected: false,
+        };
+        let (at, power_on) = rom(&board);
+        assert!(power_on == FILESYS_HANDLER);
+
+        // The window latches guest writes, the ROM's bytes included; each
+        // rebuild takes them back out.
+        let scribble = |board: &mut FilesysBoard, mem: &mut Memory| {
+            board.write(ROM_OFFSET as u32 + 0x10, 4, !0, &mut DeviceHost::new(mem));
+            assert!(rom(board).1 != FILESYS_HANDLER);
+        };
+        let check = |board: &FilesysBoard, when: &str| {
+            let (now_at, now) = rom(board);
+            assert_eq!(now_at, at, "{when}: the storage moved");
+            assert!(now == power_on, "{when}: not the power-on ROM");
+        };
+        scribble(&mut board, &mut mem);
+        let base = 0x00E9_0000;
+        board.write(DIAG_DOORBELL, 4, base, &mut DeviceHost::new(&mut mem));
+        check(&board, "expansion init");
+
+        scribble(&mut board, &mut mem);
+        ZorroDevice::reset(&mut board);
+        check(&board, "reset");
     }
 
     /// The whole MMIO surface, end to end through [`ZorroDevice`]: the

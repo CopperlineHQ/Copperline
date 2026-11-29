@@ -1883,7 +1883,16 @@ impl M68kMachine {
             cpu_clock_carry: self.cpu_clock_carry,
             stop_poll_phase: self.stop_poll_phase,
             jit_window_bank: self.bus.jit_window_bank,
-            sampled_irq_level: Some(self.bus.sampled_irq_level),
+            // A JIT machine keeps no sample (CpuBus::sample_ipl), but the
+            // state it writes may be resumed by the precise core, whose
+            // first boundary holds the live level to this one. Hand it the
+            // level a sample taken now would latch, as switching JIT off
+            // does.
+            sampled_irq_level: Some(if self.jit_enabled {
+                self.bus.ipl_sample_now()
+            } else {
+                self.bus.sampled_irq_level
+            }),
             ipl_sample_held: Some(self.bus.ipl_sample_held),
             ipl_latched_level: Some(self.bus.ipl_latched_level),
         }
@@ -3318,8 +3327,14 @@ impl M68kMachine {
             );
             return;
         }
+        let was_on = self.jit_enabled;
         self.jit_enabled = on;
         self.bus.jit_enabled = on;
+        if was_on && !on {
+            // The precise core decides interrupts from the sampled level,
+            // which a JIT machine does not keep (CpuBus::sample_ipl).
+            self.bus.sample_ipl();
+        }
         self.note_jit_debug_fallback();
     }
 
@@ -4031,7 +4046,71 @@ impl CpuBus {
         }
     }
 
+    /// Which plain memory, if any, holds `addr..addr+size`, in the address
+    /// decoders' priority order.
+    ///
+    /// Every CPU access that misses the cache models decodes here, so a
+    /// board whose selects are fixed -- no Buster choosing windows, no
+    /// expansion board asserting /OVR, no freezer cartridge bank -- takes
+    /// [`Self::classify_fixed_select_memory`], which tries the same regions
+    /// in the same order without the tests for those parts, and makes no
+    /// calls: decoding stays as cheap as the motherboard's own selects.
+    #[inline]
     fn classify_plain_memory(&self, addr: u32, size: usize) -> Option<PlainMemRegion> {
+        if self.bus.mem.zorro.fixed_selects() && self.bus.cartridge.is_none() {
+            self.classify_fixed_select_memory(addr, size)
+        } else {
+            self.classify_selected_memory(addr, size)
+        }
+    }
+
+    /// [`Self::classify_plain_memory`] for a board with fixed selects: no
+    /// /OVR board and no Buster on the Zorro chain, and no cartridge.
+    fn classify_fixed_select_memory(&self, addr: u32, size: usize) -> Option<PlainMemRegion> {
+        if let Some(off) = self.overlay_rom_offset(addr, size) {
+            return Some(PlainMemRegion::OverlayRom(off));
+        }
+        if let Some(off) = self.chip_window_offset(addr, size) {
+            return Some(PlainMemRegion::ChipRam(off));
+        }
+        if let Some((board, off)) = self.bus.mem.zorro.fixed_region_at(addr, size) {
+            return Some(PlainMemRegion::ZorroRam(board, off));
+        }
+        if let Some(off) = region_offset(self.bus.mem.slow_ram.len(), SLOW_RAM_BASE, addr, size) {
+            return Some(PlainMemRegion::SlowRam(off));
+        }
+        if let Some(off) = region_offset(
+            self.bus.mem.mb_ram.len(),
+            self.bus.mem.mb_ram_base(),
+            addr,
+            size,
+        ) {
+            return Some(PlainMemRegion::MbRam(off));
+        }
+        if let Some(off) = region_offset(self.bus.mem.accel_ram.len(), ACCEL_RAM_BASE, addr, size) {
+            return Some(PlainMemRegion::AccelRam(off));
+        }
+        if let Some(off) = region_offset(self.bus.mem.rom.len(), ROM_BASE, addr, size) {
+            return Some(PlainMemRegion::Rom(off));
+        }
+        if let Some(off) = region_offset(self.bus.mem.wcs.len(), WCS_BASE, addr, size) {
+            return Some(PlainMemRegion::Wcs(off));
+        }
+        if let Some(off) = region_offset(
+            self.bus.mem.extended_rom.len(),
+            self.bus.mem.extended_rom_base,
+            addr,
+            size,
+        ) {
+            return Some(PlainMemRegion::ExtendedRom(off));
+        }
+        self.rom_mirror_region(addr, size)
+    }
+
+    /// [`Self::classify_plain_memory`] with every select a Buster, an /OVR
+    /// board or a cartridge adds.
+    #[inline(never)]
+    fn classify_selected_memory(&self, addr: u32, size: usize) -> Option<PlainMemRegion> {
         if let Some((idx, off)) = self.bus.mem.zorro.override_ram(addr, size) {
             return Some(PlainMemRegion::ZorroRam(idx, off));
         }
@@ -4099,7 +4178,9 @@ impl CpuBus {
     /// (A19 low) answers at $B00000 and the $F80000 half at $A80000.
     ///
     /// Only three 512 KiB blocks can hold a mirror, and the canonical
-    /// selects are tried first, so no ordinary fetch pays for this.
+    /// selects are tried first, so no ordinary fetch pays for this. Kept
+    /// inline: the plain-memory decode around it makes no calls.
+    #[inline(always)]
     fn rom_mirror_region(&self, addr: u32, size: usize) -> Option<PlainMemRegion> {
         let block = addr >> 19;
         if !matches!(block, 0x15 | 0x16 | 0x1c) {
@@ -4446,6 +4527,38 @@ impl CpuBus {
         }
     }
 
+    /// Bill an access to Zorro board `board`'s RAM. Without a Buster that is
+    /// the generic external-bus cost, decided before the board's bus
+    /// version is even looked up: every fast-RAM access that misses the
+    /// caches on an A500, A600 or A1200 comes through here.
+    #[inline]
+    fn bill_zorro_ram(&mut self, board: usize, addr: u32, size: usize) {
+        if self.bus.buster.revision == crate::buster::Revision::Absent {
+            self.bill_external_access(size);
+            return;
+        }
+        let version = self.bus.mem.zorro.ram_version(board);
+        self.bill_zorro(version, addr, size, true);
+    }
+
+    /// Bill an access to the I/O window of the Zorro board in device slot
+    /// `slot`, as [`Self::bill_zorro_ram`] does for RAM.
+    #[inline]
+    fn bill_zorro_device(&mut self, slot: usize, addr: u32, size: usize) {
+        if self.bus.buster.revision == crate::buster::Revision::Absent {
+            self.bus.cpu_slow_external_access(Self::access_words(size));
+            return;
+        }
+        let version = self
+            .bus
+            .mem
+            .zorro
+            .device_version(slot)
+            .expect("mapped board");
+        self.bill_zorro(version, addr, size, false);
+    }
+
+    #[inline(never)]
     fn bill_zorro(
         &mut self,
         version: crate::zorro::ZorroVersion,
@@ -4662,13 +4775,30 @@ impl CpuBus {
         }
     }
 
+    /// Allocate the line a cache miss just read, when the cache may hold
+    /// it. Every access the cache models miss comes through here, so the
+    /// common case stays small enough to inline: a cache that is absent,
+    /// disabled or frozen allocates nothing and skips the address decode,
+    /// and only a board that bursts a line (Ramsey, or a Zorro III Buster)
+    /// reaches the out-of-line burst fill.
+    #[inline]
     fn cache_fill_after_miss(&mut self, addr: u32, size: usize, kind: CpuBusAccessKind) {
-        if size > 4 || self.in_cache_free_window(addr, size) {
+        let accepts = |cache: &Option<Box<crate::cache::CpuCache>>| {
+            cache
+                .as_deref()
+                .is_some_and(|cache| cache.enabled && !cache.frozen)
+        };
+        let accepts = match kind {
+            CpuBusAccessKind::Fetch => accepts(&self.icache),
+            CpuBusAccessKind::Read => accepts(&self.dcache),
+            _ => false,
+        };
+        if size > 4 || !accepts || self.in_cache_free_window(addr, size) {
             return;
         }
         let cacheable = match kind {
-            CpuBusAccessKind::Fetch => self.icache.is_some() && self.icache_cacheable(addr),
-            CpuBusAccessKind::Read => self.dcache.is_some() && self.dcache_cacheable(addr),
+            CpuBusAccessKind::Fetch => self.icache_cacheable(addr),
+            CpuBusAccessKind::Read => self.dcache_cacheable(addr),
             _ => false,
         };
         if !cacheable {
@@ -4683,42 +4813,9 @@ impl CpuBus {
         };
         if let Some(cache) = cache.as_deref_mut() {
             cache.fill_after_miss(addr, size, |long| self.peek_long(long));
-            let line = addr & !15;
-            if cache.burst && !self.bus.buster.cpu_locked && cache.enabled && !cache.frozen {
-                let ramsey_ram = (0x0700_0000..0x0800_0000).contains(&line)
-                    && matches!(
-                        self.classify_plain_memory(line, 16),
-                        Some(PlainMemRegion::MbRam(_))
-                    );
-                let follows = if ramsey_ram {
-                    let now = self.bus.ramsey_clock();
-                    self.bus.ramsey.as_mut().map_or(0, |r| {
-                        r.advance_to(now);
-                        r.burst_followups(addr)
-                    })
-                } else if self.bus.buster.revision.z3_master() && self.bus.mem.zorro.burst_ram(line)
-                {
-                    3
-                } else {
-                    0
-                };
-                // The first longword was billed by the demand read. Buster
-                // increments EA3:2, wrapping within the same 16-byte line.
-                // All four data strobes share one /FCS. No other master
-                // can acquire the bus between the demand and the wrap.
-                let driving = std::mem::replace(&mut self.bus.buster.cpu_driving, true);
-                for step in 1..=follows {
-                    let next = line | ((addr.wrapping_add(4 * step)) & 12);
-                    if ramsey_ram {
-                        if !self.jit_enabled {
-                            self.bus.ramsey_access(next, true);
-                        }
-                        cache.fill_after_miss(next, 4, |long| self.peek_long(long));
-                    } else {
-                        cache.fill_after_miss(next, 4, |long| self.read_bus_cycle(long, 4, kind));
-                    }
-                }
-                self.bus.buster.cpu_driving = driving;
+            // Only Ramsey and a Zorro III Buster burst the rest of a line.
+            if cache.burst && (self.bus.ramsey.is_some() || self.bus.buster.revision.z3_master()) {
+                self.burst_fill_line(cache, addr, kind);
             }
         }
         match kind {
@@ -4726,6 +4823,55 @@ impl CpuBus {
             CpuBusAccessKind::Read => self.dcache = cache,
             _ => {}
         }
+    }
+
+    /// The follow-up longwords of a burst line fill after the demand
+    /// longword `addr`, from Ramsey's motherboard RAM or a Zorro III board
+    /// that acknowledges bursts through Buster.
+    #[inline(never)]
+    fn burst_fill_line(
+        &mut self,
+        cache: &mut crate::cache::CpuCache,
+        addr: u32,
+        kind: CpuBusAccessKind,
+    ) {
+        if self.bus.buster.cpu_locked || !cache.enabled || cache.frozen {
+            return;
+        }
+        let line = addr & !15;
+        let ramsey_ram = (0x0700_0000..0x0800_0000).contains(&line)
+            && matches!(
+                self.classify_plain_memory(line, 16),
+                Some(PlainMemRegion::MbRam(_))
+            );
+        let follows = if ramsey_ram {
+            let now = self.bus.ramsey_clock();
+            self.bus.ramsey.as_mut().map_or(0, |r| {
+                r.advance_to(now);
+                r.burst_followups(addr)
+            })
+        } else if self.bus.buster.revision.z3_master() && self.bus.mem.zorro.burst_ram(line) {
+            3
+        } else {
+            0
+        };
+        // The first longword was billed by the demand read. Buster
+        // increments EA3:2, wrapping within the same 16-byte line.
+        // All four data strobes share one /FCS. No other master
+        // can acquire the bus between the demand and the wrap.
+        let driving = std::mem::replace(&mut self.bus.buster.cpu_driving, true);
+        for step in 1..=follows {
+            let next = line | ((addr.wrapping_add(4 * step)) & 12);
+            if ramsey_ram {
+                if !self.jit_enabled {
+                    self.bus.ramsey_access(next, true);
+                }
+                cache.fill_after_miss(next, 4, |long| self.peek_long(long));
+            } else {
+                cache.fill_after_miss(next, 4, |long| self.read_bus_cycle(long, 4, kind));
+            }
+        }
+        self.bus.buster.cpu_driving = driving;
     }
 
     /// What the instruction cache may hold: any RAM or ROM. The boot-time
@@ -4894,7 +5040,7 @@ impl CpuBus {
                     // Buster times the cycle against the other masters.
                     self.note_wait_impure();
                 }
-                self.bill_zorro(self.bus.mem.zorro.ram_version(board), addr, size, true);
+                self.bill_zorro_ram(board, addr, size);
                 let value = read_be(self.bus.mem.zorro.board_ram(board), off, size);
                 self.note_wait_read(addr, size, value);
                 return value;
@@ -4960,7 +5106,16 @@ impl CpuBus {
             }
             None => self.note_wait_impure(),
         }
+        self.read_device_cycle(addr, size, kind)
+    }
 
+    /// The rest of [`Self::read_bus_cycle`]: an access no plain memory
+    /// answers, decoded by the CIA, custom-register and I/O device selects.
+    /// Out of line, so the plain-memory reads before it -- most of a
+    /// program's cache misses -- keep a small frame instead of setting up
+    /// this whole decode.
+    #[inline(never)]
+    fn read_device_cycle(&mut self, addr: u32, size: usize, kind: CpuBusAccessKind) -> u32 {
         if let Some((cia_a, cia_b)) = self.gary_vpa_select(addr) {
             if size == 4 {
                 // A long operand is two word cycles, each with its own
@@ -5108,16 +5263,7 @@ impl CpuBus {
             if let Some(rom) = self.board_plain_rom(addr, size) {
                 return read_be(rom, 0, size);
             }
-            self.bill_zorro(
-                self.bus
-                    .mem
-                    .zorro
-                    .device_version(slot)
-                    .expect("mapped board"),
-                addr,
-                size,
-                false,
-            );
+            self.bill_zorro_device(slot, addr, size);
             #[cfg(feature = "wasm-boards")]
             if let Some(v) = self
                 .bus
@@ -5406,7 +5552,7 @@ impl CpuBus {
                 return;
             }
             Some(PlainMemRegion::ZorroRam(board, off)) => {
-                self.bill_zorro(self.bus.mem.zorro.ram_version(board), addr, size, true);
+                self.bill_zorro_ram(board, addr, size);
                 write_be(self.bus.mem.zorro.board_ram_mut(board), off, size, value);
                 return;
             }
@@ -5468,7 +5614,13 @@ impl CpuBus {
             }
             None => {}
         }
+        self.write_device_cycle(addr, size, value);
+    }
 
+    /// The rest of [`Self::write_bus_cycle`], as [`Self::read_device_cycle`]
+    /// is for reads.
+    #[inline(never)]
+    fn write_device_cycle(&mut self, addr: u32, size: usize, value: u32) {
         // Ordinary memory stores above change bytes, not mappings. Autoconfig
         // and peripheral writes below can change decode, so recapture cache
         // exclusions before the next batch. RESET and slice entry also do so.
@@ -5663,16 +5815,7 @@ impl CpuBus {
         if let Some((crate::zorro::BoardBacking::Device(slot), off)) =
             self.bus.mem.zorro.device_region_at(addr, size)
         {
-            self.bill_zorro(
-                self.bus
-                    .mem
-                    .zorro
-                    .device_version(slot)
-                    .expect("mapped board"),
-                addr,
-                size,
-                false,
-            );
+            self.bill_zorro_device(slot, addr, size);
             #[cfg(feature = "wasm-boards")]
             if self
                 .bus
@@ -5919,11 +6062,56 @@ impl CpuBus {
     /// each candidate's poll point; the core's poll marker selects which one
     /// `refresh_irq_line` consumes.
     #[inline]
+    /// The levels a sample taken now latches: the qualified poll and the
+    /// operand poll (`sampled_irq_level`, `sampled_operand_irq_level`).
+    fn ipl_sample_levels(&self, nmi: bool, master_enabled: bool) -> (u8, u8) {
+        let qualified_lead = if self.m68000_ipl_poll { 2 } else { 0 };
+        let operand_lead = if self.m68000_ipl_poll { 4 } else { 0 };
+        // A source masked again before its unmask reached the pins is still
+        // on its way there (Bus::note_cpu_masked_irq_sources).
+        let pulse = self.bus.cpu_masked_irq_pulse();
+        let level = |lead_cck| {
+            if nmi {
+                7
+            } else if master_enabled {
+                pending_ipl(self.bus.paula.intena & self.bus.cpu_poll_intreq(lead_cck) | pulse)
+            } else {
+                pending_ipl(pulse)
+            }
+        };
+        (level(qualified_lead), level(operand_lead))
+    }
+
+    /// The level `sample_ipl` would latch at this instant, without the
+    /// device flush: for a machine that keeps no sample of its own.
+    fn ipl_sample_now(&self) -> u8 {
+        let nmi = self.bus.cartridge_nmi_pending();
+        if !nmi && self.bus.gary_interrupts_disabled() {
+            return 0;
+        }
+        let master_enabled = self.bus.paula.intena & INT_MASTER != 0;
+        self.ipl_sample_levels(nmi, master_enabled).0
+    }
+
     fn sample_ipl(&mut self) {
         // A poll-point hold (AddressBus::ipl_hold_sample) pins the sample
         // taken at the instruction's microcode poll access; accesses after
         // the poll point (e.g. an RMW writeback) do not re-latch.
         if self.ipl_sample_held {
+            return;
+        }
+        // A JIT machine recognizes interrupts from the live level
+        // (M68kMachine::refresh_irq_line) and never reads the sampled or
+        // latched levels, so the only part of a sample it can observe is
+        // the staged CIA request reaching Paula below. Keep that, under the
+        // same conditions, and skip the two INTREQ polls.
+        if self.jit_enabled {
+            if self.bus.paula.intena & INT_MASTER != 0
+                && self.bus.cia_irq_forwarding_due()
+                && (self.bus.cartridge_nmi_pending() || !self.bus.gary_interrupts_disabled())
+            {
+                self.flush_timed_devices_dcache_coherent();
+            }
             return;
         }
         let nmi = self.bus.cartridge_nmi_pending();
@@ -5936,25 +6124,8 @@ impl CpuBus {
         if master_enabled && self.bus.cia_irq_forwarding_due() {
             self.flush_timed_devices_dcache_coherent();
         }
-        let qualified_lead = if self.m68000_ipl_poll { 2 } else { 0 };
-        let operand_lead = if self.m68000_ipl_poll { 4 } else { 0 };
-        // A source masked again before its unmask reached the pins is still
-        // on its way there (Bus::note_cpu_masked_irq_sources).
-        let pulse = self.bus.cpu_masked_irq_pulse();
-        self.sampled_irq_level = if nmi {
-            7
-        } else if master_enabled {
-            pending_ipl(self.bus.paula.intena & self.bus.cpu_poll_intreq(qualified_lead) | pulse)
-        } else {
-            pending_ipl(pulse)
-        };
-        self.sampled_operand_irq_level = if nmi {
-            7
-        } else if master_enabled {
-            pending_ipl(self.bus.paula.intena & self.bus.cpu_poll_intreq(operand_lead) | pulse)
-        } else {
-            pending_ipl(pulse)
-        };
+        (self.sampled_irq_level, self.sampled_operand_irq_level) =
+            self.ipl_sample_levels(nmi, master_enabled);
         // 68020+ IPEND: a level above the mask that the processor has
         // sampled stays pending until the instruction boundary. The 68010
         // polls like the 68000 and has no such latch.
@@ -6210,6 +6381,34 @@ impl CpuBus {
         Some(regions)
     }
 
+    /// Take the board boot ROMs back out of the regions a lump batch is
+    /// about to hand the core. What a direct region maps must not change
+    /// while a batch can still execute from it. A deferred-billing batch
+    /// ends at the device write or RESET that reconfigures a board, before
+    /// its next fetch. A lump has no boundary calls and runs on to its
+    /// budget, and nothing it has been handed can be taken back from the
+    /// core: so it is handed nothing a device access can unmap.
+    ///
+    /// The ROM stays in `jit_local` and in the cache exclusions. A lump's
+    /// accesses there go through the bus, which looks the board up where it
+    /// is configured now (`jit_local_read`), and bill the same nothing.
+    /// Kickstart calls each DiagPoint from a copy in RAM, so on a machine
+    /// with no fast RAM the lump holding that call is how the board's own
+    /// expansion-init code runs.
+    fn withhold_board_roms(&self, regions: &mut [Option<FastMemRegion>; MAX_FAST_MEM_REGIONS]) {
+        for (region, local) in regions.iter_mut().zip(self.jit_local.captured_extra) {
+            if matches!(
+                local,
+                Some(JitLocalRegion {
+                    backing: JitLocalBacking::BoardRom(_),
+                    ..
+                })
+            ) {
+                *region = None;
+            }
+        }
+    }
+
     /// Serve a read or fetch the core sent through the bus from the local
     /// memory its batch was offered. The decoded loop and compiled traces
     /// reach these regions directly; the instructions the core hands to its
@@ -6225,10 +6424,15 @@ impl CpuBus {
         if self.jit_local.count == 0 || self.bus.buster.cpu_locked || self.bus.buster.pending() {
             return None;
         }
-        let (region, off) = self
-            .jit_local
-            .find(address & self.address_mask, size as u32)?;
-        let bytes = self.jit_local_bytes(region)?.get(off..off + size)?;
+        let addr = address & self.address_mask;
+        let (region, off) = self.jit_local.find(addr, size as u32)?;
+        let bytes = match region.backing {
+            // A board answers only where it is configured now. RESET or a
+            // configuration write may have unmapped it since the batch
+            // captured its regions, and a lump runs on past either.
+            JitLocalBacking::BoardRom(_) => self.board_plain_rom(addr, size)?,
+            _ => self.jit_local_bytes(region)?.get(off..off + size)?,
+        };
         let value = match *bytes {
             [a, b, c, d] => u32::from_be_bytes([a, b, c, d]),
             [a, b] => u32::from(u16::from_be_bytes([a, b])),
@@ -6501,7 +6705,11 @@ impl AddressBus for CpuBus {
             }
             return [None; MAX_FAST_MEM_REGIONS];
         }
-        self.jit_extra_regions()
+        let mut regions = self.jit_extra_regions();
+        if matches!(self.jit_batch, Some(JitBatchTiming::Lump)) {
+            self.withhold_board_roms(&mut regions);
+        }
+        regions
     }
 
     /// A CACR write or CINV/CPUSH inside a JIT batch takes effect before
@@ -11239,6 +11447,152 @@ mod tests {
         Ok(())
     }
 
+    /// A JIT machine takes interrupts from the live level, so its bus
+    /// accesses keep no IPL sample. Switching JIT off takes one, for the
+    /// precise core's first boundary.
+    #[test]
+    fn jit_bus_accesses_keep_no_ipl_sample_until_jit_is_switched_off() -> Result<()> {
+        let mut bus = test_bus_with_pc(0x1000);
+        bus.paula.intena = INT_MASTER | INT_VERTB;
+        bus.irq_latency_setting = 0;
+        let mut machine = M68kMachine::new(bus, CpuModel::M68040, true)?;
+        machine.cpu.set_sr(0x2000);
+
+        // The precise core samples on a chip-RAM access.
+        machine.bus.bus.paula.intreq |= INT_VERTB;
+        let _ = AddressBus::read_word(&mut machine.bus, 0x2000);
+        assert_eq!(machine.bus.sampled_irq_level, 3);
+
+        machine.bus.bus.paula.intreq &= !INT_VERTB;
+        let _ = AddressBus::read_word(&mut machine.bus, 0x2000);
+        assert_eq!(machine.bus.sampled_irq_level, 0);
+
+        machine.set_jit_enabled(true);
+        machine.bus.bus.paula.intreq |= INT_VERTB;
+        let _ = AddressBus::read_word(&mut machine.bus, 0x2000);
+        assert_eq!(machine.bus.sampled_irq_level, 0);
+
+        machine.set_jit_enabled(false);
+        assert_eq!(machine.bus.sampled_irq_level, 3);
+        Ok(())
+    }
+
+    /// A JIT machine keeps no IPL sample, so the state it writes carries
+    /// the level a sample taken at the save would latch. Resumed by the
+    /// precise core just after the guest unmasked a pending interrupt, the
+    /// interrupt is taken before the next instruction, as it is when JIT is
+    /// switched off on the live machine.
+    #[test]
+    fn jit_state_resumed_by_the_precise_core_takes_an_unmasked_interrupt_first() -> Result<()> {
+        let code = FAST_RAM_BASE as u32 + 0x100;
+        let handler = code + 0x200;
+        let make = |jit: bool| -> Result<M68kMachine> {
+            let mut bus = test_bus_with_pc(code);
+            write_program(
+                &mut bus,
+                code,
+                &[
+                    0x46fc, 0x2000, // MOVE.W #$2000,SR
+                    0x722a, // MOVEQ #42,D1
+                    0x4e71, // NOP
+                    0x4e71, // NOP
+                ],
+            );
+            write_program(&mut bus, handler, &[0x4e72, 0x2700]); // STOP #$2700
+            set_autovector(&mut bus, 3, handler);
+            bus.paula.intena = INT_MASTER | INT_VERTB;
+            let mut machine = M68kMachine::new(bus, CpuModel::M68040, true)?;
+            machine.cpu.set_sr(0x2700);
+            machine.set_jit_enabled(jit);
+            Ok(machine)
+        };
+        let mut live = make(true)?;
+        // The request arrives once JIT is on: the last sample the machine
+        // took, while it was being built, saw no interrupt.
+        assert_eq!(live.bus.sampled_irq_level, 0);
+        live.bus.bus.paula.intreq |= INT_VERTB;
+        assert_eq!(live.step_slice(1)?.instructions, 1);
+        assert_eq!(live.bus.sampled_irq_level, 0);
+        assert_eq!(
+            live.pc(),
+            code + 4,
+            "MOVE to SR ran, the interrupt is pending"
+        );
+        let mut saved = Vec::new();
+        live.write_state(&mut saved)?;
+
+        let mut precise = make(false)?;
+        precise.apply_state(&mut &saved[..])?;
+        precise.step_slice(1)?;
+        assert_eq!(precise.cpu.d(1), 0, "the handler runs before MOVEQ");
+        assert!((handler..=handler + 4).contains(&precise.pc()));
+
+        // The live machine agrees when its JIT is switched off instead.
+        live.set_jit_enabled(false);
+        live.step_slice(1)?;
+        assert_eq!(live.cpu.d(1), 0);
+        assert!((handler..=handler + 4).contains(&live.pc()));
+        Ok(())
+    }
+
+    #[cfg(all(feature = "cpu-jit", not(target_family = "wasm")))]
+    #[test]
+    fn native_fast_ram_poll_resumes_after_vertical_blank_interrupt() -> Result<()> {
+        let poll = FAST_RAM_BASE as u32 + 0x100;
+        let flag = poll + 0x100;
+        let handler = poll + 0x200;
+        let run = |chunk: usize| -> Result<(usize, u64)> {
+            let mut bus = test_bus_with_pc(poll);
+            write_program(
+                &mut bus,
+                poll,
+                &[
+                    0x4a10, // TST.B (A0)
+                    0x67fc, // BEQ.S back to TST
+                    0x4e72, 0x2700, // STOP #$2700
+                ],
+            );
+            write_program(
+                &mut bus,
+                handler,
+                &[
+                    0x10bc, 1, // MOVE.B #1,(A0)
+                    0x33fc, INT_VERTB, 0x00df, 0xf09c, // clear VERTB in INTREQ
+                    0x4e73, // RTE to the interrupted poll
+                ],
+            );
+            set_autovector(&mut bus, 3, handler);
+            bus.paula.intena = INT_MASTER | INT_VERTB;
+            bus.irq_latency_setting = 0;
+            let mut machine = M68kMachine::new(bus, CpuModel::M68040, true)?;
+            machine.set_jit_enabled(true);
+            machine.cpu.set_a(0, flag);
+            machine.cpu.set_sr(0x2000);
+            // Leave enough time before the actual beam wrap to compile the poll.
+            let agnus = &mut machine.bus_mut().agnus;
+            agnus.vpos = agnus.current_frame_lines() - 3;
+            let mut retired = 0;
+            while retired < 8192 {
+                let slice = machine.step_slice(chunk.min(8192 - retired))?;
+                assert!(
+                    slice.instructions > 0 || slice.stopped,
+                    "CPU made no progress"
+                );
+                retired += slice.instructions;
+                if slice.stopped {
+                    assert_eq!(machine.pc(), poll + 8);
+                    assert_eq!(machine.bus.peek_byte(flag), 1);
+                    return Ok((retired, machine.bus().emulated_cck()));
+                }
+            }
+            panic!("fast-RAM poll did not observe the interrupt handler's write");
+        };
+        // A single-instruction budget gives the reference interrupt boundary.
+        // A native batch must exit the poll at the same instruction and CCK.
+        assert_eq!(run(JIT_BATCH_INSTRUCTIONS)?, run(1)?);
+        Ok(())
+    }
+
     /// A device interrupt raised while the JIT spins inside the fastmem
     /// window (no bus accesses at all) is still recognized at the next
     /// slice boundary and its autovector exception taken.
@@ -11897,6 +12251,179 @@ mod tests {
         // An access running off the end of the ROM is not plain.
         assert!(jit.bus.board_plain_rom(CODE + rom_len - 2, 4).is_none());
         assert!(jit.bus.board_plain_rom(CODE + rom_len - 2, 2).is_some());
+        Ok(())
+    }
+
+    /// The services board rebuilds its window image when its DiagPoint
+    /// rings the doorbell, and the handler ROM the JIT maps is part of that
+    /// image. Kickstart calls a DiagPoint from the copy of the DiagArea it
+    /// made in RAM, which is chip RAM on a machine with no fast RAM, and a
+    /// batch that starts there is a lump: no bus access ends it, so it runs
+    /// the rest of the DiagPoint after the doorbell too. The board used to
+    /// free the old image there, with the core still holding its address,
+    /// and whether the rest of the DiagPoint ran or took an illegal
+    /// instruction was up to the host's allocator. The image now keeps its
+    /// storage, a lump reaches a board's ROM through the bus, and the JIT
+    /// machine computes what the precise core computes.
+    #[test]
+    fn jit_lump_runs_a_diag_point_that_makes_the_board_rebuild_its_rom() -> Result<()> {
+        const BOARD: u32 = 0x00EA_0000;
+        const CODE: u32 = BOARD + crate::filesys::ROM_OFFSET as u32;
+        // Kickstart's RAM copy of the DiagArea, and the DiagPoint in it:
+        // a call to the ROM's expansion-init entry with A0 = board base and
+        // A2 = the copy (guest/services/entry.s).
+        const COPY: u32 = 0x0002_0000;
+        const CALL: u32 = 0x0002_1000;
+        const PROGRAM: [u16; 3] = [
+            0x4EA8, 0x0010, // jsr 0x10(a0)
+            0x60FE, // bra.s *
+        ];
+        // The longwords the entry relocates in the copy: four by the copy's
+        // base, the last by the board's.
+        const RELOCATED: [(u32, u32); 5] = [
+            (0x3E, COPY),
+            (0x42, COPY),
+            (0x4A, COPY),
+            (0x4E, COPY),
+            (0x52, BOARD),
+        ];
+        fn machine(jit: bool) -> Result<M68kMachine> {
+            let mut bus = test_bus_with_pc(CALL);
+            bus.mem
+                .zorro
+                .add_board_configured_at(BoardSpec::copperline_services(0), BOARD)?;
+            bus.devices.push(crate::zorro_device::BoardDevice::Filesys(
+                crate::filesys::FilesysBoard::new(Vec::new()),
+            ));
+            write_program(&mut bus, CALL, &PROGRAM);
+            for (idx, (off, _)) in RELOCATED.iter().enumerate() {
+                let seed = 0x100 * (idx as u32 + 1);
+                write_program(&mut bus, COPY + off, &[(seed >> 16) as u16, seed as u16]);
+            }
+            let mut machine = M68kMachine::new(bus, CpuModel::M68020, false)?;
+            machine.bus_mut().agnus.hpos = 0x21;
+            machine.set_jit_enabled(jit);
+            machine.cpu.dar[8] = BOARD;
+            machine.cpu.dar[10] = COPY;
+            Ok(machine)
+        }
+
+        let rom_at = |machine: &M68kMachine| {
+            crate::zorro_device::ZorroDevice::plain_rom(&machine.bus.bus.devices[0])
+                .map(|(_, rom)| rom.as_ptr())
+        };
+        let mut precise = machine(false)?;
+        let mut jit = machine(true)?;
+        let storage = rom_at(&jit);
+        // One lump takes the JIT machine through the call, the whole entry
+        // and back; the precise core gets as many instructions.
+        assert_eq!(
+            jit.step_slice(JIT_SHARED_BATCH_INSTRUCTIONS)?.instructions,
+            64
+        );
+        let mut instructions = 0;
+        while instructions < 64 {
+            instructions += precise.step_slice(1)?.instructions;
+        }
+        for (name, machine) in [("precise", &precise), ("jit", &jit)] {
+            assert_eq!(machine.pc(), CALL + 4, "{name}: back from the entry");
+            assert_eq!(machine.d(0), 1, "{name}: the entry's result");
+            for (idx, (off, base)) in RELOCATED.iter().enumerate() {
+                assert_eq!(
+                    machine.bus.peek_long(COPY + off),
+                    0x100 * (idx as u32 + 1) + base,
+                    "{name}: longword at {off:#X}"
+                );
+            }
+        }
+
+        // The doorbell rebuilt the image where it was: an address a batch
+        // was handed is good until that batch returns.
+        assert!(storage.is_some());
+        assert_eq!(rom_at(&jit), storage);
+
+        // A lump is handed every region but the board's ROM, which its
+        // accesses still read from the board for nothing; a batch that
+        // ends at a device write is handed the ROM too.
+        let rom = |regions: [Option<FastMemRegion>; MAX_FAST_MEM_REGIONS]| {
+            regions.iter().flatten().any(|r| r.base == CODE)
+        };
+        jit.bus.jit_batch = Some(JitBatchTiming::Lump);
+        let lump = jit.bus.fast_mem_regions();
+        assert!(lump.iter().flatten().any(|r| r.base == ROM_BASE as u32));
+        assert!(!rom(lump));
+        let entry = u16::from_be_bytes([
+            crate::filesys::FILESYS_HANDLER[0],
+            crate::filesys::FILESYS_HANDLER[1],
+        ]);
+        jit.bus.bus.set_cpu_bus_arbitration_enabled(true);
+        let before = jit.bus.bus.emulated_cck();
+        assert_eq!(jit.bus.read_word(CODE), entry);
+        assert_eq!(jit.bus.bus.emulated_cck(), before);
+        jit.bus.begin_test_jit_batch();
+        assert!(rom(jit.bus.fast_mem_regions()));
+        Ok(())
+    }
+
+    /// RESET unconfigures every expansion board, and a lump that executes
+    /// one runs on with the regions it captured before. A board's ROM is
+    /// not among the regions the core holds, and the bus-side table that
+    /// serves it looks the board up where it is configured now: the read
+    /// after the RESET finds no board there, as on the precise core.
+    #[test]
+    fn jit_lump_stops_seeing_a_board_rom_once_reset_unconfigures_the_board() -> Result<()> {
+        const BOARD: u32 = 0x00EA_0000;
+        const CODE: u32 = BOARD + crate::filesys::ROM_OFFSET as u32;
+        // Slow RAM: RESET puts the overlay back over low chip RAM.
+        const START: u32 = SLOW_RAM_BASE as u32 + 0x100;
+        const PROGRAM: [u16; 5] = [
+            0x3210, // move.w (a0),d1
+            0x4E70, // reset
+            0x3010, // move.w (a0),d0
+            0x60FE, // bra.s *
+            0x4E71,
+        ];
+        fn machine(jit: bool) -> Result<M68kMachine> {
+            let mut bus = test_bus_with_pc(START);
+            bus.mem
+                .zorro
+                .add_board_configured_at(BoardSpec::copperline_services(0), BOARD)?;
+            bus.devices.push(crate::zorro_device::BoardDevice::Filesys(
+                crate::filesys::FilesysBoard::new(Vec::new()),
+            ));
+            write_program(&mut bus, START, &PROGRAM);
+            let mut machine = M68kMachine::new(bus, CpuModel::M68020, false)?;
+            machine.bus_mut().agnus.hpos = 0x21;
+            machine.set_jit_enabled(jit);
+            machine.cpu.dar[8] = CODE;
+            Ok(machine)
+        }
+        let entry = u32::from(u16::from_be_bytes([
+            crate::filesys::FILESYS_HANDLER[0],
+            crate::filesys::FILESYS_HANDLER[1],
+        ]));
+
+        let mut precise = machine(false)?;
+        let mut instructions = 0;
+        while instructions < 8 {
+            instructions += precise.step_slice(1)?.instructions;
+        }
+        let mut jit = machine(true)?;
+        assert_eq!(
+            jit.step_slice(JIT_SHARED_BATCH_INSTRUCTIONS)?.instructions,
+            64,
+            "one lump"
+        );
+        for (name, machine) in [("precise", &precise), ("jit", &jit)] {
+            assert_eq!(machine.d(1) & 0xFFFF, entry, "{name}: board configured");
+            assert_ne!(machine.d(0) & 0xFFFF, entry, "{name}: board gone");
+        }
+        assert!(jit.bus.board_plain_rom(CODE, 2).is_none());
+        assert_eq!(
+            jit.d(0),
+            precise.d(0),
+            "what an unconfigured board reads as"
+        );
         Ok(())
     }
 
