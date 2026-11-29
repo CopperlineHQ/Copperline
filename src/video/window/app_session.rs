@@ -322,15 +322,15 @@ impl App {
     /// surface rebuild; the presentation already letterboxes any window
     /// shape, so no display-mode change is wanted.
     pub(super) fn toggle_fullscreen(&mut self) {
-        let Some(window) = self.render.as_ref().map(|r| r.window.clone()) else {
+        if self.render.is_none() {
             return;
-        };
-        if window.fullscreen().is_some() {
-            window.set_fullscreen(None);
+        }
+        if self.window_fullscreen() {
+            self.set_window_fullscreen(None);
             info!("fullscreen off");
             self.show_osd("Fullscreen off");
         } else {
-            window.set_fullscreen(Some(Fullscreen::Borderless(self.selected_host_monitor())));
+            self.set_window_fullscreen(Some(Fullscreen::Borderless(self.selected_host_monitor())));
             info!("fullscreen on");
             self.show_osd(format!(
                 "Fullscreen on ({HOST_SHORTCUT_MODIFIER_LABEL}+F restores)"
@@ -340,6 +340,64 @@ impl App {
             // the status bar is hidden): entering fullscreen does not
             // itself change the focus, so no Focused event follows.
             self.apply_auto_mouse_capture();
+        }
+    }
+
+    /// Ask the main window to enter (`Some`) or leave (`None`) fullscreen,
+    /// and hold the request until the window reports it.
+    pub(super) fn set_window_fullscreen(&mut self, fullscreen: Option<Fullscreen>) {
+        let Some(r) = &self.render else {
+            return;
+        };
+        // The report from before the request: on a host that answers at
+        // once, the change to the new state is what confirms it.
+        let reported = r.window.fullscreen().is_some();
+        let on = fullscreen.is_some();
+        r.window.set_fullscreen(fullscreen);
+        self.fullscreen_request = Some(FullscreenRequest::new(on, reported, Instant::now()));
+    }
+
+    /// Whether the main window reports itself fullscreen right now. Use it
+    /// for what depends on the window really being fullscreen (taking the
+    /// pointer); [`Self::window_fullscreen`] is the user's choice.
+    pub(super) fn reported_fullscreen(&self) -> bool {
+        self.render
+            .as_ref()
+            .is_some_and(|r| r.window.fullscreen().is_some())
+    }
+
+    /// Whether the main window is fullscreen as the user chose it: what was
+    /// last asked of it while it has not caught up, otherwise what it
+    /// reports (see [`effective_fullscreen`]). False with no window.
+    pub(super) fn window_fullscreen(&self) -> bool {
+        self.render.is_some()
+            && effective_fullscreen(
+                self.reported_fullscreen(),
+                self.fullscreen_request,
+                Instant::now(),
+            )
+    }
+
+    /// Drop a fullscreen request once the window has moved to it, or once
+    /// it has waited too long for that, so a later change the window
+    /// manager makes on its own (a compositor shortcut, the macOS title-bar
+    /// button) reads through again. A confirmed entry is when click mode
+    /// may take the pointer in a fullscreen window showing only the
+    /// display: toggling only asked for fullscreen, and a compositor may
+    /// refuse it.
+    pub(super) fn settle_fullscreen_request(&mut self) {
+        let Some(mut request) = self.fullscreen_request else {
+            return;
+        };
+        match request.observe(self.reported_fullscreen(), Instant::now()) {
+            FullscreenReport::Pending => self.fullscreen_request = Some(request),
+            FullscreenReport::Expired => self.fullscreen_request = None,
+            FullscreenReport::Confirmed => {
+                self.fullscreen_request = None;
+                if request.fullscreen {
+                    self.apply_auto_mouse_capture();
+                }
+            }
         }
     }
 

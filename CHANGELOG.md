@@ -10,6 +10,14 @@ for the earlier release notes.
 
 ### Fixed
 
+- On Wayland, leaving fullscreen with `Alt+F` no longer saves fullscreen as
+  the default. The remembered setting was read before the compositor had
+  answered the toggle, so it recorded the state being left: the next
+  dropped WHDLoad game, and every later Run from the configuration screen,
+  opened fullscreen. A default already saved that way keeps
+  `full_screen = true` until fullscreen is toggled off again or *Start
+  fullscreen* is turned off and saved with **Save default**.
+
 - The precise CPU core is fast again on machines without a Buster. Since
   1.3.0 every CPU access that missed the cache models also ran the address
   decode the A2000, A3000 and A4000 Buster model added (expansion-board

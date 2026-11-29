@@ -1741,18 +1741,12 @@ impl App {
         if selected_monitor.is_some() || position.is_some() {
             self.clear_saved_play_position();
         }
-        let is_fullscreen = self
-            .render
-            .as_ref()
-            .map(|r| r.window.fullscreen().is_some());
+        let is_fullscreen = self.render.is_some().then(|| self.window_fullscreen());
         if is_fullscreen == Some(!cfg.full_screen) {
             self.toggle_fullscreen();
         } else if is_fullscreen == Some(true) && cfg.full_screen {
             // A new configuration can change the monitor while staying fullscreen.
-            if let Some(r) = &self.render {
-                r.window
-                    .set_fullscreen(Some(Fullscreen::Borderless(selected_monitor.clone())));
-            }
+            self.set_window_fullscreen(Some(Fullscreen::Borderless(selected_monitor.clone())));
         }
         if crate::video::status_bar_hidden() == cfg.status_bar {
             self.toggle_status_bar();

@@ -98,12 +98,12 @@ impl App {
     /// Whether the window is fullscreen with nothing in it but the
     /// display: no status bar, and no keyboard, MT-32 or Coppersynth strip
     /// under it. Every click in such a window lands on the display, so
-    /// click mode would take the grab on the first one anyway.
+    /// click mode would take the grab on the first one anyway. Fullscreen
+    /// as the window reports it, not as asked: a compositor can refuse the
+    /// request, and the pointer must not be taken in a window that stayed
+    /// on the desktop (`settle_fullscreen_request` grabs once it is granted).
     pub(super) fn fullscreen_display_is_bare(&self) -> bool {
-        self.render
-            .as_ref()
-            .is_some_and(|r| r.window.fullscreen().is_some())
-            && window_present_height() == present_height()
+        self.reported_fullscreen() && window_present_height() == present_height()
     }
 
     /// The status bar or the last strip under the display has just gone.
