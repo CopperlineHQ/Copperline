@@ -10,6 +10,22 @@ for the earlier release notes.
 
 ### Fixed
 
+- A `[cpu] jit` machine with no fast RAM (an A1200 with the JIT turned on,
+  say) boots at the first attempt, and the same way on every run. Since
+  1.2.0 the JIT mapped the services board's handler ROM straight into the
+  CPU core, and a batch of code in chip RAM kept that mapping through the
+  board's own DiagPoint, which makes the board build a new window image
+  and free the old one: the rest of the DiagPoint then ran from freed
+  memory. On Linux the allocator had usually reused it by then, so
+  Kickstart crashed and reset during expansion setup, several times over
+  or without end, and how often varied from one start to the next: a
+  headless JIT run was not reproducible either. On macOS the freed bytes
+  stayed intact and the machine booted. The board now rebuilds its image
+  in the storage it already has, and a batch that starts in chip or slow
+  RAM reads a board's ROM through the bus, where the board is configured
+  at that moment. The precise core, and JIT machines whose expansion code
+  runs from fast RAM, were not affected.
+
 - On Wayland, leaving fullscreen with `Alt+F` no longer saves fullscreen as
   the default. The remembered setting was read before the compositor had
   answered the toggle, so it recorded the state being left: the next
