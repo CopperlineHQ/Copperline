@@ -8088,6 +8088,103 @@ fn recording_keeps_moving_frames_in_order_across_render_modes() {
     );
 }
 
+// Interpose a channel so the test controls when the App sees each real
+// worker completion, independently of the scheduler on the test host.
+fn hold_render_results(
+    app: &mut super::App,
+) -> (
+    std::sync::mpsc::Receiver<super::RenderWorkerResult>,
+    std::sync::mpsc::Sender<super::RenderWorkerResult>,
+) {
+    let mut worker = super::RenderWorker::new();
+    let (deliver, results) = std::sync::mpsc::channel();
+    let ready = std::mem::replace(&mut worker.result_rx, results);
+    app.render_worker = Some(worker);
+    (ready, deliver)
+}
+
+#[test]
+fn recording_retires_stale_jobs_with_their_own_audio() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("stale.avi");
+    let mut app = test_app();
+    step_recorded_frames(&mut app, 0);
+    let (ready, deliver) = hold_render_results(&mut app);
+    let completed = || {
+        ready
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap()
+    };
+
+    // An unrecorded job and the first recorded job have the same guest
+    // frame number on either side of a presentation discontinuity.
+    step_to_next_video_frame(&mut app);
+    app.render_emulated_frame_threaded();
+    let unrecorded = completed();
+    app.render_generation += 1;
+    app.last_submitted_render_frame = None;
+    assert!(app.start_recording_to(path.clone()));
+    app.render_emulated_frame_threaded();
+    let first = completed();
+    assert_eq!(unrecorded.emulated_frame, first.emulated_frame);
+    deliver.send(unrecorded).unwrap();
+    assert!(!app.collect_threaded_render_results(false));
+    assert_eq!(app.recording_audio.len(), 1);
+    deliver.send(first).unwrap();
+    assert!(app.collect_threaded_render_results(false));
+
+    // Discard the next picture after it was submitted for recording.
+    // Its PCM belongs to the interval for which the first picture held.
+    let mut samples = 0;
+    for stale in [true, false] {
+        step_to_next_video_frame(&mut app);
+        app.render_emulated_frame_threaded();
+        let result = completed();
+        let interval = app.recording_audio.front().unwrap().samples.len();
+        assert!(interval > 0);
+        samples += interval;
+        if stale {
+            app.render_generation += 1;
+        }
+        deliver.send(result).unwrap();
+        assert_eq!(app.collect_threaded_render_results(false), !stale);
+        assert!(app.recording_audio.is_empty());
+    }
+
+    assert!(app.finish_recording().unwrap().starts_with("Saved "));
+    let data = std::fs::read(path).unwrap();
+    assert_eq!(u32::from_le_bytes(data[48..52].try_into().unwrap()), 3);
+    assert_eq!(
+        u32::from_le_bytes(data[264..268].try_into().unwrap()) as usize,
+        samples
+    );
+}
+
+#[test]
+fn recording_reports_render_worker_disconnect_with_audio_pending() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = test_app();
+    step_recorded_frames(&mut app, 0);
+    let (_ready, deliver) = hold_render_results(&mut app);
+    assert!(app.start_recording_to(dir.path().join("lost.avi")));
+    step_to_next_video_frame(&mut app);
+    app.render_emulated_frame_threaded();
+    assert_eq!(app.recording_audio.len(), 1);
+    drop(deliver);
+
+    // Stop blocks for the outstanding picture and sees the disconnect.
+    app.stop_recording();
+    assert_eq!(
+        app.osd.as_ref().unwrap().text,
+        "Recording save failed (see log)"
+    );
+    assert!(app.recorder.is_none());
+    assert!(app.render_worker.is_none());
+    assert!(app.recording_audio.is_empty());
+    step_to_next_video_frame(&mut app);
+    assert!(app.emu.bus_mut().paula.take_captured_audio().is_empty());
+}
+
 #[test]
 fn unchanged_board_reuses_scanout_and_capture_until_a_guest_write() {
     use crate::zorro_device::{BoardDevice, DeviceHost, ZorroDevice};
@@ -8121,6 +8218,20 @@ fn unchanged_board_reuses_scanout_and_capture_until_a_guest_write() {
     assert!(app.rtg_fb.capture.get().is_none());
     assert_ne!(app.present_fb_generation, generation);
     assert_ne!(first[0], app.rtg_fb.native[0]);
+    // The board stays active while the guest programs a zero-width mode.
+    // A screenshot before chipset fallback must still see the last frame,
+    // even when scanout reuses the native buffer in place.
+    assert!(std::sync::Arc::get_mut(&mut app.rtg_fb.native).is_some());
+    let bus = app.emu.bus_mut();
+    bus.devices
+        .last_mut()
+        .unwrap()
+        .write(0x18c, 4, 2, &mut DeviceHost::new(&mut bus.mem));
+    step_to_next_video_frame(&mut app);
+    assert!(app.emu.bus().rtg_active());
+    assert_eq!(app.render_rtg_frame_if_active(), None);
+    assert!(!app.rtg_fb.valid);
+    assert!(app.rtg_fb.capture.get().is_none());
     let capture = app.capture_screenshot_image(false);
     assert_eq!(first_capture[0], first[0]);
     assert_eq!(capture.pixels[0], 0xff20_4080);

@@ -1001,16 +1001,15 @@ impl App {
                 },
                 None => return rendered,
             };
-            let frame = result.emulated_frame;
+            // Retire the audio with its job, even if a generation change
+            // discarded the render. That interval held the displayed picture.
+            let audio = self.recording_audio.pop_front_if(|audio| {
+                audio.generation == result.generation
+                    && audio.emulated_frame == result.emulated_frame
+            });
             let applied = self.apply_threaded_render_result(result);
-            if applied
-                && self
-                    .recording_audio
-                    .front()
-                    .is_some_and(|(target, _)| *target == frame)
-            {
-                let (_, samples) = self.recording_audio.pop_front().unwrap();
-                self.record_presented_picture(samples);
+            if let Some(audio) = audio {
+                self.record_presented_picture(audio.samples);
             }
             rendered |= applied;
             if wait {
@@ -1056,7 +1055,11 @@ impl App {
         match send_result {
             Ok(()) => {
                 if let Some(samples) = self.take_recording_frame_audio() {
-                    self.recording_audio.push_back((emulated_frame, samples));
+                    self.recording_audio.push_back(RecordingFrameAudio {
+                        generation: self.render_generation,
+                        emulated_frame,
+                        samples,
+                    });
                 }
                 self.last_submitted_render_frame = Some(emulated_frame);
             }

@@ -1437,6 +1437,12 @@ impl App {
         started
     }
 
+    pub(super) fn stop_failed_recording(&mut self) {
+        if self.recorder.as_ref().is_some_and(|rec| rec.failed) {
+            self.stop_recording();
+        }
+    }
+
     pub(super) fn stop_recording(&mut self) {
         if let Some(message) = self.finish_recording() {
             self.show_osd(message);

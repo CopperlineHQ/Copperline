@@ -6326,8 +6326,9 @@ impl Bus {
     }
 
     /// Compose the active RTG board frame into `out` as
-    /// presentation pixels, returning its dimensions; `None` while no RTG
-    /// board is driving the display (native chipset output shown).
+    /// presentation pixels and return its dimensions. If no board can
+    /// supply a frame, return `None` and leave `out` untouched so callers
+    /// can keep displaying or capturing the previous picture.
     pub fn rtg_frame(&self, out: &mut Vec<u32>) -> Option<(u32, u32)> {
         self.devices.iter().find_map(|d| match d {
             crate::zorro_device::BoardDevice::Z3660(z) => z.rtg_frame(out),

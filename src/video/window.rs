@@ -2009,7 +2009,7 @@ pub struct App {
     /// Preview and Program monitors).
     card_monitors: card_monitors::CardMonitors,
     /// Audio for each submitted render, in the same FIFO order as worker results.
-    recording_audio: std::collections::VecDeque<(u64, Vec<(f32, f32)>)>,
+    recording_audio: std::collections::VecDeque<RecordingFrameAudio>,
     /// `[recording]` clip settings. The ring itself is built on the first
     /// presented frame, once the machine's video standard (which picks the
     /// automatic clip rate) is known.
@@ -2875,6 +2875,12 @@ impl ToolPanelKind {
     /// a window left out of the redraw only shows what it drew last, and the
     /// panels that pause the machine have nothing else to repaint them.
     const ALL: [Self; 3] = [Self::Debugger, Self::FrameAnalyzer, Self::Console];
+}
+
+struct RecordingFrameAudio {
+    generation: u64,
+    emulated_frame: u64,
+    samples: Vec<(f32, f32)>,
 }
 
 struct RenderJob {
@@ -7381,9 +7387,7 @@ impl ApplicationHandler for App {
         // emulator is not advancing, so there is no new frame to show.
         let rendered =
             self.powered_on && (runahead_presented || self.render_emulated_frame_if_needed());
-        if self.recorder.as_ref().is_some_and(|rec| rec.failed) {
-            self.stop_recording();
-        }
+        self.stop_failed_recording();
         self.capture_clip_frame(rendered);
         self.poll_clip_save();
         self.poll_mp4_saves();

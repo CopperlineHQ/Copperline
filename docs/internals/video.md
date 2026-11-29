@@ -639,6 +639,8 @@ keeps the last native pixels across quiet fields, including fields that a
 recording must count. Changed frames travel to the present worker in
 shared immutable storage. A chrome redraw can reuse the uploaded board
 texture. The 716-column image used by captures is sampled on demand.
+If a board cannot supply pixels during a mode change, captures retain the
+last complete RTG picture until another frame is presented.
 The scanout cache belongs to the host and is invalidated on restore.
 
 The GPU side comes home for the operations that need the main thread:
@@ -1963,10 +1965,13 @@ the encoder and the AVI muxer, and its unit tests round-trip the stream
 through a reference decoder.
 
 Each render submission drains Paula's capture tap for that emulated
-interval. The matching completed picture and audio enter an ordered
-two-slot queue. The recording worker scales to the capture canvas, encodes
-ZMBV and writes PCM. A repeated picture reuses the last scaled image with
-the new interval's audio. A full queue applies backpressure. Stopping
+interval. The frontend matches each render result to its audio by render
+generation and emulated frame number. If a generation change discards the
+result, the recording holds the displayed picture for that audio interval.
+The picture and audio enter an ordered two-slot queue. The recording
+worker scales to the capture canvas, encodes ZMBV and writes PCM. A
+repeated picture reuses the last scaled image with the new interval's
+audio. A full queue applies backpressure. Stopping
 drains outstanding renders and writes the final audio tail before the AVI
 is closed. Recordings use the whole presentation buffer, including
 pair-averaging a 35 ns canvas down to `FB_WIDTH`. At
