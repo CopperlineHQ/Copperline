@@ -279,6 +279,12 @@ build one by hand on a Linux host:
 ./packaging/appimage/build-appimage.sh
 ```
 
+The AppImage's binaries are built with profile-guided optimisation; see
+[Profile-guided optimisation](#profile-guided-optimisation) below. A hand
+build needs rustc's `llvm-tools` component for it, or
+`COPPERLINE_PGO=0 ./packaging/appimage/build-appimage.sh` for a plain
+release build.
+
 ## Windows
 
 Windows distribution includes an installer and a portable ZIP per
@@ -307,6 +313,12 @@ Windows host (add
 ```pwsh
 packaging/windows/build-zip.ps1
 ```
+
+A release's packages are built with `-Pgo` as well, which makes the build
+profile-guided (see
+[Profile-guided optimisation](#profile-guided-optimisation)). It needs Git
+for Windows, a checkout with LF line endings (`core.autocrlf false`) and
+rustc's `llvm-tools` component.
 
 The installer wraps that exact ZIP payload using Inno Setup 6.3 or newer
 (preinstalled on both GitHub runner images). To build both formats locally:
@@ -441,7 +453,9 @@ The app bundle is a universal binary (the workflow builds both
 `aarch64-apple-darwin` and `x86_64-apple-darwin` and `lipo`-joins them), so one
 download runs natively on Apple Silicon and Intel. The bundled AROS ROM lives in
 `Contents/Resources/aros`, which `romsearch.rs` probes, so it runs out of the
-box. The image is ad-hoc signed (required for the arm64 slice to launch) but is
+box. A release's slices are both built with profile-guided optimisation;
+see [Profile-guided optimisation](#profile-guided-optimisation). The image is
+ad-hoc signed (required for the arm64 slice to launch) but is
 intentionally NOT Developer ID signed or notarized, so first launch trips
 Gatekeeper; the right-click-Open workaround is in the image's `README.txt`. To
 build one by hand on a macOS host:
@@ -449,6 +463,13 @@ build one by hand on a macOS host:
 ```sh
 ./packaging/macos/build-dmg.sh
 ```
+
+A hand build makes both slices plain. To match the release, build each
+slice the way the workflow's build job does
+(`tools/pgo-build.sh --target <target>` with the three `--bin` arguments;
+on Apple Silicon the x86-64 one needs Rosetta), copy each target's three
+binaries from `target/<target>/release/` to `<dir>/<target>/`, and run the
+script with `PREBUILT_DIR=<dir>`.
 
 ## Libretro cores
 
@@ -461,6 +482,71 @@ These cores are loaded manually in RetroArch; see `docs/guide/libretro.md`.
 Before announcing the release, confirm the DMG, AppImage, network helper,
 both Windows installers and ZIPs, PDF manual, and all three libretro ZIPs are
 attached, and that the browser and documentation publishing workflows have passed.
+
+## Profile-guided optimisation
+
+`tools/pgo-build.sh` builds the release binaries twice: an instrumented
+build, training runs of it (`tools/pgo-train.sh`), then the build that ships,
+optimised from the merged profile. The training boots the bundled AROS ROM,
+a set of `timing-test` probes and `guest/osbench`, all files in this
+repository, so it runs on a hosted runner with no Kickstart or disk image.
+The script runs under bash on Linux and macOS and under Git Bash on
+Windows. The measured gain, the reasoning behind the training set and the
+check that the emulated machine is unchanged are in
+`docs/internals/jit-performance.md`, "Profile-guided release builds".
+
+Which packages use it, and when:
+
+| Package | PGO | How |
+|---|---|---|
+| Linux AppImage, net helper and tools tarballs | every run of the `AppImage` workflow | `build-appimage.sh` calls `tools/pgo-build.sh`. This is the run that shows first when a change breaks the training. |
+| macOS disk image, both slices | `v*` tags and manual runs of the `macOS` workflow | The build job calls `tools/pgo-build.sh --target` for each slice. The arm64 one trains natively; the x86-64 one is cross-compiled and trains under Rosetta. Branch and pull request runs build plain. |
+| Windows installer and ZIP, both architectures | `v*` tags and manual runs of the `Windows` workflow | The build job passes `-Pgo` to `build-zip.ps1`, which runs `tools/pgo-build.sh` under Git for Windows' bash. Branch and pull request runs build plain. |
+| Libretro cores | no | The core is a shared library with no command line to train through: it would need its own instrumented build, driven by a libretro frontend. |
+| Homebrew | no | It builds on the user's machine with Homebrew's Rust, which has no `llvm-profdata`. |
+| Browser build | no | The toolchain has no profiling runtime for `wasm32-unknown-unknown`. |
+
+macOS and Windows keep plain builds for branches and pull requests because
+of what the profile-guided build costs there. On the macOS runner, which
+has 7 GB of memory, an uncached slice takes about 50 minutes and a
+profile-guided one about two and a half hours (its instrumented build
+alone took 92 minutes), and nothing a profile-guided build compiles can
+come from the build cache, since every crate is built against a profile
+that is new each run. Expect a release's macOS and Windows packages hours
+after the tag, not minutes.
+The price is that those two workflows take the profile-guided path only at
+a release. Before tagging, run each by hand on the release branch (Actions
+tab, "Run workflow"; for `Windows` leave `release_tag` empty and set
+`signing` to `none`) and let it finish: that is the same build the tag
+will make, and its packages are smoke-tested the same way.
+
+What has and has not been run: the script has run end to end on Linux
+x86-64, on Apple Silicon for both macOS targets (the x86-64 one under
+Rosetta) and on an Intel Mac. On the hosted runners the Linux and macOS
+arm64 jobs have each got through the instrumented build and the training,
+and neither has yet finished a profile-guided final build: the first
+attempts ran out of memory on Linux and out of time on macOS, which the
+link limit and the longer timeout are there for. The Windows path (Git
+Bash, both architectures) was written without a Windows machine and has
+not been run at all; the first manual run of the `Windows` workflow is its
+test.
+
+Rules for changing it:
+
+- The training set stays free of anything that cannot be committed. A
+  training run that fails stops the build, so a change that breaks a probe
+  on one of the training machines shows up in the `AppImage` workflow.
+- PGO must not change what the emulated machine does. After changing the
+  script, the training set or the toolchain's major LLVM, repeat the
+  save-state comparison in `docs/internals/jit-performance.md` before a
+  release.
+- Code no training run reaches gets nothing from the profile, and is built
+  as a plain release build builds it (the profile is merged with
+  `--sparse`). When a new subsystem becomes a host-time cost for users,
+  give the training set a run that reaches it.
+- The `AROS performance gate` compares plain release builds and says nothing
+  about the profile. Re-measure with the recipe in that chapter when the
+  training set changes.
 
 ## Crate packaging
 

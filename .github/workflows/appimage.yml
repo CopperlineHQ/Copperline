@@ -5,6 +5,13 @@ name: AppImage
 # pushed. The build runs on ubuntu-22.04 deliberately: an AppImage built
 # against an older glibc runs on newer systems but not vice versa, so this
 # pins the floor of supported distributions.
+#
+# The binaries are built with profile-guided optimisation
+# (tools/pgo-build.sh): an instrumented build, training runs that need only
+# files in this repository (the bundled AROS ROM, timing-test probes, a
+# guest test program), then the build that ships. Every run of this
+# workflow takes that path, not just a tag's, so the release build is
+# exercised long before a release depends on it.
 on:
   push:
     branches: [main, v1]
@@ -17,11 +24,17 @@ on:
       - "Cargo.toml"
       - "packaging/appimage/**"
       - "packaging/linux/**"
+      - "tools/pgo-build.sh"
+      - "tools/pgo-train.sh"
+      - "timing-test/*.bin"
+      - "guest/osbench/osbench"
       - ".github/workflows/appimage.yml"
   pull_request:
     paths:
       - "packaging/appimage/**"
       - "packaging/linux/**"
+      - "tools/pgo-build.sh"
+      - "tools/pgo-train.sh"
       - ".github/workflows/appimage.yml"
 
 concurrency:
@@ -32,13 +45,18 @@ jobs:
   build:
     name: Build AppImage
     runs-on: ubuntu-22.04
-    timeout-minutes: 60
+    # Two fat-LTO builds and the training runs between them.
+    timeout-minutes: 120
     # Needed only by the release-attach step on v* tags.
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          # llvm-profdata from the same LLVM as rustc, to merge the training
+          # profiles; a distribution's copy rejects another release's format.
+          components: llvm-tools
       - name: Install build dependencies
         # Development headers for the dynamically-linked runtime stack:
         # ALSA (cpal), udev (gilrs), X11/Wayland/xkb (winit), plus FUSE so the

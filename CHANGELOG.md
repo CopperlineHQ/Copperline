@@ -41,6 +41,21 @@ for the earlier release notes.
   warp slows for your input after you switch it on, a message on screen says
   so; before, warp seemed to stop working for no reason on a click (#1011).
 
+### Changed
+
+- Release builds for Linux, macOS and Windows are made with
+  profile-guided optimisation and need less host CPU for the same
+  emulation. Measured on eight runs of real titles: about a fifth less on
+  Linux x86-64 (between 10% and 26% fewer host cycles), about a fifth less
+  on an Intel Mac and over a quarter less on Apple Silicon
+  (docs/internals/jit-performance.md, "Profile-guided release builds").
+  The Windows builds are made the same way and have not been measured.
+  The emulated machine is unchanged: a save state from the new build
+  matches one from a plain build of the same source in everything but the
+  time it was saved. `tools/pgo-build.sh` makes the same build from source
+  (docs/guide/getting-started.md, "Profile-guided builds"). The libretro
+  cores and the Homebrew formula are built as before.
+
 ## 1.3.0 - 2026-11-28
 
 ### Added

@@ -12,6 +12,18 @@ name: macOS
 # build. The package job lipo-joins the slices, signs the bundle, creates
 # the dmg, and smoke-tests both architectures.
 #
+# A v* tag and a manual run build both slices with profile-guided
+# optimisation (tools/pgo-build.sh): an instrumented build, training runs
+# that need only files in this repository, then the build that ships. The
+# arm64 instrumented binary runs natively on the runner and the x86_64 one
+# under Rosetta. That is two builds and several minutes of emulation where
+# a branch or pull request run has one build, mostly from the cache, so
+# those stay plain release builds: an uncached slice takes about 50 minutes
+# on this 7 GB runner and a profile-guided one about two and a half hours
+# (its instrumented build alone took 92 minutes). The AppImage workflow
+# takes the profile-guided path on every run and is where a change that
+# breaks the training shows up first.
+#
 # The image is intentionally unsigned (no Developer ID, no notarization), so it
 # trips Gatekeeper on first launch; the bundled README.txt documents the
 # right-click-Open workaround.
@@ -30,6 +42,9 @@ on:
       - "guest/**"
       - ".cargo/**"
       - "packaging/macos/**"
+      - "tools/pgo-build.sh"
+      - "tools/pgo-train.sh"
+      - "timing-test/*.bin"
       - ".github/workflows/macos.yml"
   pull_request:
     paths:
@@ -43,6 +58,9 @@ on:
       - "guest/**"
       - ".cargo/**"
       - "packaging/macos/**"
+      - "tools/pgo-build.sh"
+      - "tools/pgo-train.sh"
+      - "timing-test/*.bin"
       - ".github/workflows/macos.yml"
   # Manual rebuild. Use this to attach a dmg to a release whose tag predates
   # this workflow (the v* tag tree has no macos.yml, so a tag push cannot
@@ -63,7 +81,13 @@ jobs:
   build:
     name: Build slice (${{ matrix.arch }})
     runs-on: macos-latest
-    timeout-minutes: 120
+    # Room for the profile-guided build of a release, about two and a half
+    # hours; a plain build takes under an hour.
+    timeout-minutes: 300
+    env:
+      # What ships is profile-guided: release tags, and manual runs, which
+      # exist to rebuild a release's dmg or to try this path on a branch.
+      COPPERLINE_PGO: ${{ (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch') && '1' || '0' }}
     strategy:
       fail-fast: false
       matrix:
@@ -77,15 +101,39 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
+          # llvm-profdata from the same LLVM as rustc, to merge the training
+          # profiles of a profile-guided build.
+          components: llvm-tools
       - uses: Swatinem/rust-cache@v2
         with:
           # PRs restore main's cache without uploading a competing copy.
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          # Only a push saves it: a manual run on main is profile-guided,
+          # and its crates would be of no use to the plain builds.
+          save-if: ${{ github.ref == 'refs/heads/main' && github.event_name == 'push' }}
           # One entry per slice: an explicit --target build cannot warm
           # ci.yml's native test build (or the other way round), and the
           # two architectures share nothing below the registry.
           key: macos-dmg-${{ matrix.target }}
+      - name: Install Rosetta
+        # The training runs execute the instrumented x86_64 binary on this
+        # arm64 runner. Preinstalled on some runner images; a fast no-op
+        # there.
+        if: env.COPPERLINE_PGO == '1' && matrix.arch == 'x86_64'
+        run: sudo softwareupdate --install-rosetta --agree-to-license
+      - name: Build release binaries (profile-guided)
+        # Nothing here reuses the cache restored above: each crate is built
+        # against a profile that is new on every run. The cache itself is
+        # saved only by plain builds on main, so this leaves it alone.
+        if: env.COPPERLINE_PGO == '1'
+        env:
+          # One fat-LTO link at a time: each wants more memory than this
+          # runner has.
+          PGO_LINK_JOBS: 1
+        run: >-
+          tools/pgo-build.sh --timings --target ${{ matrix.target }}
+          --bin copperline --bin copperline-ctl --bin copperline-import-uae
       - name: Build release binaries
+        if: env.COPPERLINE_PGO != '1'
         run: >-
           cargo build --release --locked --timings --target ${{ matrix.target }}
           --bin copperline --bin copperline-ctl --bin copperline-import-uae
