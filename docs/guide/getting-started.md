@@ -170,10 +170,11 @@ are too slow for real-time emulation.
 
 ### Profile-guided builds
 
-The Linux AppImage is built with profile-guided optimisation (PGO): the
-compiler arranges the emulator's hot paths from execution counts measured
-on a running copy instead of from static guesses. The emulated machine is
-identical; the host CPU cost is about a fifth lower (see
+The Linux AppImage and the Apple Silicon slice of the macOS disk image are
+built with profile-guided optimisation (PGO): the compiler arranges the
+emulator's hot paths from execution counts measured on a running copy
+instead of from static guesses. The emulated machine is identical; the
+host CPU cost is a fifth to a quarter lower (see
 [the measurements](../internals/jit-performance.md#profile-guided-release-builds)).
 To build the same way from source, on Linux or macOS:
 

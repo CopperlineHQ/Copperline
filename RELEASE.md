@@ -447,7 +447,10 @@ The app bundle is a universal binary (the workflow builds both
 `aarch64-apple-darwin` and `x86_64-apple-darwin` and `lipo`-joins them), so one
 download runs natively on Apple Silicon and Intel. The bundled AROS ROM lives in
 `Contents/Resources/aros`, which `romsearch.rs` probes, so it runs out of the
-box. The image is ad-hoc signed (required for the arm64 slice to launch) but is
+box. The arm64 slice is built with profile-guided optimisation and the
+x86-64 slice is a plain release build; see
+[Profile-guided optimisation](#profile-guided-optimisation). The image is
+ad-hoc signed (required for the arm64 slice to launch) but is
 intentionally NOT Developer ID signed or notarized, so first launch trips
 Gatekeeper; the right-click-Open workaround is in the image's `README.txt`. To
 build one by hand on a macOS host:
@@ -455,6 +458,12 @@ build one by hand on a macOS host:
 ```sh
 ./packaging/macos/build-dmg.sh
 ```
+
+A hand build makes both slices plain. To match the release, build the
+slices the way the workflow's build job does (the arm64 one with
+`tools/pgo-build.sh` on an Apple Silicon Mac), copy each target's three
+binaries from `target/<target>/release/` to `<dir>/<target>/`, and run the
+script with `PREBUILT_DIR=<dir>`.
 
 ## Libretro cores
 
@@ -485,7 +494,8 @@ Which packages use it:
 | Package | PGO | Why |
 |---|---|---|
 | Linux AppImage, net helper and tools tarballs | yes | `build-appimage.sh` calls `tools/pgo-build.sh`; every run of the `AppImage` workflow takes that path, not only a tag's. |
-| macOS disk image | no | The gain is there (27% fewer host cycles on an M5, 21% on an Intel Mac, with the same script and training set) but the `macOS` workflow has not been run this way. The arm64 slice can train natively on its runner; what is unchecked is whether the instrumented fat-LTO build fits that runner's 7 GB, and `target/pgo` has to stay out of the saved build cache. The x86-64 slice is cross-compiled on Apple Silicon, where it is already the slowest release build at about 50 minutes, and its training would run under Rosetta. |
+| macOS disk image, arm64 slice | yes | The `macOS` workflow's arm64 build job calls `tools/pgo-build.sh`; its runner is arm64, so the instrumented binary trains natively. On an M5 that is 28% fewer host cycles for 2.5 times the build time and the same peak memory as a plain build. |
+| macOS disk image, x86-64 slice | no | It is cross-compiled on an Apple Silicon runner, where it is already the slowest release build at about 50 minutes, and its training would run under Rosetta. Built natively on an Intel Mac the gain is there (21% fewer host cycles). |
 | Windows installer and ZIP | no | Not tried. The toolchain has the profiling runtime for both Windows targets, but `tools/pgo-build.sh` is a bash script that hands POSIX paths to rustc, and the build there is PowerShell. |
 | Libretro cores | no | The core is a shared library with no command line to train through; reusing the emulator's profile for it is untested. |
 | Homebrew | no | It builds on the user's machine with Homebrew's Rust, which has no `llvm-profdata`. |

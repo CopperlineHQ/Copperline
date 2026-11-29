@@ -142,8 +142,9 @@ would hide the performance effect that required the refresh.
 
 ## Profile-guided release builds
 
-The Linux AppImage's binaries are built with profile-guided optimisation
-(PGO) by `tools/pgo-build.sh`: an instrumented build of the emulator
+The Linux AppImage's binaries and the arm64 slice of the macOS disk image
+are built with profile-guided optimisation (PGO) by `tools/pgo-build.sh`:
+an instrumented build of the emulator
 (`-Cprofile-generate`), training runs of it, and then the release build
 with the merged profile (`-Cprofile-use`). The
 [getting-started guide](../guide/getting-started.md#profile-guided-builds)
@@ -247,15 +248,16 @@ shipped set gives -21.5%; every probe on three machines (287 runs, over
 six times the CPU time) gives -22.9%. Merging the shipped set's profile
 without `--sparse` gives -21.8%.
 
-The gain is not particular to Linux. On macOS with rustc 1.99.1 (LLVM
-23.1.1), the same training set and the same eight runs give a geometric
-mean of -21.5% on an Intel Core i5-1038NG7 and -27.1% on an Apple M5
-(between -6% for Inside the Machine and -37% for Frontier). The Intel build
-came from `tools/pgo-build.sh` as it stood before the profile was merged
-with `--sparse`; the arm64 one was cross-built on the Intel machine with
-the flags the script uses, trained on the M5, and merged with `--sparse`.
-Neither macOS package is built this way yet; `RELEASE.md` says what is
-left to check.
+The gain is not particular to Linux. On macOS the same script, training
+set and eight runs give a geometric mean of -28.1% on an Apple M5 with
+rustc 1.96.0 (between -4% for Inside the Machine and -38% for Frontier)
+and -21.5% on an Intel Core i5-1038NG7 with rustc 1.99.1; the Intel build
+predates the switch to `--sparse`. On the M5 the script took 24 minutes
+where a plain build of the same three binaries took 9.5, and its largest
+process was no larger than the plain build's (10.5 GB resident in both),
+so it needs no more memory of a build machine than the release build
+already does. The release's arm64 slice is built this way; its x86-64
+slice is not, for the reason `RELEASE.md` gives.
 
 ### Checking that nothing emulated changed
 
@@ -284,7 +286,7 @@ the Machine and the flight sequence under the JIT, and AROS boots on an
 A500 and an A1200. Each state differed from the plain build's in that one
 byte, and all four dumped frames of each run were byte-identical. The six
 title runs were compared the same way between the plain and PGO arm64
-builds on macOS, with the same result.
+builds the script made on macOS, with the same result.
 
 ### Measuring it again
 
