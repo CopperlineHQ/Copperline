@@ -281,7 +281,11 @@ model = "68000"
 # MODE2/2336, MODE2/2352, and AUDIO tracks -- audio tracks may be BINARY,
 # WAVE, or MP3 files, with
 # PREGAP/POSTGAP lines honoured; a bare .iso; or a chdman v5 .chd), mounted on
-# the machine's CD controller (CD32 Akiko or CDTV DMAC). insert_delay inserts the disc that many
+# the machine's CD controller (CD32 Akiko or CDTV DMAC). A host CD/DVD drive
+# plays the real disc in it instead, named as the host names it: "D:" on
+# Windows, "/dev/sr0" on Linux, "/dev/disk4" on macOS (copperline
+# --list-cd-drives prints them; docs/guide/host-cd.md). Every CD slot below
+# ([scsi], [ide], [lide]) and --insert-cd-after take a drive the same way. insert_delay inserts the disc that many
 # emulated seconds after power-on instead of at boot: some CDTV discs
 # (e.g. Xenon II) only boot when inserted after the boot screen, on
 # real hardware too.
@@ -494,7 +498,9 @@ slow = "512K"
 # (chdman createcd; a createhd one is a hard disk -- the CHD's metadata
 # decides, not its name) attaches a SCSI CD-ROM drive at that ID instead
 # (read-only; mount it in the guest with a CD filesystem pointed at the
-# controller's scsi.device and that unit number). CD audio tracks play
+# controller's scsi.device and that unit number). So does a host CD/DVD
+# drive ("D:", "/dev/sr0", "/dev/disk4"; see [cd] below), with the real
+# disc in it. CD audio tracks play
 # through the machine's audio output, and
 # discs swap at runtime (status-bar CD buttons, drag-and-drop,
 # --insert-cd-after).
@@ -548,7 +554,8 @@ slow = "512K"
 # and atbus2008 have one channel). Each is independent, so any slot can be
 # left empty -- the same shape as [ide]'s master/slave and [scsi]'s
 # unit0..unit6, taking the same bare-path/table image forms (RDB HDFs, bare
-# partition hardfiles, .hdz, .chd, .vhd, host directories, CD images). The older
+# partition hardfiles, .hdz, .chd, .vhd, host directories, CD images, host
+# CD/DVD drives such as "D:" for an ATAPI CD-ROM drive). The older
 # positional `drives = [...]` array is still read for existing configs.
 # [lide]
 # board = "ripple"
@@ -671,7 +678,8 @@ video = "PAL"
 #
 # A path ending in .cue, .iso, .nrg, or a .chd holding a CD attaches an ATAPI
 # CD-ROM drive at that slot instead of a hard disk (see [scsi], above, for the
-# read-only SCSI-2 command engine both share).
+# read-only SCSI-2 command engine both share), and so does a host CD/DVD
+# drive ("D:", "/dev/sr0", "/dev/disk4").
 # [ide]
 # timing = "period"      # time the drives like the machine's own period drive
 #                        # ("instant", the default; "period"; or a profile id)

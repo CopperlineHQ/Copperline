@@ -43,6 +43,7 @@ project:
         - file: guide/run.md
         - file: guide/fluxbridge.md
         - file: guide/host-disks.md
+        - file: guide/host-cd.md
         - file: guide/mt32.md
         - file: guide/coppersynth.md
         - file: guide/modem.md

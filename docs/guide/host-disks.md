@@ -23,7 +23,9 @@ Host disks (name one to --host-disk, or as [[host_disk]] device):
 ```
 
 Listing opens no device and needs no privileges. Disks on an internal bus are
-labelled `internal` but still offered.
+labelled `internal` but still offered. CD and DVD drives are not host disks:
+`--list-cd-drives` lists them, and a CD slot takes them (see
+[Host CD and DVD drives](host-cd.md)).
 
 Safety protections:
 - **System disk protection:** The disk the host is running from is detected and

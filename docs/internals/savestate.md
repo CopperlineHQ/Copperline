@@ -236,7 +236,10 @@ files during deserialization. Missing or moved images cause a load-time error:
   subcode }` stores the source descriptions and optional `.sub` subcode path
   needed to reopen BIN/WAVE/MP3, ISO, and NRG data, plus any installed
   `disk.fault.*` state. `CdImageState::Chd { path, fault }` stores the CHD
-  path and fault state and rebuilds the CHD backend on load. Both reopen
+  path and fault state and rebuilds the CHD backend on load.
+  `CdImageState::Host { drive, tracks, total_sectors, fault }` names a host
+  optical drive (`src/cdrom/host.rs`); on load it reopens the drive and
+  fails unless the disc in it has the recorded layout. All three reopen
   media read-only.
 - A SCSI tape drive (`src/scsi/tape.rs`) serializes as `TapeState { path,
   cartridge, names, write_protected, capacity, loaded, block_len,

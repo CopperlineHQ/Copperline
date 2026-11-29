@@ -1548,6 +1548,43 @@ test holds it to that down to 8 kbps streams.
 A save state records each file's path, format, and sector byte length and
 reopens (re-indexes) it on load.
 
+## Host optical drives (`cdrom/host.rs`)
+
+A host CD/DVD drive is a third `CdImage` backend beside the plain-file and
+CHD ones, so every CD consumer (SCSI and ATAPI targets, Akiko, the CDTV
+drive) reads a real disc through the same `read_data_sector`/
+`read_audio_sector`/`read_raw_sector`/`subcode_frame` calls as an image.
+`CdImage::load` recognises a drive name before it looks at extensions: a
+drive letter with nothing after it, or `\\.\X:`, that `GetDriveTypeW`
+calls a CD-ROM on Windows; an `sr` block device (major 11) on Linux; the
+whole medium of an `IOCDMedia`/`IODVDMedia`/`IOBDMedia` on macOS. Only
+paths written as devices are ever looked up, so image paths cost nothing.
+
+The platform backends are small: the table of contents (Linux's CD-ROM
+ioctls, the full TOC in MMC format 2 elsewhere, which also gives each
+session's disc type), and reads by area -- cooked 2048-byte user data as a
+plain read of the device, CD-DA frames, and for a CD-ROM XA session the
+2336 bytes after a Mode 2 sector's header (`TrackKind::Mode2_2336`). Only
+calls an unprivileged user may make are used, so a CD drive needs none of
+the host-disk broker (`blockdev`); macOS shares its `authopen` path. The
+image layer synthesizes raw frames and regenerates Q subcode exactly as for
+a cooked image without stored subcode.
+
+The controllers read a sector on the emulation thread when the guest's
+timing calls for it, which a drive that must seek or spin up cannot match.
+Reads therefore go through a cache of 16-sector runs (clipped to their
+track, so one read never mixes areas), and a worker thread fetches the
+eight runs after the last one read; a miss reads the run synchronously,
+and a run that fails is retried sector by sector so one bad sector costs
+only itself. The bytes never depend on the cache, so a host disc gives the
+same emulated timeline as an image of it. Ejecting the emulated disc
+(`CdImage::release_host_drive`, from `ScsiCdRom::eject`; Akiko and the CDTV
+drop the image) closes the drive and empties the cache, so the host can
+eject the real disc; a later read reopens the drive and fails unless its
+table of contents is unchanged. A save state stores the drive name and
+the layout (`CdImageState::Host`) and refuses to resume on a different
+disc.
+
 ## RTC (`rtc.rs`)
 
 A four-bit battery clock at `$DC0000`, present on machines configured with

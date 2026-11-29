@@ -541,6 +541,9 @@ pub enum LauncherField {
     Filesys3ReadOnly,
     // CD
     CdImage,
+    /// A host CD/DVD drive in place of the image: Off, or one of the drives
+    /// `crate::cdrom::host::list_drives` finds when the row is stepped.
+    CdHostDrive,
     CdInsertDelay,
     Cd32Nvram,
     // WHDLoad direct boot (the Storage tab's WHDLoad sub-page)
@@ -1054,8 +1057,9 @@ pub(super) const BOOTPRI_ROWS: [Row; 21] = [
     row(F::CopperhfUnit5Boot, "copperhf unit 5", Bootpri),
     row(F::CopperhfUnit6Boot, "copperhf unit 6", Bootpri),
 ];
-pub(super) const CD_ROWS: [Row; 3] = [
+pub(super) const CD_ROWS: [Row; 4] = [
     row(F::CdImage, "CD image", PathRow),
+    row(F::CdHostDrive, "Host CD drive", Cycle),
     row(F::CdInsertDelay, "Insert delay", Cycle),
     row(F::Cd32Nvram, "CD32 NVRAM", PathRow),
 ];

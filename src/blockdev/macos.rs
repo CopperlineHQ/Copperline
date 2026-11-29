@@ -121,6 +121,21 @@ unsafe extern "C" {
     ) -> kern_return_t;
     // CoreFoundation's `Boolean` again, not Rust's bool.
     fn IOObjectConformsTo(object: io_object_t, class_name: *const libc::c_char) -> u8;
+    fn IOBSDNameMatching(
+        port: mach_port_t,
+        options: u32,
+        bsd_name: *const libc::c_char,
+    ) -> CFMutableDictionaryRef;
+    fn IOServiceGetMatchingService(
+        port: mach_port_t,
+        matching: CFMutableDictionaryRef,
+    ) -> io_object_t;
+    fn IORegistryEntryCreateIterator(
+        entry: io_registry_entry_t,
+        plane: *const libc::c_char,
+        options: u32,
+        iterator: *mut io_iterator_t,
+    ) -> kern_return_t;
 }
 
 #[link(name = "CoreFoundation", kind = "framework")]
@@ -616,6 +631,12 @@ fn describe(media: io_registry_entry_t, mounts: &[(String, String)]) -> Option<H
     if !dict_bool(dict, "Whole").unwrap_or(false) {
         return None;
     }
+    // A disc in an optical drive is a CD for the guest, not a hard disk:
+    // `--list-cd-drives` and the CD slots take it (src/cdrom/host.rs), as
+    // Linux leaves `sr*` and Windows its CD-ROM drives out of this list.
+    if is_optical_media(media) {
+        return None;
+    }
     let id = dict_string(dict, "BSD Name")?;
     let size_bytes = dict_number(dict, "Size").unwrap_or(0) as u64;
     if size_bytes == 0 {
@@ -661,6 +682,116 @@ fn describe(media: io_registry_entry_t, mounts: &[(String, String)]) -> Option<H
         // one down to the hardware it lives on.
         safety: Safety::Offerable,
     })
+}
+
+/// The registry classes of the media an optical drive presents.
+const OPTICAL_MEDIA_CLASSES: [&str; 3] = ["IOCDMedia", "IODVDMedia", "IOBDMedia"];
+
+fn is_optical_media(media: io_registry_entry_t) -> bool {
+    OPTICAL_MEDIA_CLASSES.iter().any(|class| {
+        CString::new(*class).is_ok_and(|c| unsafe { IOObjectConformsTo(media, c.as_ptr()) } != 0)
+    })
+}
+
+/// Whether `bsd_name` (`disk4`) is the whole medium of a disc in an
+/// optical drive, for the host CD backend (src/cdrom/host/macos.rs).
+pub(crate) fn is_optical_disc(bsd_name: &str) -> bool {
+    let Ok(name) = CString::new(bsd_name) else {
+        return false;
+    };
+    // IOServiceGetMatchingService consumes the dictionary reference.
+    let matching = unsafe { IOBSDNameMatching(kIOMainPortDefault, 0, name.as_ptr()) };
+    if matching.is_null() {
+        return false;
+    }
+    let media = IoOwned(unsafe { IOServiceGetMatchingService(kIOMainPortDefault, matching) });
+    if media.0 == 0 || !is_optical_media(media.0) {
+        return false;
+    }
+    let mut raw: CFMutableDictionaryRef = std::ptr::null_mut();
+    let rc = unsafe { IORegistryEntryCreateCFProperties(media.0, &mut raw, std::ptr::null(), 0) };
+    if rc != KERN_SUCCESS || raw.is_null() {
+        return false;
+    }
+    let properties = CfOwned(raw.cast_const());
+    dict_bool(properties.0, "Whole").unwrap_or(false)
+}
+
+/// The host's optical drives, each with the BSD name of the disc in it
+/// (`None` with the tray empty: the node only exists while a disc does) and
+/// its vendor and product names. Like [`list_devices`], this opens nothing.
+pub(crate) fn optical_drives() -> Result<Vec<(Option<String>, String)>> {
+    // DVD and Blu-ray drives are subclasses of the CD one.
+    let matching = unsafe {
+        let class = CString::new("IOCDBlockStorageDevice").expect("literal has no NUL");
+        IOServiceMatching(class.as_ptr())
+    };
+    if matching.is_null() {
+        anyhow::bail!("IOServiceMatching(IOCDBlockStorageDevice) returned nothing");
+    }
+    let mut iterator: io_iterator_t = 0;
+    let rc = unsafe { IOServiceGetMatchingServices(kIOMainPortDefault, matching, &mut iterator) };
+    if rc != KERN_SUCCESS {
+        anyhow::bail!("IOServiceGetMatchingServices failed: {rc}");
+    }
+    let iterator = IoOwned(iterator);
+    let mut drives = Vec::new();
+    loop {
+        let drive = unsafe { IOIteratorNext(iterator.0) };
+        if drive == 0 {
+            break;
+        }
+        let drive = IoOwned(drive);
+        let description = ["Vendor Name", "Product Name"]
+            .iter()
+            .filter_map(|key| inherited_dict_string(drive.0, "Device Characteristics", key))
+            .collect::<Vec<_>>()
+            .join(" ");
+        drives.push((disc_under(drive.0), description));
+    }
+    Ok(drives)
+}
+
+/// The BSD name of the whole optical medium below `drive`, if a disc is in.
+fn disc_under(drive: io_registry_entry_t) -> Option<String> {
+    let plane = CString::new("IOService").ok()?;
+    let mut iterator: io_iterator_t = 0;
+    // `kIORegistryIterateRecursively`: the media hangs off the drive's
+    // block-storage driver, a generation down.
+    let rc = unsafe { IORegistryEntryCreateIterator(drive, plane.as_ptr(), 1, &mut iterator) };
+    if rc != KERN_SUCCESS {
+        return None;
+    }
+    let iterator = IoOwned(iterator);
+    loop {
+        let entry = unsafe { IOIteratorNext(iterator.0) };
+        if entry == 0 {
+            return None;
+        }
+        let entry = IoOwned(entry);
+        if is_optical_media(entry.0) {
+            if let Some(name) = own_string(entry.0, "BSD Name") {
+                if is_optical_disc(&name) {
+                    return Some(name);
+                }
+            }
+        }
+    }
+}
+
+/// Open a disc's raw node read-only, through `authopen`'s prompt when the
+/// node or the privacy check refuses a direct open (see [`take_disks`]).
+/// Not `O_EXCL`: the host keeps the disc's volume mounted beside the guest,
+/// which is harmless on media neither side can write.
+pub(crate) fn open_read_only(path: &str) -> Result<std::fs::File> {
+    match direct_open(path, libc::O_RDONLY) {
+        Ok(file) => Ok(file),
+        Err(error) if matches!(error.raw_os_error(), Some(libc::EPERM) | Some(libc::EACCES)) => {
+            authopen(path, libc::O_RDONLY, None)
+                .with_context(|| format!("{path}: opening the disc ({error})"))
+        }
+        Err(error) => Err(error).with_context(|| format!("opening {path}")),
+    }
 }
 
 /// Take a disk away from the host so the guest can have it exclusively.

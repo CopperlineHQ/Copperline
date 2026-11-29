@@ -6321,6 +6321,17 @@ impl Bus {
         })
     }
 
+    /// The host CD/DVD drive the machine's disc is in (`D:`, `/dev/sr0`),
+    /// when the disc is a real one rather than an image.
+    pub fn cd_host_drive(&self) -> Option<&str> {
+        self.cdtv
+            .as_ref()
+            .and_then(crate::cdtv::CdtvController::disc_ref)
+            .or_else(|| self.akiko.as_ref().and_then(crate::akiko::Akiko::disc_ref))
+            .or_else(|| self.scsi_cd_ref().and_then(crate::scsi::ScsiCdRom::disc))
+            .and_then(crate::cdrom::CdImage::host_drive)
+    }
+
     /// Whether a disc is mounted (or waiting in the tray).
     pub fn cd_disc_inserted(&self) -> bool {
         self.cdtv

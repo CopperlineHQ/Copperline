@@ -1394,7 +1394,13 @@ pub const BOOT_PRI_NEVER: i8 = -128;
 /// (`createhd`) as well as CDs (`createcd`). A `.chd` is read to see which
 /// it holds; one that cannot be read (not there yet, say) keeps counting
 /// as a CD, so the open that follows reports the real problem.
+///
+/// A host optical drive (`D:`, `/dev/sr0`, `/dev/disk4`: see
+/// [`crate::cdrom::host`]) counts too, so any CD slot takes a real disc.
 pub fn is_cd_image_path(path: &std::path::Path) -> bool {
+    if crate::cdrom::host::is_host_drive(path) {
+        return true;
+    }
     let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
         return false;
     };

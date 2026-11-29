@@ -2989,7 +2989,8 @@ emulated time (as if the drive's analogue output were cabled to the
 machine), the sub-channel reports the live playback position, and the
 debugger's Audio tab shows the stream on its CD-DA row with the play
 state, track, and position. Discs swap at runtime like CDTV/CD32 media:
-the status bar's CD load/eject buttons, dropping a `.cue`/`.iso`/`.nrg`/`.chd`
+the status bar's CD load/eject buttons, the menu's **CD Drive** category (a
+disc in a host drive), dropping a `.cue`/`.iso`/`.nrg`/`.chd`
 on the window, the scheduled `--insert-cd-after SECS PATH` flag, or the
 control protocol's `media.cd.insert` all eject the current disc, run the
 tray for a second of emulated time, and mount the new one with a
@@ -3659,7 +3660,10 @@ insert_delay = 0.0        # emulated seconds after power-on to insert
 `image` takes a cue sheet, a bare `.iso` (single data track), a Nero
 `.nrg`, or a `.chd` -- MAME's compressed CHD CD format (v5, as chdman's
 `createcd` writes: LZMA/Deflate/FLAC-compressed hunks with data and audio
-tracks).
+tracks). It also takes one of the host's CD or DVD drives, named as the host
+names it (`D:`, `/dev/sr0`, `/dev/disk4`), to play the real disc in it; see
+[Host CD and DVD drives](host-cd.md). The same goes for a CD slot on
+`[scsi]`, `[ide]` or `[lide]`, and for `--insert-cd-after`.
 The disc mounts on the machine's CD controller: Akiko on CD32, the DMAC on
 CDTV.
 

@@ -15,7 +15,9 @@
 //! sectors, no cue sheet) loads as a single-track data disc, and a `.chd`
 //! loads through the compressed CHD backend in the `chd` child module. Nero
 //! `.nrg` images use their footer's CUE/DAO or ETN layout to address the same
-//! plain-file extent backend.
+//! plain-file extent backend. A host CD/DVD drive (`D:`, `/dev/sr0`,
+//! `/dev/disk4`) stands in for an image anywhere one is taken: the `host`
+//! child module reads the disc in it.
 
 use anyhow::{bail, Context, Result};
 use std::fs::File;
@@ -24,6 +26,7 @@ use std::path::{Path, PathBuf};
 
 mod audio;
 mod chd;
+pub mod host;
 #[cfg(feature = "cd-mp3")]
 mod mp3;
 mod nrg;
@@ -68,7 +71,7 @@ impl TrackKind {
     }
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CdTrack {
     pub number: u8,
     pub kind: TrackKind,
@@ -124,11 +127,13 @@ pub struct CdImage {
 }
 
 /// Sector storage behind a `CdImage`: cue sheet files (or a bare ISO)
-/// addressed by extent, or a compressed CHD hunk store.
+/// addressed by extent, a compressed CHD hunk store, or the disc in a host
+/// optical drive.
 #[derive(Debug)]
 enum Backend {
     Bin(BinBackend),
     Chd(Box<chd::ChdImage>),
+    Host(Box<host::HostCd>),
 }
 
 /// The plain-file backend shared by cue sheets and bare ISO images.
@@ -313,6 +318,15 @@ enum CdImageState {
         #[serde(default)]
         fault: Box<crate::diskfault::FaultPolicySet>,
     },
+    /// A host drive is reopened by name, and the layout recorded here is
+    /// what proves the disc in it now is the one the state was saved with.
+    Host {
+        drive: String,
+        tracks: Vec<CdTrack>,
+        total_sectors: u32,
+        #[serde(default)]
+        fault: Box<crate::diskfault::FaultPolicySet>,
+    },
 }
 
 impl serde::Serialize for CdImage {
@@ -338,6 +352,12 @@ impl serde::Serialize for CdImage {
             },
             Backend::Chd(chd) => CdImageState::Chd {
                 path: state_path(chd.path(), false).map_err(serde::ser::Error::custom)?,
+                fault: self.fault.clone(),
+            },
+            Backend::Host(drive) => CdImageState::Host {
+                drive: drive.name().to_string(),
+                tracks: self.tracks.clone(),
+                total_sectors: self.total_sectors,
                 fault: self.fault.clone(),
             },
         }
@@ -412,6 +432,27 @@ impl<'de> serde::Deserialize<'de> for CdImage {
                         path.display()
                     ))
                 }),
+            CdImageState::Host {
+                drive,
+                tracks,
+                total_sectors,
+                fault,
+            } => {
+                crate::hostbind::restored(crate::hostbind::Kind::Cd, Path::new(&drive));
+                Self::load_host(&drive)
+                    .and_then(|mut image| {
+                        host::check_same_disc(
+                            &drive,
+                            (&tracks, total_sectors),
+                            (&image.tracks, image.total_sectors),
+                        )?;
+                        image.fault = fault;
+                        Ok(image)
+                    })
+                    .map_err(|e| {
+                        serde::de::Error::custom(format!("reopening CD drive {drive}: {e:#}"))
+                    })
+            }
         }
     }
 }
@@ -435,8 +476,19 @@ struct RawTrack {
 
 impl CdImage {
     /// Load a CD image: a cue sheet (with its BINARY/WAVE/MP3 files), a
-    /// bare `.iso` data image, a Nero `.nrg`, or a `.chd`.
+    /// bare `.iso` data image, a Nero `.nrg`, or a `.chd` -- or the disc in
+    /// the host optical drive `path` names (see [`host`]).
     pub fn load(path: &Path) -> Result<Self> {
+        if let Some(drive) = host::drive_name(path) {
+            return Self::load_host(&drive);
+        }
+        if host::names_a_device(path) {
+            bail!(
+                "{} is not a CD or DVD drive with a disc in it \
+                 (`copperline --list-cd-drives` lists the host's drives)",
+                path.display()
+            );
+        }
         let ext = path.extension().and_then(|e| e.to_str());
         if ext.is_some_and(|e| e.eq_ignore_ascii_case("chd")) {
             Self::load_chd(path)
@@ -447,6 +499,18 @@ impl CdImage {
         } else {
             Self::load_cue(path)
         }
+    }
+
+    /// Open the disc in the host optical drive `drive` (as
+    /// [`host::drive_name`] gives it).
+    fn load_host(drive: &str) -> Result<Self> {
+        let (backend, tracks, total_sectors) = host::HostCd::open(drive)?;
+        Ok(Self {
+            tracks,
+            total_sectors,
+            backend: Backend::Host(Box::new(backend)),
+            fault: Box::new(crate::diskfault::FaultPolicySet::default()),
+        })
     }
 
     /// Load a CHD (MAME "Compressed Hunks of Data") CD image.
@@ -843,6 +907,7 @@ impl CdImage {
         match &self.backend {
             Backend::Bin(bin) => bin.extent_for_sector(sector).map(|e| e.kind),
             Backend::Chd(chd) => chd.sector_kind(sector),
+            Backend::Host(drive) => drive.sector_kind(sector),
         }
     }
 
@@ -852,6 +917,7 @@ impl CdImage {
         match &mut self.backend {
             Backend::Bin(bin) => bin.read_payload(sector, buf),
             Backend::Chd(chd) => chd.read_payload(sector, buf),
+            Backend::Host(drive) => drive.read_payload(sector, buf),
         }
     }
 
@@ -989,6 +1055,9 @@ impl CdImage {
         let stored = match &mut self.backend {
             Backend::Bin(bin) => bin.read_subcode(sector),
             Backend::Chd(chd) => chd.read_subcode(sector),
+            // Not read from the drive: Q is regenerated from the TOC, which
+            // is what the drive's own Q says anyway, and R-W is blank.
+            Backend::Host(_) => None,
         };
         match stored {
             Some(frame) => subcode::with_position(frame, &self.tracks, sector),
@@ -1007,6 +1076,7 @@ impl CdImage {
                         .any(|e| matches!(e.storage, Storage::SourceWithSubcode { .. }))
             }
             Backend::Chd(chd) => chd.has_raw_subcode(),
+            Backend::Host(_) => false,
         }
     }
 
@@ -1353,6 +1423,26 @@ impl CdImage {
                 .chain(bin.subcode.iter().map(|sub| sub.path.clone()))
                 .collect(),
             Backend::Chd(chd) => vec![chd.path().to_path_buf()],
+            Backend::Host(drive) => vec![PathBuf::from(drive.name())],
+        }
+    }
+
+    /// The host drive this disc is in, when it is a real disc rather than an
+    /// image.
+    pub fn host_drive(&self) -> Option<&str> {
+        match &self.backend {
+            Backend::Host(drive) => Some(drive.name()),
+            Backend::Bin(_) | Backend::Chd(_) => None,
+        }
+    }
+
+    /// The emulated drive's tray has opened: a disc in a host drive lets the
+    /// drive go, so the host can eject it, and is opened again (the same
+    /// disc, or an error) only if it is read again. An image holds nothing
+    /// anybody else wants.
+    pub fn release_host_drive(&self) {
+        if let Backend::Host(drive) = &self.backend {
+            drive.release();
         }
     }
 }

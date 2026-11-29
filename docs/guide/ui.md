@@ -745,6 +745,18 @@ a `~` if it is wider than the list), or a greyed *None*.
 See the `[pcmcia]` section of [Configuration](configuration.md) for
 boot-time cards, SRAM cards, real card readers, and the fast-RAM rule.
 
+### CD Drive
+
+Offered on a machine with a CD drive (a CDTV, a CD32, or a CD-ROM drive on
+SCSI or IDE), when the host has a CD or DVD drive of its own. Each of the
+host's drives is a row, marked when its disc is the one in the machine and
+greyed when it has no disc in it. Picking one ejects the current disc and
+puts the host drive's disc in, with the same tray time and media-change
+notice an image swap has. **Eject Disc** takes the disc out and lets the
+host drive go, so the host can eject the real disc (greyed with no disc
+in). Image files still load from the status bar's CD button. See
+[Host CD and DVD drives](host-cd.md).
+
 ### Recording
 
 - **Record Toaster Program** (shown only when a video-slot card with outputs
@@ -906,7 +918,9 @@ The layout is:
     unit can likewise be a CD image, attaching a SCSI CD-ROM drive. A block
     of buttons at the top links to eight sub-pages, each with a **< Back**
     button in that block that returns to Storage:
-    - **CD**: image, insert delay, and CD32 NVRAM.
+    - **CD**: image, host CD drive (in place of the image: steps through
+      *Off* and the host's CD/DVD drives, see
+      [Host CD and DVD drives](host-cd.md)), insert delay, and CD32 NVRAM.
     - **Host Folder**: host directories served live as AmigaDOS volumes --
       up to four mounts, each with a boot priority and a
       read-write/read-only **Access** field. The config file itself takes up
@@ -1473,7 +1487,8 @@ not silently mixed in. Three caveats:
   treat a state as a CPU/chipset snapshot, not a disk backup. In-memory
   volumes (directory-as-HDD) and floppy images are embedded whole.
 - CD images are likewise reopened by path; keep the cue sheet and its
-  files (or the CHD) where they were.
+  files (or the CHD) where they were. A disc in a host CD drive is reopened
+  from the same drive, and the load fails if a different disc is in it.
 
 Because a state restores the machine it was saved on, it also restores that
 machine's connections to the host: the image paths above, any `[[filesys]]`

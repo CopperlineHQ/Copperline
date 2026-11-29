@@ -226,6 +226,8 @@ pub struct CliArgs {
     /// `--list-net-interfaces`: print adapters usable for bridging and exit.
     pub list_net_interfaces: bool,
     pub list_disks: bool,
+    /// `--list-cd-drives`: print the host's CD/DVD drives and exit.
+    pub list_cd_drives: bool,
     /// The privileged half of the host-disk opener, and everything the
     /// unprivileged half wrote for it. What the words mean is private to those
     /// two halves and differs by host -- Windows names a process and a file to
@@ -547,6 +549,7 @@ where
     let mut list_monitors = false;
     let mut list_net_interfaces = false;
     let mut list_disks = false;
+    let mut list_cd_drives = false;
     // Only the hosts with a privileged half of their own ever fill this in;
     // macOS has `authopen` and needs none.
     #[cfg_attr(not(any(windows, target_os = "linux")), allow(unused_mut))]
@@ -582,6 +585,9 @@ where
             }
             "--list-disks" => {
                 list_disks = true;
+            }
+            "--list-cd-drives" => {
+                list_cd_drives = true;
             }
             "--list-drive-profiles" => {
                 list_drive_profiles = true;
@@ -2109,6 +2115,7 @@ where
         list_monitors,
         list_net_interfaces,
         list_disks,
+        list_cd_drives,
         host_disk_broker,
         net_helper_action,
         list_sampler_inputs,
@@ -2389,6 +2396,8 @@ fn help_text() -> String {
          --list-net-interfaces          list adapters usable for bridged Ethernet and exit\n  \
          --list-disks                   list the host disks that can be given to a machine,\n  \
          \x20                            and exit\n  \
+         --list-cd-drives               list the host CD/DVD drives, named as a CD image\n  \
+         \x20                            ([cd] image, a CD slot, --insert-cd-after), and exit\n  \
          --list-drive-profiles          list the built-in hard-drive profiles (for timing /\n  \
          \x20                            --hd-timing) and exit\n  \
          --install-net-helper           install Linux bridge helper (CAP_NET_RAW only)\n  \
