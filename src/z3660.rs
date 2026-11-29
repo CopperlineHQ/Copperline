@@ -98,6 +98,21 @@ fn colormode_bpp(colormode: u32) -> Option<u32> {
     }
 }
 
+/// The pixel the firmware stores for a 32-bit colour word the 68k wrote (a
+/// mailbox rgb[] pen or a P2D colour-table entry), right-justified as
+/// `px_put` takes it. The firmware never byteswaps these words, so the
+/// little-endian ARM's stores pick guest bytes by position: at 8 bits its
+/// `fg >> 24` is the word's last byte, at 16 bits a halfword store writes
+/// the first two bytes, and at 32 bits a word store writes all four, each
+/// in guest order.
+fn colour_word_pixel(word: u32, bpp: usize) -> u32 {
+    if bpp == 2 {
+        word >> 16
+    } else {
+        word
+    }
+}
+
 /// Apply a planar-blit function bitwise. `func` is the low nibble of the minterm
 /// the P96 BlitPlanar hooks pass down: a truth table indexed by
 /// (src << 1) | dst, so 12 is SRC, 3 is NOTSRC, 8 is AND, 14 is OR, 6 is EOR
@@ -313,11 +328,13 @@ impl Z3660 {
     // the doorbell write, which is faithful: the real board holds the CPU in
     // bus wait states while the ARM services the register.
     //
-    // Byte-order note: GFXData fields are written by the 68k and read
-    // byteswapped by the little-endian ARM, whose "fg >> 24" is therefore the
-    // guest value's LOW byte, and whose pixel stores land in guest byte
-    // order. This executor works directly in guest byte order: the 8-bit pen
-    // is `rgb & 0xFF`, wider pixels are stored big-endian.
+    // Byte-order note: dma_rtg.c byteswaps the GFXData coordinates, pitches
+    // and offsets for the little-endian ARM but never the rgb[] pens, which
+    // the ARM therefore reads in reversed byte order; the P2D colour table is
+    // read the same way. This executor works directly in guest byte order:
+    // pixels are stored big-endian, and `colour_word_pixel` picks the bytes
+    // of a colour word the firmware's store would (the last byte at 8 bits,
+    // the first two at 16, all four at 32).
     //
     // Pitch quirk: fill/copy/invert/line pass pitch[0] in longwords
     // (BytesPerRow >> 2); template/pattern pass raw BytesPerRow (the
@@ -430,6 +447,9 @@ impl Z3660 {
             Some(b) => b as usize,
             None => return,
         };
+        // The drawing pens as the pixels the firmware stores. OP_SPRITE_COLOR
+        // reads rgb0 itself, whose bytes are B,G,R,0 at every depth.
+        let (fg, bg) = (colour_word_pixel(rgb0, bpp), colour_word_pixel(rgb1, bpp));
 
         match op {
             OP_FILLRECT => {
@@ -442,10 +462,10 @@ impl Z3660 {
                         let at = row + x * bpp;
                         if bpp == 1 && mask != 0xFF {
                             let d = self.px_get(at, 1) as u8;
-                            let v = (d & !mask) | (rgb0 as u8 & mask);
+                            let v = (d & !mask) | (fg as u8 & mask);
                             self.px_put(at, 1, u32::from(v));
                         } else {
-                            self.px_put(at, bpp, rgb0);
+                            self.px_put(at, bpp, fg);
                         }
                     }
                 }
@@ -578,9 +598,9 @@ impl Z3660 {
                                 self.px_put(at, bpp, v);
                             }
                             (2, false) => {}
-                            (_, true) => self.px_put_masked(at, bpp, rgb0, mask),
+                            (_, true) => self.px_put_masked(at, bpp, fg, mask),
                             (_, false) if dm != JAM1 => {
-                                self.px_put_masked(at, bpp, rgb1, mask);
+                                self.px_put_masked(at, bpp, bg, mask);
                             }
                             _ => {}
                         }
@@ -637,7 +657,7 @@ impl Z3660 {
                         };
                         z.px_put(at, bpp, v);
                     } else {
-                        let pen = if pattern & bit != 0 { rgb0 } else { rgb1 };
+                        let pen = if pattern & bit != 0 { fg } else { bg };
                         z.px_put_masked(at, bpp, pen, mask);
                     }
                 };
@@ -715,6 +735,10 @@ impl Z3660 {
                     pen
                 };
                 let at_of = |y: usize, x: usize| dst + (dyr + y) * dpitch + (dxr + x) * dbpp;
+                // P2D's pixel for a pen: the firmware reads the colour-table
+                // entry as an unswapped word, like the mailbox pens.
+                let entry_of =
+                    |z: &Self, pen: usize| colour_word_pixel(z.px_get(pal + 4 * pen, 4), bpp);
 
                 // Both the op and the blit function are fixed for the whole
                 // blit, so each combination we special-case gets its own loop
@@ -743,7 +767,7 @@ impl Z3660 {
                     for y in 0..h {
                         for x in 0..w {
                             let (pen, at) = (pen_of(self, y, x), at_of(y, x));
-                            let col = self.px_get(pal + 4 * pen, 4);
+                            let col = entry_of(self, pen);
                             self.px_put(at, bpp, col);
                         }
                     }
@@ -755,7 +779,7 @@ impl Z3660 {
                     for y in 0..h {
                         for x in 0..w {
                             let (pen, at) = (pen_of(self, y, x), at_of(y, x));
-                            let col = self.px_get(pal + 4 * (pen ^ 0xFF), 4);
+                            let col = entry_of(self, pen ^ 0xFF);
                             self.px_put(at, bpp, col);
                         }
                     }
@@ -763,7 +787,7 @@ impl Z3660 {
                     for y in 0..h {
                         for x in 0..w {
                             let (pen, at) = (pen_of(self, y, x), at_of(y, x));
-                            let col = self.px_get(pal + 4 * pen, 4);
+                            let col = entry_of(self, pen);
                             let v = minterm_apply(func, col, self.px_get(at, bpp));
                             self.px_put(at, bpp, v);
                         }
@@ -1667,6 +1691,96 @@ mod exec_tests {
         assert_eq!(&z.vram[v..v + 6], &[7, 7, 7, 7, 0, 0]);
     }
 
+    /// The firmware never byteswaps a pen word, so each depth takes its pixel
+    /// from a fixed part of it: the last byte at 8 bits, the first two bytes
+    /// at 16 (565 and 15-bit alike), all four at 32.
+    #[test]
+    fn fillrect_pen_bytes_follow_the_unswapped_word_at_each_depth() {
+        let v = VRAM_OFFSET as usize;
+        for (colormode, want) in [
+            (0u8, &[0x78u8][..]),
+            (1, &[0x12, 0x34]),
+            (3, &[0x12, 0x34]),
+            (2, &[0x12, 0x34, 0x56, 0x78]),
+        ] {
+            let (mut z, mut m) = (Z3660::new(), mem());
+            // One pixel at (0,0) of a 16-byte row.
+            gfxdata(
+                &mut z,
+                0,
+                0,
+                0x1234_5678,
+                0,
+                [0, 1, 0],
+                [0, 1, 0],
+                0,
+                [4, 0],
+                colormode,
+                0,
+                0xFF,
+                0,
+            );
+            ring(&mut z, &mut m, 2);
+            let n = want.len();
+            assert_eq!(&z.vram[v..v + n], want, "colormode {colormode}");
+            assert_eq!(z.vram[v + n], 0, "colormode {colormode}: one pixel only");
+        }
+    }
+
+    /// At 16 bits a template and a line also take both pens from the first
+    /// two bytes of rgb[0]/rgb[1], where a driver sending `c << 16` puts the
+    /// pixel; the last two bytes are ignored.
+    #[test]
+    fn template_and_line_take_16bit_pens_from_the_first_two_bytes() {
+        let v = VRAM_OFFSET as usize;
+        let g = GFXDATA_OFFSET;
+        let (fg, bg) = (0xF800_1111u32, 0x07E0_2222u32);
+        let want = [0xF8, 0x00, 0x07, 0xE0, 0xF8, 0x00, 0x07, 0xE0];
+
+        // JAM2 template, one row of bits 1010 staged at 0x1000: pitch[0] is
+        // the raw 16-byte destination row here, pitch[1] the template row.
+        let (mut z, mut m) = (Z3660::new(), mem());
+        z.vram[v + 0x1000] = 0xA0;
+        gfxdata(
+            &mut z,
+            0,
+            0x1000,
+            fg,
+            bg,
+            [0, 4, 0],
+            [0, 1, 0],
+            0,
+            [16, 1],
+            1,
+            1,
+            0xFF,
+            0,
+        );
+        ring(&mut z, &mut m, 5);
+        assert_eq!(&z.vram[v..v + 8], &want, "template");
+
+        // JAM2 line of four pixels from (0,0), pattern 1010 in user[1].
+        let (mut z, mut m) = (Z3660::new(), mem());
+        gfxdata(
+            &mut z,
+            0,
+            0,
+            fg,
+            bg,
+            [0, 3, 0],
+            [0, 0, 0],
+            0,
+            [4, 0],
+            1,
+            1,
+            0xFF,
+            0,
+        );
+        z.vram[g + 0x22..g + 0x24].copy_from_slice(&0xA000u16.to_be_bytes());
+        ring(&mut z, &mut m, 1);
+        assert_eq!(&z.vram[v..v + 8], &want, "line");
+    }
+
     /// P2C decodes staged bitplanes to pens; P2D looks the pens up in the
     /// staged destination-format CLUT.
     #[test]
@@ -1703,8 +1817,11 @@ mod exec_tests {
         assert_eq!(&z.vram[v..v + 4], &[1, 3, 0, 0]);
 
         // P2D to a 16-bit row at (0,4): CLUT staged at 0x2000, planes
-        // follow at +1024; pen 3 = 0xB67D.
-        z.vram[v + 0x2000 + 4 * 3 + 2..v + 0x2000 + 4 * 3 + 4].copy_from_slice(&[0xB6, 0x7D]);
+        // follow at +1024; pen 3 = 0xB67D, in the entry's first two bytes
+        // where the firmware's halfword store takes it. The last two bytes
+        // are left non-zero to show they are not the pixel.
+        z.vram[v + 0x2000 + 4 * 3..v + 0x2000 + 4 * 3 + 4]
+            .copy_from_slice(&[0xB6, 0x7D, 0x11, 0x22]);
         z.vram[v + 0x2400] = 0xC0;
         z.vram[v + 0x2401] = 0x40;
         gfxdata(
@@ -1724,7 +1841,7 @@ mod exec_tests {
         );
         z.vram[g + 0x22..g + 0x24].copy_from_slice(&2u16.to_be_bytes());
         ring(&mut z, &mut m, 8);
-        // Pixel 0 = pen 1 (CLUT entry 0), pixel 1 = pen 3 = 0xB67D.
+        // Pixel 0 = pen 1 (whose entry is zero), pixel 1 = pen 3 = 0xB67D.
         assert_eq!(&z.vram[v + 0x100..v + 0x104], &[0x00, 0x00, 0xB6, 0x7D]);
     }
 
@@ -1782,8 +1899,8 @@ mod exec_tests {
         // CLUT at 0x2000 with the planes at +1024, decoding to pens 1 and 3.
         // Only the entries the complemented pens select are filled in, so a
         // lookup by the pen itself reads zero.
-        z.vram[v + 0x2000 + 4 * 0xFE + 2..v + 0x2000 + 4 * 0xFE + 4].copy_from_slice(&[0x12, 0x34]);
-        z.vram[v + 0x2000 + 4 * 0xFC + 2..v + 0x2000 + 4 * 0xFC + 4].copy_from_slice(&[0x56, 0x78]);
+        z.vram[v + 0x2000 + 4 * 0xFE..v + 0x2000 + 4 * 0xFE + 2].copy_from_slice(&[0x12, 0x34]);
+        z.vram[v + 0x2000 + 4 * 0xFC..v + 0x2000 + 4 * 0xFC + 2].copy_from_slice(&[0x56, 0x78]);
         z.vram[v + 0x2400] = 0xC0;
         z.vram[v + 0x2401] = 0x40;
         gfxdata(
