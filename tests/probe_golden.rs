@@ -676,11 +676,18 @@ probe_tests! {
     // FS-UAE-verified band by band.
     golden_ddfprobe_agafold => probe_aga("ddfprobe-agafold", "ddfprobe-agafold.bin", 16.0);
     // The fold boundary as a function of the DDFSTRT phase on the 64-bit
-    // fetch: the boundary saturates past the top of the tap range instead
-    // of wrapping (the SANITY Roots II AGA swirl/kaleidoscope regression
+    // fetch: a data arrival exactly one gulp past the grid renders every
+    // tap linearly (the SANITY Roots II AGA swirl/kaleidoscope regression
     // class, issue #371), and an on-grid start folds from the pipeline
     // alone; FS-UAE-verified band by band.
     golden_ddfprobe_agafold2 => probe_aga("ddfprobe-agafold2", "ddfprobe-agafold2.bin", 16.0);
+    // A data arrival more than one gulp past the grid wraps the boundary:
+    // the taps below it wait one cell more and sit one gulp right of the
+    // rest, on 32- and 64-bit lo-res fetches (the Turrican 2 AGA
+    // right-edge scroll glitch class, issue #1024: DDFSTRT $2C, boundary
+    // 8, pointer stepped on the tap 8 -> 6 frame); vAmiga-verified band by
+    // band.
+    golden_ddfprobe_agafold4 => probe_aga("ddfprobe-agafold4", "ddfprobe-agafold4.bin", 16.0);
     // A DDFSTRT below the hardwired $18 start only latches BPHSTART on
     // Alice; the run starts at SHW $18, so the fold phase is the $18 one and
     // every tap renders linearly (the Skeleton Krew CD32 scroll-jump

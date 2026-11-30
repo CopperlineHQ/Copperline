@@ -11,13 +11,15 @@
 ; (delay T) or one full gulp left (delay T - 64)? Denise's reload
 ; comparator runs on the ABSOLUTE hpos gulp grid (WinUAE cycle-exact
 ; delay_cycles model), so the fold boundary is the data-arrival distance
-; past the grid point, 2*P + 16 px, saturating (NOT wrapping) at the top
-; of the tap range -- not the last-earliness window (64 - 2*P) the first
-; agafold model used: phase 24 or 28 -> boundary past 63 -> no folds at
-; all (the demo's taps render linearly, matching real hardware), an
-; on-grid start folds from the 16-px pipeline alone, while the
-; FS-UAE-verified AB2 map (32-px gulps, phase 4 -> boundary 24) is
-; reproduced by both models and cannot separate them.
+; past the grid point, 2*P + 16 px -- not the last-earliness window
+; (64 - 2*P) the first agafold model used: phase 24 -> arrival exactly
+; one gulp past -> no folds at all (the demo's taps render linearly,
+; matching real hardware), an on-grid start folds from the 16-px
+; pipeline alone, while the FS-UAE-verified AB2 map (32-px gulps, phase
+; 4 -> boundary 24) is reproduced by both models and cannot separate
+; them. Past one gulp the boundary wraps (phase 28 -> 72 - 64 = 8): the
+; taps below it sit one gulp right. This probe's phase-28 taps are all
+; at or past 8, so ddfprobe-agafold4 pins the wrap instead.
 ;
 ; 16 bands of 8 lines; every line re-writes DDFSTRT, BPLCON1 and BPL1PT,
 ; so the mid-row marker x per band IS the placement map. DDFSTOP $90 and
@@ -27,7 +29,7 @@
 ; FS-UAE-verified (WinUAE core, A1200/KS3.1, 2026-08-03): all 16 band
 ; positions match Copperline's render exactly. Relative map from band 0
 ; in raw px: +30,+32,+34,+94,+96,+126 (bands 1-6, phase 24: linear),
-; +78,+110,+112 (bands 7-9, phase 28: linear -- the boundary saturates),
+; +78,+110,+112 (bands 7-9, phase 28: linear, past the wrapped boundary),
 ; +16,-16 (bands 10/13, on-grid: tap 8 linear, tap 56 folded),
 ; -16,-32 (bands 11/12), -10,-18 (bands 14/15).
 ; Re-verified 2026-08-27 on vAmiga 5.0b1's new A1200_2MB AGA setup: every

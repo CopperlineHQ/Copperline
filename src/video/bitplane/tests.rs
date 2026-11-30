@@ -6897,17 +6897,18 @@ fn wide_fmode_scroll_folds_into_the_early_masked_fetch_start() {
 }
 
 #[test]
-fn wide_fmode_fold_boundary_saturates_past_the_tap_range() {
+fn wide_fmode_fold_arrival_one_gulp_past_renders_linearly() {
     // SANITY Roots II AGA's swirl and kaleidoscope screens (issue #371):
     // lo-res 64-bit fetch (FMODE=3, 32-cck unit, 64-px gulps) with DDFSTRT
     // $58 or $38, both 24 cck past the unit grid. The 48 px of earliness
-    // plus the 16-px fetch-to-comparator pipeline puts the fold boundary
-    // past the top of the 0..63 tap range, so no tap folds and the demo's
-    // AGA scrolls (pf1 17 / pf2 16 on the swirl, per-line copper taps up
-    // to 43 on the kaleidoscope) render linearly. The previous
-    // last-earliness-window rule folded every tap >= 16 here, pulling the
-    // swirl a full gulp left and shearing the kaleidoscope line by line.
-    // FS-UAE-verified band by band (ddfprobe-agafold2).
+    // plus the 16-px fetch-to-comparator pipeline puts the data arrival
+    // exactly one gulp past the grid point, so every tap reloads on the
+    // same following cell: no tap folds and the demo's AGA scrolls (pf1 17
+    // / pf2 16 on the swirl, per-line copper taps up to 43 on the
+    // kaleidoscope) render linearly. The previous last-earliness-window
+    // rule folded every tap >= 16 here, pulling the swirl a full gulp left
+    // and shearing the kaleidoscope line by line. FS-UAE-verified band by
+    // band (ddfprobe-agafold2).
     let control = |ddfstrt: u16, bplcon1: u16| ControlState {
         agnus_revision: AgnusRevision::AgaAlice,
         bplcon0: 0x0210, // 8 planes, lo-res
@@ -6928,12 +6929,15 @@ fn wide_fmode_fold_boundary_saturates_past_the_tap_range() {
     assert_eq!(control(0x0038, 0x48EB).sample_delay_for_plane(0), 43);
     assert_eq!(control(0x0038, 0x48EB).sample_delay_for_plane(1), 30);
     assert_eq!(control(0x0058, 0xCCFF).row_reload_advance(), 0);
-    // The boundary saturates instead of wrapping: a start 28 cck past the
-    // grid ($5C) has boundary 56 + 16 = 72, also past the range, so even
-    // the top taps stay linear (FS-UAE bands 7..9, which the wrapped
-    // model folded).
+    // A start 28 cck past the grid ($5C) arrives 56 + 16 = 72 px past it,
+    // beyond the gulp: the boundary wraps to 8 (see
+    // wide_fmode_fold_boundary_wraps_past_the_gulp), so the upper taps stay
+    // on the following cell and render linearly (FS-UAE bands 7..9; a
+    // `tap >= boundary mod gulp` fold LEFT would have pulled them a gulp
+    // left), while the taps below 8 wait one cell more.
     assert_eq!(control(0x005C, 0x8877).row_reload_advance(), 0);
     assert_eq!(control(0x005C, 0xCC88).row_reload_advance(), 0);
+    assert_eq!(control(0x005C, 0x0077).row_reload_advance(), -64);
     // An on-grid start folds from the 16-px pipeline alone: tap 8 stays,
     // tap 56 sits one gulp left (FS-UAE bands 10/13).
     assert_eq!(control(0x0040, 0x0088).row_reload_advance(), 0);
@@ -6944,6 +6948,97 @@ fn wide_fmode_fold_boundary_saturates_past_the_tap_range() {
     assert_eq!(control(0x0048, 0xCC88).row_reload_advance(), 64);
     assert_eq!(control(0x0050, 0xCC00).row_reload_advance(), 64);
     assert_eq!(control(0x0044, 0xCC77).row_reload_advance(), 64);
+}
+
+#[test]
+fn wide_fmode_fold_boundary_wraps_past_the_gulp() {
+    // Turrican 2 AGA's playfield (issue #1024): lo-res 8 planes, FMODE BPL32
+    // (16-cck unit, 32-px gulps), DDFSTRT $2C, 12 cck past the unit grid.
+    // The data arrives 24 + 16 = 40 px past the floor grid point, beyond
+    // the gulp, so the cell after the floor one is still too early for
+    // taps below 40 - 32 = 8: they wait one more cell and sit one gulp
+    // RIGHT of taps 8..31 (a negative advance). vAmiga-verified band by
+    // band (ddfprobe-agafold4).
+    let bplcon1_for = |tap: usize| -> u16 {
+        let low = (tap & 15) | ((tap & 15) << 4);
+        let high = (((tap >> 4) & 3) << 2) | (((tap >> 4) & 3) << 6);
+        ((high << 8) | low) as u16
+    };
+    let control = |bplcon1: u16| ControlState {
+        agnus_revision: AgnusRevision::AgaAlice,
+        bplcon0: 0x0210, // 8 planes, lo-res
+        ddfstrt: 0x002C,
+        ddfstop: 0x00CC,
+        fmode: 0x0005, // BPL32 | SPR32
+        bplcon1,
+        ..ControlState::default()
+    };
+
+    for tap in [0, 2, 6, 7] {
+        assert_eq!(
+            control(bplcon1_for(tap)).row_reload_advance(),
+            -32,
+            "tap {tap}"
+        );
+        assert_eq!(
+            control(bplcon1_for(tap)).sample_delay_for_plane(0),
+            tap as i32,
+            "tap {tap}"
+        );
+    }
+    for tap in [8, 10, 16, 30, 31] {
+        assert_eq!(
+            control(bplcon1_for(tap)).row_reload_advance(),
+            0,
+            "tap {tap}"
+        );
+        assert_eq!(
+            control(bplcon1_for(tap)).sample_delay_for_plane(0),
+            tap as i32,
+            "tap {tap}"
+        );
+    }
+    // Playfields on either side of the boundary: the row keeps the larger
+    // (zero) advance and the waiting playfield's planes take the extra
+    // gulp in their own delay.
+    let split = control(0x0086); // pf1 tap 6, pf2 tap 8
+    assert_eq!(split.row_reload_advance(), 0);
+    assert_eq!(split.sample_delay_for_plane(0), 6 + 32);
+    assert_eq!(split.sample_delay_for_plane(1), 8);
+
+    // The game pans 2 px a frame over taps 30..0 and steps its bitplane
+    // pointer one 32-bit fetch on the tap 8 -> 6 step; with the wrapped
+    // boundary every frame moves the picture exactly 2 px. A saturating
+    // boundary threw it 32 px left on taps 6..0.
+    let picture_x = |tap: usize, ptr_bytes: i32| {
+        tap as i32 - control(bplcon1_for(tap)).row_reload_advance() - 8 * ptr_bytes
+    };
+    let (mut tap, mut ptr_bytes) = (8usize, 4i32);
+    let mut x = picture_x(tap, ptr_bytes);
+    for frame in 0..64 {
+        tap = (tap + 30) % 32;
+        if tap == 6 {
+            ptr_bytes += 4;
+        }
+        let next = picture_x(tap, ptr_bytes);
+        assert_eq!(
+            next - x,
+            -2,
+            "frame {frame}: tap {tap}, pointer +{ptr_bytes}"
+        );
+        x = next;
+    }
+
+    // Hi-res keeps the saturating boundary until its pipeline is measured:
+    // the standard hi-res DDFSTRT $3C arrives past its 8-cck BPL32 gulp
+    // too, and still renders tap 0 at the base origin.
+    let hires = ControlState {
+        bplcon0: 0x9200, // 1 plane, hi-res
+        ddfstrt: 0x003C,
+        ddfstop: 0x00D4,
+        ..control(0x0000)
+    };
+    assert_eq!(hires.row_reload_advance(), 0);
 }
 
 #[test]
