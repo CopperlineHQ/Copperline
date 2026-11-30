@@ -1763,8 +1763,13 @@ forward. On a mouse port the same keys drive the pointer: cursor keys
 move it, the fire keys are the left button, `X` or Left Alt the right,
 and `D` the middle. The second (numpad) mapping is
 `8`/`2`/`4`/`6` for directions, `0` for fire, `.` for the second button,
-and numpad Enter for play. While a mapping owns its keys, they are not
-sent to the Amiga keyboard.
+and numpad Enter for play. While a mapping drives a port, the keys for
+the controls that port's device has are not sent to the Amiga keyboard.
+A key for a control the device lacks still types: on a plain joystick
+`D`, `S`, Return, `Z`, `A` and numpad Enter (the CD32 pad's extra
+buttons) reach the Amiga keyboard, so Return answers a typed prompt
+such as a manual-protection word, and on a mouse port only `D` is held
+back, as the middle button.
 
 Those are the defaults; every binding is editable from the menu's **Input
 Mapping...** item (see [](#input-mapping)). A held fire button can also be

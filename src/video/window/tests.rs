@@ -519,6 +519,93 @@ fn keyboard_joystick_second_button_aliases_release_independently() {
 }
 
 #[test]
+fn port_devices_have_the_controls_their_pins_carry() {
+    use crate::bus::PortDevice as D;
+    use crate::keymap::{JoyControl as C, CONTROLS};
+    for control in CONTROLS {
+        assert!(control.on_device(D::Cd32Pad), "{control:?}");
+        let stick = matches!(
+            control,
+            C::Up | C::Down | C::Left | C::Right | C::Fire | C::Button2
+        );
+        assert_eq!(control.on_device(D::Joystick), stick, "{control:?}");
+        // The key-driven mouse: motion, and its three buttons.
+        let mouse = stick || control == C::Green;
+        assert_eq!(control.on_device(D::Mouse), mouse, "{control:?}");
+        assert_eq!(control.on_device(D::GamepadMouse), mouse, "{control:?}");
+        for device in [D::Analogue, D::LightPen, D::None] {
+            assert!(!control.on_device(device), "{control:?} on {device:?}");
+        }
+    }
+}
+
+/// The host keyboard as the main window feeds it to the machine: the
+/// keyboard joystick first, then the Amiga keyboard.
+fn feed_host_key(app: &mut super::App, code: KeyCode, pressed: bool) {
+    if !app.handle_keyboard_joystick_key(code, pressed) {
+        if let Some(rawkey) = host_to_amiga_rawkey(code) {
+            app.handle_live_amiga_key_event(rawkey, pressed);
+        }
+    }
+}
+
+#[test]
+fn keyboard_joystick_leaves_cd32_button_keys_typing_on_a_plain_joystick() {
+    use crate::bus::PortDevice as D;
+    const RETURN: u8 = 0x44;
+    let mut app = test_app();
+    app.emu.bus_mut().input.set_port_device(0, D::Mouse);
+    app.emu.bus_mut().input.set_port_device(1, D::Joystick);
+    app.set_joystick_input_mode(JoystickInputMode::Keyboard);
+    assert!(app.keyboard_mapping_active(0));
+
+    // Play is a CD32 pad button: a plain joystick has no use for it, so
+    // Return stays the Amiga's Return key, as a typed prompt needs.
+    feed_host_key(&mut app, KeyCode::Enter, true);
+    assert!(app.amiga_rawkey_held(RETURN));
+    assert!(!app.keyboard_joy_held[0].is_set(KeyCode::Enter));
+    feed_host_key(&mut app, KeyCode::Enter, false);
+    assert!(!app.amiga_rawkey_held(RETURN));
+    // The joystick's own controls are still the joystick's.
+    feed_host_key(&mut app, KeyCode::KeyC, true);
+    assert!(app.emu.bus().input.ports[1].fire);
+    assert!(!app.amiga_rawkey_held(host_to_amiga_rawkey(KeyCode::KeyC).unwrap()));
+    feed_host_key(&mut app, KeyCode::KeyC, false);
+    assert!(!app.emu.bus().input.ports[1].fire);
+
+    // A CD32 pad has Play, so there Return presses it instead.
+    app.emu.bus_mut().input.set_port_device(1, D::Cd32Pad);
+    feed_host_key(&mut app, KeyCode::Enter, true);
+    assert!(!app.amiga_rawkey_held(RETURN));
+    assert!(app.keyboard_joystick_state(0).play);
+    // A press it took is its to release, whatever the port holds by then.
+    app.emu.bus_mut().input.set_port_device(1, D::Joystick);
+    assert!(app.handle_keyboard_joystick_key(KeyCode::Enter, false));
+    assert!(!app.keyboard_joystick_state(0).play);
+    assert!(!app.amiga_rawkey_held(RETURN));
+
+    // A key-driven mouse takes green as its middle button, and nothing
+    // else of the pad's.
+    app.emu.bus_mut().input.set_port_device(1, D::Mouse);
+    assert_eq!(app.host_routing().keyboard, Some(1));
+    assert!(app.handle_keyboard_joystick_key(KeyCode::KeyD, true));
+    assert!(app.handle_keyboard_joystick_key(KeyCode::KeyD, false));
+    feed_host_key(&mut app, KeyCode::Enter, true);
+    assert!(app.amiga_rawkey_held(RETURN));
+    feed_host_key(&mut app, KeyCode::Enter, false);
+
+    // The numpad mapping's Enter is Play too: numpad Enter on a joystick.
+    app.emu.bus_mut().input.set_port_device(0, D::Joystick);
+    app.emu.bus_mut().input.set_port_device(1, D::Joystick);
+    assert!(app.keyboard_mapping_active(1));
+    let enter = host_to_amiga_rawkey(KeyCode::NumpadEnter).unwrap();
+    feed_host_key(&mut app, KeyCode::NumpadEnter, true);
+    assert!(app.amiga_rawkey_held(enter));
+    feed_host_key(&mut app, KeyCode::NumpadEnter, false);
+    assert!(!app.amiga_rawkey_held(enter));
+}
+
+#[test]
 fn joystick_input_mode_toggles_between_two_explicit_modes() {
     // The toggle flips directly between the two modes; there is no hidden
     // auto-detect state.
