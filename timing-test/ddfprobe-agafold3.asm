@@ -33,9 +33,10 @@
 ; folds from tap 48 (agafold2 band 12, FS-UAE-verified).
 ;
 ; vAmiga-verified (5.0b1 A1200_2MB AGA setup, 2026-10-27): every band
-; position agrees (0.051%, 104 px: one raster line at the $16 -> $50 band
-; edge, the same single-line transition disagreement as agafold2).  The
-; register-phase model folded bands 6-12 one gulp (128 raw px) left.
+; position agrees, and since 2026-11-30 the $16 -> $50 band-edge line does
+; too (0 of 202628 pixels differ; the transition-line fix described in
+; agafold2).  The register-phase model folded bands 6-12 one gulp (128 raw
+; px) left.
 CUST   equ $dff000
 BMP    equ $40000
 CLIST  equ $60000

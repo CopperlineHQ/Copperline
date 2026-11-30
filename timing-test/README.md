@@ -500,8 +500,8 @@ golden is an observation baseline; physical AGA evidence is still required
 before treating the hi-res/SHRES pipeline scaling as verified. Compare band
 interiors separately from the first line, which also exercises mode latency.
 After correcting the native scroll mask, the remaining vAmiga disagreement
-is 284 aligned pixels (0.140%): the first line plus bands 40/44 (SHRES BPL64,
-DDFSTRT `$42`, taps 0/16). See [video internals](../docs/internals/video.md) for the exact
+is 256 aligned pixels (0.126%): bands 40/44 (SHRES BPL64, DDFSTRT `$42`,
+taps 0/16). See [video internals](../docs/internals/video.md) for the exact
 comparison scope; do not bless this residual as a hardware expectation.
 
 ## Programmable SHRES/interlace reproducer
@@ -715,13 +715,15 @@ Every figure below is the tool's own output against the committed golden:
 | `ddfprobe-agaorigin` | exact |
 | `ddfprobe-ddfmiss` | exact |
 | `ddfprobe-agaearlystop` | exact (0 / 202628) |
+| `ddfprobe-agaearlystop2` | exact (0 / 202628) |
+| `ddfprobe-spr7vblank` | exact (0 / 202628) |
 | `agashres-sprites` | exact |
 | `colorlag-aga` | exact |
 | `dpfprobe-aga` | exact (bijective, 0 differing pixels) |
 | `hamprobe-ham8` | exact (byte-for-byte under `VAMIGA_RGB=1`) |
-| `ddfprobe-agafold2` | 0.051% - one raster line (row 130) at a band edge |
-| `ddfprobe-agafold3` | 0.051% - one raster line (row 136) at a band edge |
-| `ddfprobe-agafold4` | 0.039% - two raster lines (rows 128 and 160) at band edges |
+| `ddfprobe-agafold2` | exact (0 / 202628) |
+| `ddfprobe-agafold3` | exact (0 / 202628) |
+| `ddfprobe-agafold4` | exact (0 / 202628) |
 | `agaplanes` | 0.091% - one 8-px column (x 678-685) at a band's right fetch edge |
 | `rdram-aga` | 0.098% - the two band-transition lines (rows 38 and 166) |
 | `agafetch-mode` | **8.844% - the FMODE 10 band** |
@@ -749,7 +751,12 @@ off -- the Hamazing Hexagon copper-chunky regression class),
 lo-res BPL64 DDFSTRT `$38` with DDFSTOP `$D8`, `$0100` (masked to `$00`)
 and `$10` fetches the same six gulps to the hard stop in all three bands,
 with a -48 modulo pinning the word count -- the Aladdin AGA intro
-regression class, issue #1029), `ddfprobe-cc`/`-cc3`/`-cc4` (raced
+regression class, issue #1029), `ddfprobe-agaearlystop2` (a wide-FMODE run
+stays stopped after a DDFSTOP rewrite to `$00` behind its `$58` stop, and an
+Alice DDFSTRT `$10` run starts at SHW `$18` and fetches 28 words to the hard
+stop), `ddfprobe-spr7vblank` (an armed `$28`/`$00` DDF pair in vertical blank
+does not take sprite 7's control-word fetch slot, because bitplane DMA only
+runs inside the vertical display window), `ddfprobe-cc`/`-cc3`/`-cc4` (raced
 copper-chunky COLOR00 trains vs bitplane fetch), `ddfprobe-sprbar`/
 `-sprbar2` (manual/DMA sprite serializer positions -- the gen-x masking-bar
 regression), `ddfprobe-sotb`/`-sotb2` (post-WAIT COLOR00 landing against

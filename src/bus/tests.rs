@@ -6160,6 +6160,55 @@ fn wide_fmode_ddfstrt_write_behind_beam_skips_the_line_for_every_plane() {
 }
 
 #[test]
+fn wide_fmode_ddfstop_rewrite_after_the_run_stopped_does_not_restart_it() {
+    // A stopped run is over for the line: only a DDFSTRT match starts one,
+    // and this line's match has passed. Rewriting DDFSTOP afterwards -- to
+    // $00, below DDFSTRT, which on a fresh line leaves the run going to the
+    // hard stop -- must not restart fetching from the write and apply the
+    // modulo a second time. $38/$58 is two 64-bit gulps: 8 words a plane.
+    let mut bus = wide_fmode_seven_plane_bus(0x00);
+    bus.denise.ddfstrt = 0x0038;
+    bus.denise.ddfstop = 0x0058;
+    bus.advance_chipset(0x96);
+    assert!(!bus.write_custom_word_from(0x094, 0x0000, BeamWriteSource::Cpu));
+    bus.advance_chipset(0x00E3 - 0x96);
+
+    let row = bus.frame_captured_bitplane_rows()[0].as_ref().unwrap();
+    assert_eq!(row.words_per_row, 8);
+    for plane in 0..7 {
+        assert_eq!(
+            bus.display_dma_bplpt[plane],
+            0x1000 + plane as u32 * 0x0100 + 16,
+            "plane {} pointer advanced one 8-word row",
+            plane + 1
+        );
+    }
+}
+
+#[test]
+fn wide_fmode_ddfstop_rewrite_before_the_stop_fires_takes_effect() {
+    // The mirror case: written while the $58 stop is still pending, the new
+    // $00 is below DDFSTRT and can never fire, so the run continues to the
+    // hard stop -- six gulps, 24 words a plane -- as on a line that started
+    // with that pair.
+    let mut bus = wide_fmode_seven_plane_bus(0x00);
+    bus.denise.ddfstrt = 0x0038;
+    bus.denise.ddfstop = 0x0058;
+    bus.advance_chipset(0x40);
+    assert!(!bus.write_custom_word_from(0x094, 0x0000, BeamWriteSource::Cpu));
+    bus.advance_chipset(0x00E3 - 0x40);
+
+    for plane in 0..7 {
+        assert_eq!(
+            bus.display_dma_bplpt[plane],
+            0x1000 + plane as u32 * 0x0100 + 48,
+            "plane {} pointer advanced one 24-word row",
+            plane + 1
+        );
+    }
+}
+
+#[test]
 fn wide_fmode_ddfstrt_write_just_before_the_old_match_keeps_the_line_fetching() {
     // A DDFSTRT write reaches the comparators DDF_WRITE_COMMIT_CCK after its
     // write slot, so the outgoing value still fires anywhere strictly before
