@@ -131,6 +131,18 @@ for the earlier release notes.
   shallow source selects an entry within its depth. As on the board, such a
   blit onto an 8-bit screen writes nothing.
 
+- An AGA lo-res playfield with 32- or 64-bit fetches and a DDFSTRT far
+  enough past the fetch grid that its data reaches Lisa more than one
+  fetch width after the grid point (DDFSTRT `$2C` with 32-bit fetches,
+  `$5C` with 64-bit) now sits one full fetch width further right at the
+  BPLCON1 scroll values below that overshoot, as on the real chips: those
+  values miss the next shifter reload and wait for the one after. They
+  were drawn a fetch width too far left, so a game scrolling 2 pixels a
+  frame jumped 32 pixels on four frames in sixteen and showed the unfinished
+  column of its scroll buffer at the right edge of the screen. Turrican 2
+  AGA's levels did this (#1024). Hi-res and super-hi-res keep their
+  current placement until their timing is measured.
+
 ## 1.3.0 - 2026-11-28
 
 ### Added

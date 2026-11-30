@@ -720,6 +720,7 @@ Every figure below is the tool's own output against the committed golden:
 | `hamprobe-ham8` | exact (byte-for-byte under `VAMIGA_RGB=1`) |
 | `ddfprobe-agafold2` | 0.051% - one raster line (row 130) at a band edge |
 | `ddfprobe-agafold3` | 0.051% - one raster line (row 136) at a band edge |
+| `ddfprobe-agafold4` | 0.039% - two raster lines (rows 128 and 160) at band edges |
 | `agaplanes` | 0.091% - one 8-px column (x 678-685) at a band's right fetch edge |
 | `rdram-aga` | 0.098% - the two band-transition lines (rows 38 and 166) |
 | `agafetch-mode` | **8.844% - the FMODE 10 band** |
@@ -774,11 +775,18 @@ scroll-jump regression class; boots the A1200/AGA machine shape,
 FS-UAE-verified band by band, and re-verified against vAmiga 5.0b1's
 `A1200_2MB` AGA setup),
 `ddfprobe-agafold2` (the fold boundary as a function of the DDFSTRT
-phase on the 64-bit fetch: the boundary saturates past the top of the
-tap range instead of wrapping, so the SANITY Roots II AGA
+phase on the 64-bit fetch: a data arrival exactly one gulp past the grid
+leaves every tap on the same reload cell, so the SANITY Roots II AGA
 swirl/kaleidoscope taps render linearly -- the issue #371 regression
 class -- while an on-grid start folds from the pipeline alone;
 FS-UAE-verified band by band),
+`ddfprobe-agafold4` (the wrapped fold boundary: an arrival more than one
+gulp past the grid leaves the taps below `arrival - gulp` one cell later,
+a full gulp right of the others, on 32- and 64-bit lo-res fetches; the
+Turrican 2 AGA constellation, DDFSTRT `$2C` with boundary 8, whose
+scroller steps its bitplane pointer on the tap 8 -> 6 frame -- the issue
+#1024 right-edge scroll glitch class; vAmiga-verified band by band on its
+5.0b1 `A1200_2MB` AGA setup),
 `ddfprobe-agafold3` (the fold below the hardwired DDF start: on Alice a
 DDFSTRT `$10`..`$16` only latches BPHSTART and the run starts at SHW `$18`,
 so the fold takes the `$18` run's phase and every lo-res BPL64 tap renders

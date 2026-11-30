@@ -159,13 +159,26 @@ Denise's reload comparator runs on the absolute hpos gulp grid (it never
 sees where the fetch started), so the fold boundary is the data-arrival
 distance past the grid point: `earliness + pipeline`, with an 8-cck
 fetch-to-comparator pipeline. Scroll taps at or past the boundary see the
-next gulp's data and sit one full gulp left of taps below it. The
-boundary saturates rather than wrapping at the gulp: arrivals slide
-monotonically later as the phase grows, so once the boundary passes the
-top of the tap range nothing folds, and an exactly on-grid start folds
-from the pipeline alone (taps at or past 16 lo-res px).
-Pinned by two golden probes, both FS-UAE-verified band by band and
-re-verified against vAmiga 5.0b1's `A1200_2MB` AGA setup:
+next gulp's data and sit one full gulp left of taps below it, and an
+exactly on-grid start folds from the pipeline alone (taps at or past 16
+lo-res px). The boundary wraps at the gulp: a tap reloads on the first
+grid cell at or past the arrival, so an arrival more than one gulp past
+the grid point also misses the following cell for the taps below
+`boundary - gulp`, which sit one full gulp right of the others, while an
+arrival exactly one gulp past leaves every tap on the following cell and
+nothing folds. Pinned by `ddfprobe-agafold4` on the Turrican 2 AGA
+playfield constellation (issue #1024: lo-res BPL32, DDFSTRT `$2C` ->
+arrival 40 px, wrapped boundary 8, plus a BPL64 phase-28 group with
+boundary 8), vAmiga-verified band by band: the game pans 2 px a frame
+over taps 30..0 and steps its bitplane pointer one 32-bit fetch on the
+tap 8 -> 6 frame, so a saturating boundary threw its picture 32 px left
+on taps 6..0 and showed the unfinished buffer column at the right edge.
+Only lo-res applies the wrap; hi-res and SHRES keep the saturating rule
+until their pipeline is measured (see the `ddfprobe-agaresfold` note
+below).
+The unwrapped boundary is pinned by two golden probes, both
+FS-UAE-verified band by band and re-verified against vAmiga 5.0b1's
+`A1200_2MB` AGA setup:
 `ddfprobe-agafold` on the
 Alien Breed II AGA playfield constellation (issue #248: lo-res BPL32,
 DDFSTRT `$24` -> earliness 8 px, boundary 24), whose scroller pairs the
@@ -190,7 +203,11 @@ pixels (0.140%): 28 pixels on the first line and 32 pixels on each of the
 four lines in bands 40 and 44. Those two bands select SHRES BPL64,
 DDFSTRT `$42`, and legacy taps 0/16 (both wrap to native tap 0). vAmiga puts
 their markers one 64-sample gulp to the right. The other 46 band interiors
-agree. The 8-cck pipeline remains a hypothesis for these off-grid SHRES
+agree. That is the lo-res wrapped boundary (arrival 16 + 64 samples, one
+gulp of 64, wrapped boundary 16) applied with the scaled 8-cck pipeline;
+it stays unapplied because no hi-res case with an arrival past the gulp
+has a reference, and the same rule would move a hi-res wide-fetch
+DDFSTRT `$3C` screen a full gulp right at tap 0. The 8-cck pipeline remains a hypothesis for these off-grid SHRES
 cases; the golden records the current output and does not establish
 hardware correctness. Physical AGA verification remains open.
 

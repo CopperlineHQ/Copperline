@@ -1678,7 +1678,9 @@ impl ControlState {
     /// arrives at an off-grid phase of Denise's absolute reload grid, and
     /// taps at or past the arrival phase fold one gulp left of taps below
     /// it (see the wide branch below). Both cases sit one gulp left of the
-    /// base origin.
+    /// base origin. A lo-res wide-FMODE arrival more than one gulp past the
+    /// grid wraps instead: the taps below its wrapped boundary return a
+    /// negative advance, one gulp right of the base origin.
     ///
     /// The row's placement (`fetch_origin_native_shift`) quantizes an
     /// FMODE=0 fetch that starts off the shifter reload grid UP to the next
@@ -1720,38 +1722,62 @@ impl ControlState {
             // ABSOLUTE gulp grid anchored at hpos 0 (the WinUAE
             // cycle-exact `delay_cycles` model). A gulp's data becomes
             // reloadable when its fetch lands, `earliness` px past the
-            // unit grid (Agnus masks an off-grid DDFSTRT DOWN to the
-            // grid, see `align`) plus the 8-cck fetch-to-comparator
-            // pipeline, so taps at or past `earliness + pipeline` catch
-            // the reload one grid cell early and sit one full gulp left
-            // of taps below it. The boundary does NOT wrap at the gulp:
-            // the arrival slides monotonically later as the phase grows,
-            // so once the boundary passes the top of the tap range
-            // (earliness >= gulp - pipeline) no tap can reach it - every
-            // tap catches the same following grid cell, the whole
-            // playfield shares one alignment and no fold discontinuity
-            // exists. On-grid starts fold from the
-            // pipeline alone (taps at or past 16 lo-res px). The whole
-            // map is FS-UAE-verified band by band on the ddfprobe-agafold
-            // (issue #248, Alien Breed II AGA: lo-res BPL32, earliness
-            // 8 px -> boundary 24, folded taps pair with a one-gulp
-            // pointer step) and ddfprobe-agafold2 (issue #371, SANITY
-            // Roots II AGA: lo-res BPL64, DDFSTRT $58/$38, earliness
-            // 48 px -> boundary past the range, taps 16..43 render
-            // linearly, which the previous last-earliness-window rule
-            // folded; phases 0..28 swept) golden probes. A DDFSTRT below
-            // the hardwired start takes the $18 run's phase, so lo-res
-            // BPL64 $10..$16 never folds (ddfprobe-agafold3, issue #836:
-            // Skeleton Krew CD32 scrolls DDFSTRT $10 with taps 0..63; the
-            // register's phase 16 folded taps >= 48 a gulp left, the
-            // camera jumping 64 px with black past the fetched data;
-            // vAmiga-verified band by band). TODO: verify
-            // the hi-res/SHRES pipeline scaling on FS-UAE or real
-            // hardware; only lo-res is pinned.
+            // floor grid point the placement anchors to (see `align`)
+            // plus the 8-cck fetch-to-comparator pipeline, and it reloads
+            // on the first grid cell whose tap instant is at or past that
+            // arrival. So taps at or past `earliness + pipeline` catch the
+            // cell after the floor one and sit one full gulp left of taps
+            // below it, which wait a cell longer. On-grid starts fold from
+            // the pipeline alone (taps at or past 16 lo-res px).
+            //
+            // The boundary wraps at the gulp. An arrival more than one
+            // gulp past the floor point (earliness > gulp - pipeline) also
+            // misses the following cell for the taps below
+            // `boundary - gulp`: they wait one cell more and sit one full
+            // gulp RIGHT of the other taps (a negative advance). An arrival
+            // exactly one gulp past leaves every tap on the following
+            // cell, so that playfield has no discontinuity at all.
+            //
+            // Evidence, golden probes: ddfprobe-agafold (issue #248, Alien
+            // Breed II AGA: lo-res BPL32, earliness 8 px -> boundary 24,
+            // folded taps pair with a one-gulp pointer step;
+            // FS-UAE-verified) and ddfprobe-agafold2 (issue #371, SANITY
+            // Roots II AGA: lo-res BPL64, DDFSTRT $58/$38, arrival exactly
+            // one gulp, taps 16..43 render linearly; its phase-28 taps all
+            // sit at or past the wrapped boundary 8; FS-UAE-verified).
+            // ddfprobe-agafold4 (issue #1024, Turrican 2 AGA: lo-res BPL32,
+            // DDFSTRT $2C, arrival 40 px -> wrapped boundary 8) pins the
+            // wrap, vAmiga-verified band by band: the game steps its
+            // bitplane pointer one fetch on the tap 8 -> 6 step, and a
+            // saturating boundary threw its picture 32 px left on taps
+            // 0..6, showing the unfinished buffer column at the right
+            // edge. A DDFSTRT below the hardwired start takes the $18
+            // run's phase, so lo-res BPL64 $10..$16 never folds
+            // (ddfprobe-agafold3, issue #836: Skeleton Krew CD32 scrolls
+            // DDFSTRT $10 with taps 0..63; the register's phase 16 folded
+            // taps >= 48 a gulp left, the camera jumping 64 px with black
+            // past the fetched data; vAmiga-verified band by band).
+            //
+            // TODO: measure the hi-res/SHRES pipeline on FS-UAE or real
+            // hardware; only lo-res is pinned, so those resolutions keep
+            // the saturating boundary. The same wrap with the scaled 8-cck
+            // pipeline accounts for the two ddfprobe-agaresfold bands
+            // vAmiga places a gulp right (SHRES BPL64 $42, native tap 0),
+            // but it would also move a hi-res wide-fetch DDFSTRT $3C
+            // screen, which system software programs interchangeably with
+            // $38, a full gulp right at tap 0.
             let gulp_native = gulp * native_per_cck;
             let earliness = phase * native_per_cck;
             let pipeline = 8 * native_per_cck;
             let boundary = earliness + pipeline;
+            let lores = !(self.hires() || self.shres());
+            if lores && boundary > gulp_native {
+                return if (scroll as i32) < boundary - gulp_native {
+                    -gulp_native
+                } else {
+                    0
+                };
+            }
             if scroll as i32 >= boundary {
                 return gulp_native;
             }
@@ -1770,7 +1796,8 @@ impl ControlState {
 
     /// The row's reload advance: the largest advance over the playfields the
     /// plane count uses. `fetch_origin_native_shift` extends the fetch span
-    /// this far left; `sample_delay_for_plane` rebases each plane against it.
+    /// this far left (a negative advance moves it right);
+    /// `sample_delay_for_plane` rebases each plane against it.
     fn row_reload_advance(&self) -> i32 {
         let mut advance = self.reload_advance_for_scroll(self.pf1_scroll());
         if self.nplanes() >= 2 {
