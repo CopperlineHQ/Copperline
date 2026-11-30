@@ -714,6 +714,7 @@ Every figure below is the tool's own output against the committed golden:
 | `ddfprobe-agafold` | exact (0 / 202628) |
 | `ddfprobe-agaorigin` | exact |
 | `ddfprobe-ddfmiss` | exact |
+| `ddfprobe-agaearlystop` | exact (0 / 202628) |
 | `agashres-sprites` | exact |
 | `colorlag-aga` | exact |
 | `dpfprobe-aga` | exact (bijective, 0 differing pixels) |
@@ -743,7 +744,12 @@ costs, and read-timing behaviour), `ddfprobe`
 placement on Denise's 16-pixel word grid vs the DIW border with bitplane DMA
 off -- the Hamazing Hexagon copper-chunky regression class),
 `ddfprobe-agahwstop` (AGA hardwired `$D8` DDF stop under `BEAMCON0` vs
-`HARDDIS` -- the Pacmania AGA regression class), `ddfprobe-cc`/`-cc3`/`-cc4` (raced
+`HARDDIS` -- the Pacmania AGA regression class),
+`ddfprobe-agaearlystop` (a wide-FMODE DDFSTOP that fires before DDFSTRT:
+lo-res BPL64 DDFSTRT `$38` with DDFSTOP `$D8`, `$0100` (masked to `$00`)
+and `$10` fetches the same six gulps to the hard stop in all three bands,
+with a -48 modulo pinning the word count -- the Aladdin AGA intro
+regression class, issue #1029), `ddfprobe-cc`/`-cc3`/`-cc4` (raced
 copper-chunky COLOR00 trains vs bitplane fetch), `ddfprobe-sprbar`/
 `-sprbar2` (manual/DMA sprite serializer positions -- the gen-x masking-bar
 regression), `ddfprobe-sotb`/`-sotb2` (post-WAIT COLOR00 landing against

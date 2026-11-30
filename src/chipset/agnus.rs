@@ -638,6 +638,24 @@ pub fn effective_bitplane_ddf_stop_hpos(revision: AgnusRevision, bplcon0: u16, r
     raw & ddf_register_mask(revision)
 }
 
+/// The value-range view of one line's bitplane fetch run: the DDF start
+/// and the position the run stops at, or `None` when no run starts.
+///
+/// A DDFSTOP comparator that fires before the DDFSTRT match on the line
+/// finds no run up, and the stop flop only latches while a run is up, so it
+/// cannot stop the run DDFSTRT then starts: that run ends at the hardwired
+/// stop (RHW) instead, as in the flop walk (`chipset::ddf_sequencer`,
+/// vAmiga's `processSignal`). A DDFSTOP above $FF aliases below the start
+/// through the register mask and behaves the same way.
+///
+/// TODO: an ECS Agnus or AGA Alice also latches BPHSTART across the line
+/// end, and SHW at $18 restarts a run from that latch. A DDFSTOP at or below
+/// $18 clears the latch first, leaving the single DDFSTRT run modelled here,
+/// but a DDFSTOP between $18 and DDFSTRT ends the restarted run instead: the
+/// line fetches $18..DDFSTOP and DDFSTRT..$D8 (vAmigaTS Agnus/DDF/hwstop2,
+/// whose A500 ECS and A1200 photos agree). This single window keeps only the
+/// DDFSTRT run. The flop walk has both at FMODE=0 (`bus::ddf_line`); wide
+/// FMODE needs that walk to replace this view.
 pub fn effective_bitplane_ddf_window(
     revision: AgnusRevision,
     bplcon0: u16,
@@ -651,7 +669,7 @@ pub fn effective_bitplane_ddf_window(
     if start == 0 || start > hard_stop {
         return None;
     }
-    if matches!(revision, AgnusRevision::Ocs) && stop == start {
+    if stop < start || (matches!(revision, AgnusRevision::Ocs) && stop == start) {
         stop = hard_stop;
     }
     let start = start.max(hard_start);
@@ -2675,6 +2693,101 @@ mod tests {
             bitplane_words_per_row(AgnusRevision::Ocs, 0x0000, 0, 0x0010, 0x00E0, true),
             26
         );
+    }
+
+    #[test]
+    fn ddfstop_before_ddfstrt_runs_to_the_hardwired_stop() {
+        // The stop comparator fires before the start, while no run is up,
+        // so the run DDFSTRT starts ends at the hardwired stop. A DDFSTOP
+        // past $FF aliases below the start through the register mask (the
+        // Aladdin AGA intro programs $0100 under a 64-bit fetch).
+        for (revision, ddfstop) in [
+            (AgnusRevision::AgaAlice, 0x0100),
+            (AgnusRevision::AgaAlice, 0x0010),
+            (AgnusRevision::Ecs8372Rev4, 0x0000),
+            (AgnusRevision::Ocs, 0x0030),
+        ] {
+            assert_eq!(
+                effective_bitplane_ddf_window(revision, 0x1200, 0x0038, ddfstop, false),
+                Some((0x0038, 0x00D8)),
+                "{revision:?} DDFSTOP {ddfstop:#06X}"
+            );
+        }
+        assert_eq!(
+            effective_bitplane_ddf_window(AgnusRevision::AgaAlice, 0x1200, 0x0038, 0x0100, true),
+            Some((0x0038, 0x00E0)),
+            "HARDDIS relaxes the stop the run ends at"
+        );
+        // Lo-res BPL64: six 64-pixel gulps, the same row the explicit $D8
+        // stop fetches, not a missing one.
+        for ddfstop in [0x00D8, 0x0100, 0x0010] {
+            assert_eq!(
+                bitplane_words_per_row(AgnusRevision::AgaAlice, 0x1200, 3, 0x0038, ddfstop, false),
+                24,
+                "DDFSTOP {ddfstop:#06X}"
+            );
+        }
+    }
+
+    #[test]
+    fn value_ddf_window_matches_the_flop_walk_for_single_run_stops() {
+        // Wide-FMODE fetches take the value window; FMODE=0 fetches take
+        // the flop walk. Every stop the window claims to model as a single
+        // run must fetch the flop walk's steady-state word count. (An ECS
+        // or AGA DDFSTOP between $18 and DDFSTRT fetches two runs and is
+        // left out: see the TODO on `effective_bitplane_ddf_window`.)
+        use super::ddf_register_mask;
+        use crate::chipset::ddf_sequencer::{walk_static_line_into, DdfState, DDF_HARD_STOP_CCK};
+
+        const BPLCON0: u16 = 0x1200;
+        let single_run_stops: &[(u16, u16)] = &[
+            (0x0038, 0x00D0),
+            (0x0038, 0x00E0),
+            (0x0038, 0x0000),
+            (0x0038, 0x0010),
+            (0x0038, 0x0018),
+            (0x0038, 0x0100),
+            (0x0060, 0x0000),
+        ];
+        let ocs_only_stops: &[(u16, u16)] = &[(0x00B0, 0x0080), (0x0060, 0x0020), (0x0060, 0x0060)];
+        for (revision, ecs, aga) in [
+            (AgnusRevision::Ocs, false, false),
+            (AgnusRevision::Ecs8372Rev4, true, false),
+            (AgnusRevision::AgaAlice, true, true),
+        ] {
+            let stops = single_run_stops
+                .iter()
+                .chain(ocs_only_stops.iter().filter(|_| !ecs));
+            for &(ddfstrt, ddfstop) in stops {
+                let mask = ddf_register_mask(revision);
+                let mut state = DdfState {
+                    bpv: true,
+                    bmapen: true,
+                    bplcon0: BPLCON0,
+                    ..DdfState::default()
+                };
+                let mut words = 0usize;
+                // The third line carries the flops of a settled display.
+                for _ in 0..3 {
+                    words = 0;
+                    walk_static_line_into(
+                        aga,
+                        ecs,
+                        ddfstrt & mask,
+                        ddfstop & mask,
+                        DDF_HARD_STOP_CCK,
+                        COLORCLOCKS_PER_LINE as u16,
+                        &mut state,
+                        |fetch| words += usize::from(fetch.plane == 0),
+                    );
+                }
+                assert_eq!(
+                    bitplane_words_per_row(revision, BPLCON0, 0, ddfstrt, ddfstop, false),
+                    words,
+                    "{revision:?} DDFSTRT {ddfstrt:#06X} DDFSTOP {ddfstop:#06X}"
+                );
+            }
+        }
     }
 
     #[test]

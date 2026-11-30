@@ -191,6 +191,23 @@ at hpos ~`$1E` on the panel's first line, which desynchronized BPL5 and BPL1
 panel. Covered by the `ddfprobe-ddfmiss` golden probe, verified against
 vAmiga 5.0b1's `A1200_2MB` AGA setup.
 
+A DDFSTOP that fires before DDFSTRT on the line finds no run to stop, and the
+stop flop only latches while a run is up. So the run DDFSTRT then starts
+continues to the hardwired stop drain, as in the flop walk, and is not an
+empty window. A DDFSTOP above `$FF` lands below the start through the
+register mask the same way. The Aladdin AGA intro is the regression example
+(issue #1029). Its 64-bit screens program DDFSTRT `$38` / DDFSTOP `$0100`,
+expecting six lo-res gulps per line. Reading that pair as no fetch window
+left the Disney logo, the disk prompt, the Virgin screen and the title menu
+blank. Covered by the `ddfprobe-agaearlystop` golden probe. One case remains
+unmodelled. On an ECS Agnus or AGA Alice the DDFSTRT match also latches
+BPHSTART across the line end, and SHW at `$18` restarts a run from it. A
+DDFSTOP at or below `$18` clears that latch first, but a DDFSTOP between
+`$18` and DDFSTRT ends the restarted run instead, so the line fetches two
+runs: `$18` to DDFSTOP and DDFSTRT to `$D8`. The A500 ECS and A1200
+photographs of vAmigaTS `Agnus/DDF/DDF/hwstop2` agree on this. The value
+window keeps only the DDFSTRT run.
+
 Slow RAM at `$C00000` is arbitrated through Agnus *like chip RAM*: a CPU
 access to slow RAM contends with DMA even though the RAM is outside the
 chip range. (Getting this wrong is observable: too-fast slow RAM can race a

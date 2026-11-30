@@ -8488,7 +8488,10 @@ fn effective_ddf_window(
     if start == 0 || start > hard_stop {
         return None;
     }
-    if matches!(revision, AgnusRevision::Ocs) && stop == start {
+    // A DDFSTOP match before the start finds no run to stop; the run DDFSTRT
+    // starts ends at the hardwired stop (see
+    // `agnus::effective_bitplane_ddf_window`, including its two-run TODO).
+    if stop < start || (matches!(revision, AgnusRevision::Ocs) && stop == start) {
         stop = hard_stop;
     }
     let stop = stop.min(hard_stop);

@@ -10,6 +10,15 @@ for the earlier release notes.
 
 ### Fixed
 
+- The AGA version of Aladdin shows its Disney and Virgin logos, the
+  disk-two prompt and the title menu, which stayed black after the
+  cracktro. A 2x or 4x bitplane fetch whose DDFSTOP comes before its
+  DDFSTRT on the line (Aladdin writes `$0100`, which the register reads
+  as `$00`) fetched nothing at all. The stop comparator only ends a fetch
+  that is already running, so on the real chipset the fetch DDFSTRT
+  starts runs on to the hardwired `$D8` stop, and it now does here too
+  ([#1029](https://github.com/CopperlineHQ/Copperline/issues/1029)).
+
 - In the **keyboard** joystick input mode, Return types on the Amiga
   keyboard again while the port holds a plain joystick, so a game's typed
   prompt (a manual-protection word, a high-score name) can be answered
