@@ -799,6 +799,13 @@ pub struct Bus {
     /// Agnus revision's address-bus reach. Single owner; refreshed by
     /// configure_chip_dma_masks().
     chip_dma_mask: u32,
+    /// Agnus's second DRAM bank is the trapdoor RAM (an 8372A strapped for
+    /// 512 KiB of chip RAM): DMA addresses with A19 set reach `mem.slow_ram`
+    /// instead of the chip RAM image. Refreshed by configure_chip_dma_masks();
+    /// states saved before it existed load with the earlier wrap-to-chip
+    /// behaviour their pointer masks were saved with.
+    #[serde(default)]
+    dma_second_bank: bool,
     pub blitter: Blitter,
     pub floppy: FloppyController,
     /// Host-side Centronics peripheral. The CIA-A PC/data and FLAG signals are
@@ -3850,6 +3857,7 @@ impl Bus {
             denise: Denise::new(),
             denise_revision: DeniseRevision::Ocs,
             chip_dma_mask: 0x0007_FFFF,
+            dma_second_bank: false,
             blitter: Blitter::new(),
             floppy,
             parallel_port: crate::parallel::null_parallel_port(),
@@ -4381,7 +4389,11 @@ impl Bus {
             return;
         }
         let aimed = u32::from(val) << 16;
-        if aimed & !self.chip_dma_mask == 0 {
+        // Judged against the fitted chip RAM, not the DMA reach: a pointer
+        // into a second bank that holds trapdoor RAM still points outside
+        // chip RAM.
+        let chip_mask = chip_dma_addr_mask(self.mem.chip_ram.len()) & self.chip_dma_mask;
+        if aimed & !chip_mask == 0 {
             return;
         }
         self.note_chipset_finding(
@@ -5400,8 +5412,17 @@ impl Bus {
         // The writable DMA pointer high bits follow the Agnus revision's
         // address-bus reach as well as the installed chip RAM: an 8372A
         // drops bit 20 even with 2 MB fitted, and OCS stops at 512 KiB.
-        let mask = chip_dma_addr_mask(self.mem.chip_ram.len())
-            & self.agnus.revision().dma_addr_capability_mask();
+        // An 8372A strapped for 512 KiB of chip RAM keeps its full 1 MiB
+        // reach: A19 then selects the second DRAM bank, which holds the
+        // trapdoor RAM (crate::chipset::dma_ram).
+        let revision = self.agnus.revision();
+        let chip_len = self.mem.chip_ram.len();
+        self.dma_second_bank = revision.second_bank_is_trapdoor(chip_len);
+        let mask = if self.dma_second_bank {
+            revision.dma_addr_capability_mask()
+        } else {
+            chip_dma_addr_mask(chip_len) & revision.dma_addr_capability_mask()
+        };
         self.chip_dma_mask = mask;
         self.agnus.set_dma_addr_mask(mask);
         self.denise.set_dma_addr_mask(mask);
@@ -5415,6 +5436,27 @@ impl Bus {
         for ptr in &mut self.display_dma_sprpt {
             *ptr &= ptr_mask;
         }
+    }
+
+    /// The memory a chip-bus DMA address reaches right now: the chip RAM
+    /// image plus, on an 8372A strapped for 512 KiB of chip RAM, the
+    /// trapdoor RAM as Agnus's second bank. An undriven read floats to the
+    /// chip data bus.
+    pub(crate) fn dma_ram(&self) -> crate::chipset::dma_ram::DmaRam<'_> {
+        self.mem.dma_ram(self.dma_second_bank, self.data_bus)
+    }
+
+    /// One display or audio DMA word at chip-bus address `addr`: from the
+    /// separately routed second DRAM bank when A19 selects it, otherwise
+    /// from the chip RAM image, wrapping past its end.
+    #[inline]
+    pub(crate) fn dma_read_word_wrapping(&self, addr: u32) -> u16 {
+        if self.dma_second_bank {
+            if let Some(word) = self.dma_ram().second_bank_word(addr) {
+                return word;
+            }
+        }
+        read_chip_word_wrapping(&self.mem.chip_ram, addr)
     }
 
     fn blitter_ecs_registers_enabled(&self) -> bool {
@@ -5528,9 +5570,9 @@ impl Bus {
         self.last_frame_render_base = None;
         self.last_frame_render_events.clear();
         self.last_frame_beam_bottom_palette_events.clear();
-        self.current_frame_chip_ram.clear();
-        self.current_frame_chip_ram
-            .extend_from_slice(&self.mem.chip_ram);
+        let mut image = std::mem::take(&mut self.current_frame_chip_ram);
+        self.fill_frame_ram_image(&mut image);
+        self.current_frame_chip_ram = image;
         self.last_frame_chip_ram = std::sync::Arc::new(Vec::new());
         self.current_frame_chip_ram_writes.clear();
         self.last_frame_chip_ram_writes.clear();
@@ -7982,7 +8024,10 @@ impl Bus {
 
     fn finish_pending_blitter(&mut self) {
         let was_busy = self.blitter.busy;
-        if self.blitter.finish_scheduled_now(&mut self.mem.chip_ram) {
+        if self
+            .blitter
+            .finish_scheduled_now(&mut self.mem.dma_ram_mut(self.dma_second_bank, self.data_bus))
+        {
             self.latch_blitter_completion("forced");
             self.trace_blitter_forced_finish(was_busy);
         }
@@ -9067,7 +9112,11 @@ impl Bus {
         // already zeroed and the tails decay in Paula's mixer.
         if !self.floppy.is_idle_cached() {
             self.floppy.set_adkcon(self.paula.adkcon);
-            let disk_irq = self.floppy.tick(cck, dmacon, &mut self.mem.chip_ram);
+            let disk_irq = self.floppy.tick(
+                cck,
+                dmacon,
+                &mut self.mem.dma_ram_mut(self.dma_second_bank, self.data_bus),
+            );
             for transfer in self.floppy.take_dma_trace() {
                 let trace_position = if transfer.instantaneous {
                     trace_spans.last().and_then(|span| {
@@ -9972,7 +10021,7 @@ impl Bus {
             return &self.mem.chip_ram;
         }
         if self.last_frame_render_base.is_some()
-            && self.last_frame_chip_ram.len() == self.mem.chip_ram.len()
+            && self.last_frame_chip_ram.len() == self.frame_ram_image_len()
         {
             &self.last_frame_chip_ram
         } else {
@@ -9986,11 +10035,15 @@ impl Bus {
     pub(crate) fn frame_chip_ram_shared(&self) -> std::sync::Arc<Vec<u8>> {
         if !crate::envcfg::flag("COPPERLINE_RENDER_LIVE_CHIP_RAM")
             && self.last_frame_render_base.is_some()
-            && self.last_frame_chip_ram.len() == self.mem.chip_ram.len()
+            && self.last_frame_chip_ram.len() == self.frame_ram_image_len()
         {
             std::sync::Arc::clone(&self.last_frame_chip_ram)
+        } else if crate::envcfg::flag("COPPERLINE_RENDER_LIVE_CHIP_RAM") {
+            std::sync::Arc::new(self.mem.chip_ram.clone())
         } else {
-            std::sync::Arc::new(self.frame_chip_ram().to_vec())
+            let mut image = Vec::new();
+            self.fill_frame_ram_image(&mut image);
+            std::sync::Arc::new(image)
         }
     }
 
@@ -10053,7 +10106,7 @@ impl Bus {
     /// beam has passed are final.
     pub(crate) fn in_progress_render_parts(&self) -> InProgressRenderParts<'_> {
         let chip_ram = if self.current_frame_display_snapshot_taken
-            && self.current_frame_chip_ram.len() == self.mem.chip_ram.len()
+            && self.current_frame_chip_ram.len() == self.frame_ram_image_len()
         {
             &self.current_frame_chip_ram[..]
         } else {

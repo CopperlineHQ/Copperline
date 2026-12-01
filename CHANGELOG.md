@@ -10,6 +10,19 @@ for the earlier release notes.
 
 ### Fixed
 
+- The ALARM demo 1824 Overture runs on the default A500 (512K chip and
+  512K slow RAM) instead of crashing with a Guru (`#00000004`) in its
+  vector-balls part. An ECS 8372A Agnus strapped for 512K of chip RAM
+  reaches the trapdoor ("slow") RAM as its second DRAM bank, so DMA aimed
+  at `$080000`-`$0FFFFF` reads and writes the RAM the CPU sees at
+  `$C00000`, and goes nowhere when no trapdoor RAM is fitted. Copperline
+  wrapped that DMA onto chip RAM instead, and the demo, whose screen
+  pointer points there every other frame, overwrote its own code. The
+  blitter, bitplanes, sprites, Copper, disk and audio now take the
+  second bank on these machines. An OCS Agnus still wraps, as it does on
+  an early A500
+  ([#1031](https://github.com/CopperlineHQ/Copperline/issues/1031)).
+
 - The AGA version of Aladdin shows its Disney and Virgin logos, the
   disk-two prompt and the title menu, which stayed black after the
   cracktro. A 2x or 4x bitplane fetch whose DDFSTOP comes before its

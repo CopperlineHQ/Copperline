@@ -10,6 +10,7 @@
 //! an HD disk inserted, so Paula still sees 2 us cells: an HD track
 //! holds 22 sectors and its revolution simply takes twice as long.
 
+use crate::chipset::dma_ram::{AsDmaRam, AsDmaRamMut, DmaRamMut};
 use crate::chipset::paula::PAULA_CLOCK_HZ;
 use crate::config::{FloppyConfig, FloppyDriveConfig};
 use crate::gzip;
@@ -1756,7 +1757,14 @@ impl FloppyController {
         )
     }
 
-    pub fn tick(&mut self, cck: u32, dmacon: u16, chip_ram: &mut [u8]) -> bool {
+    pub fn tick<M: AsDmaRamMut + ?Sized>(
+        &mut self,
+        cck: u32,
+        dmacon: u16,
+        chip_ram: &mut M,
+    ) -> bool {
+        let mut chip_ram = chip_ram.dma_ram_mut();
+        let chip_ram = &mut chip_ram;
         self.dma_trace.clear();
         self.idle_cache = self.is_idle();
         if self.idle_cache {
@@ -1827,7 +1835,7 @@ impl FloppyController {
     /// `TURBO_DMA_GRACE_CCK` window stands in for its two-scanline delay.
     /// A sync word that never matches leaves the DMA to normal pacing, like
     /// FS-UAE falling back to its bit engine.
-    fn turbo_burst(&mut self, cck: u32, dmacon: u16, chip_ram: &mut [u8]) -> bool {
+    fn turbo_burst(&mut self, cck: u32, dmacon: u16, chip_ram: &mut DmaRamMut<'_>) -> bool {
         if self.turbo_grace_cck > 0 {
             self.turbo_grace_cck = self.turbo_grace_cck.saturating_sub(cck);
             if self.turbo_grace_cck > 0 {
@@ -1903,7 +1911,7 @@ impl FloppyController {
         data_scale: u32,
         dmacon: u16,
         is_selected: bool,
-        chip_ram: &mut [u8],
+        chip_ram: &mut DmaRamMut<'_>,
         instantaneous: bool,
     ) -> bool {
         // A bridged bay retains a filler track while its physical drive is
@@ -2062,7 +2070,7 @@ impl FloppyController {
         cck: u32,
         data_scale: u32,
         is_selected: bool,
-        chip_ram: &mut [u8],
+        chip_ram: &mut DmaRamMut<'_>,
         instantaneous: bool,
     ) -> bool {
         // Match the read path: a bridge filler track must not make an empty
@@ -5122,7 +5130,15 @@ fn adf_sectors_per_track(adf_len: usize) -> usize {
     FloppyDensity::from_adf_len(adf_len).sectors_per_track()
 }
 
-fn read_chip_word(chip_ram: &[u8], addr: u32) -> u16 {
+/// A disk write-DMA fetch. A pointer with A19 set on a board that routes
+/// Agnus's second DRAM bank separately reads that bank
+/// ([`crate::chipset::dma_ram`]); everything else wraps in the chip RAM.
+fn read_chip_word<M: AsDmaRam + ?Sized>(ram: &M, addr: u32) -> u16 {
+    let ram = ram.dma_ram();
+    if let Some(word) = ram.second_bank_word(addr) {
+        return word;
+    }
+    let chip_ram = ram.chip;
     if chip_ram.is_empty() {
         return 0;
     }
@@ -5132,7 +5148,13 @@ fn read_chip_word(chip_ram: &[u8], addr: u32) -> u16 {
     u16::from_be_bytes([hi, lo])
 }
 
-fn write_chip_word(chip_ram: &mut [u8], addr: u32, word: u16) {
+/// A disk read-DMA store; routed like [`read_chip_word`].
+fn write_chip_word<M: AsDmaRamMut + ?Sized>(ram: &mut M, addr: u32, word: u16) {
+    let mut ram = ram.dma_ram_mut();
+    if ram.write_second_bank_word(addr, word) {
+        return;
+    }
+    let chip_ram = ram.chip;
     if chip_ram.is_empty() {
         return;
     }

@@ -921,6 +921,13 @@ z3   = "0"           # Zorro III RAM (needs a 32-bit CPU): 64K..1G, power of two
 Sizes take a `K`, `M`, or (for Zorro III) `G` suffix -- `KB`/`KiB` and so
 on work too -- or a plain byte count, and must be multiples of 4 KiB.
 
+On a machine with the ECS 8372A Agnus (the `A500` and `A2000` profiles)
+and 512K of chip RAM, `slow` RAM is the Agnus's second DRAM bank, as on
+the real boards: the CPU sees it at `$C00000`, and the custom chips reach
+it by DMA at `$080000`-`$0FFFFF`. A program whose blitter, bitplane or
+audio pointers stray above 512K therefore behaves as on that hardware
+([Chipset](../internals/chipset.md)).
+
 `init` controls cold power-on contents for writable system RAM. The default,
 `"zero"`, preserves Copperline's normal compatibility behaviour. `"random"`
 fills chip, slow, motherboard, accelerator, A1000 WCS, and RAM-backed Zorro

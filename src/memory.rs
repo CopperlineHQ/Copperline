@@ -13,6 +13,7 @@ pub(crate) fn test_rom_with_interrupt_vectors() -> Vec<u8> {
     rom
 }
 
+use crate::chipset::dma_ram::{DmaRam, DmaRamMut, DRAM_BANK_BYTES};
 use crate::zorro::ZorroChain;
 use anyhow::{Context, Result};
 use std::path::Path;
@@ -306,6 +307,28 @@ impl Memory {
         rom[4..8].copy_from_slice(&0x00F8_0010u32.to_be_bytes()); // initial PC
         rom[0x10..0x12].copy_from_slice(&0x60FEu16.to_be_bytes()); // bra.s self
         Self::with_rom(rom, chip_ram_bytes, slow_ram_bytes, zorro, Vec::new())
+    }
+
+    /// The memory a chip-bus DMA address reaches. With `second_bank` set
+    /// (an 8372A board strapped for 512 KiB of chip RAM, see
+    /// [`crate::chipset::dma_ram`]) Agnus's second DRAM bank is the trapdoor
+    /// RAM the CPU sees at $C00000; `floating` is what a DMA read of an
+    /// unfitted part of that bank returns.
+    pub fn dma_ram(&self, second_bank: bool, floating: u16) -> DmaRam<'_> {
+        let bank_len = self.slow_ram.len().min(DRAM_BANK_BYTES);
+        let bank = second_bank.then(|| &self.slow_ram[..bank_len]);
+        DmaRam::new(&self.chip_ram, bank, floating)
+    }
+
+    /// Mutable form of [`Self::dma_ram`].
+    pub fn dma_ram_mut(&mut self, second_bank: bool, floating: u16) -> DmaRamMut<'_> {
+        let bank_len = self.slow_ram.len().min(DRAM_BANK_BYTES);
+        let bank = if second_bank {
+            Some(&mut self.slow_ram[..bank_len])
+        } else {
+            None
+        };
+        DmaRamMut::new(&mut self.chip_ram, bank, floating)
     }
 
     fn with_rom(

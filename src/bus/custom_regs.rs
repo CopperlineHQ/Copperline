@@ -816,8 +816,11 @@ impl Bus {
                 } else {
                     0
                 };
-                self.blitter
-                    .start_scheduled_delayed(val, &self.mem.chip_ram, strobe_clocks);
+                self.blitter.start_scheduled_delayed(
+                    val,
+                    &self.mem.dma_ram(self.dma_second_bank, self.data_bus),
+                    strobe_clocks,
+                );
                 if diag_blt_slots() {
                     eprintln!(
                         "BLTP {} {} {} START con0={:04x} con1={:04x} size={:04x} dmacon={:04x}",
@@ -881,8 +884,11 @@ impl Bus {
                 } else {
                     0
                 };
-                self.blitter
-                    .start_scheduled_ecs_delayed(val, &self.mem.chip_ram, strobe_clocks);
+                self.blitter.start_scheduled_ecs_delayed(
+                    val,
+                    &self.mem.dma_ram(self.dma_second_bank, self.data_bus),
+                    strobe_clocks,
+                );
                 self.record_blit_accounting();
                 self.slice_preempted = true;
                 false

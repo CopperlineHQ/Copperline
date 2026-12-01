@@ -746,7 +746,7 @@ impl Bus {
             if self.mem_watches_armed() {
                 self.note_dma_read(crate::debugger::WatchSource::Bitplane(plane as u8), addr, 2);
             }
-            let fetched = read_chip_word_wrapping(&self.mem.chip_ram, addr);
+            let fetched = self.dma_read_word_wrapping(addr);
             self.data_bus = fetched;
             self.annotate_bus_slot(
                 vpos,

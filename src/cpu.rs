@@ -5574,6 +5574,7 @@ impl CpuBus {
                     .grant_cpu_bus_access_at(Some(addr), size, CpuBusAccessKind::Write);
                 self.bus
                     .update_last_cpu_trace_data(u64::from(value), size.min(4) as u8);
+                self.bus.record_cpu_second_bank_write(off, size, value);
                 self.bus.ui_note_cpu_ram_write(addr, size);
                 write_be(&mut self.bus.mem.slow_ram, off, size, value);
                 self.dbg_note_memw(addr, size);

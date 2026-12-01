@@ -8,6 +8,7 @@
 
 #[cfg(test)]
 use super::agnus::{COLORCLOCKS_PER_LINE, PAL_LINES};
+use super::dma_ram::{AsDmaRam, DmaRam};
 
 pub const DMACON_COPEN: u16 = 1 << 7;
 
@@ -662,18 +663,26 @@ impl Copper {
         self.skip_next_move = true;
     }
 
-    pub fn fetch_decode(&mut self, chip_ram: &[u8]) -> CopperFetch {
+    pub fn fetch_decode<M: AsDmaRam + ?Sized>(&mut self, ram: &M) -> CopperFetch {
         if !self.is_running() {
             return CopperFetch::Idle;
         }
-        let pc = (self.pc as usize) & !1;
-        if pc + 2 > chip_ram.len() {
-            self.stop();
-            return CopperFetch::Idle;
-        }
-
+        let ram = ram.dma_ram();
         let word_pc = self.pc & !1;
-        let word = u16::from_be_bytes([chip_ram[pc], chip_ram[pc + 1]]);
+        // A PC with A19 set on a board that routes Agnus's second DRAM bank
+        // separately fetches from that bank (crate::chipset::dma_ram).
+        let word = match ram.second_bank_word(word_pc) {
+            Some(word) => word,
+            None => {
+                let chip_ram = ram.chip;
+                let pc = word_pc as usize;
+                if pc + 2 > chip_ram.len() {
+                    self.stop();
+                    return CopperFetch::Idle;
+                }
+                u16::from_be_bytes([chip_ram[pc], chip_ram[pc + 1]])
+            }
+        };
         self.pc = self.pc.wrapping_add(2) & !1;
 
         if let Some(first) = self.pending_first.take() {
@@ -722,7 +731,7 @@ impl Copper {
     /// the post-WAIT wake-up cycle cannot be spent there.
     pub fn step_eligible_slot(
         &mut self,
-        chip_ram: &[u8],
+        ram: DmaRam<'_>,
         vpos: u32,
         hpos: u32,
         blitter_busy: bool,
@@ -781,7 +790,7 @@ impl Copper {
                         }
                     }
                 }
-                match self.fetch_decode(chip_ram) {
+                match self.fetch_decode(&ram) {
                     CopperFetch::Idle => CopperSlotAction::Idle,
                     CopperFetch::FirstWord { word, .. } => {
                         CopperSlotAction::BusUsed { subtype: 0, word }
@@ -1097,6 +1106,34 @@ mod tests {
         let skip = CopperWait::new(0x7F01, 0xFF01);
         assert!(!skip.is_satisfied(0x7E, 0));
         assert!(skip.is_satisfied(0x7F, 0));
+    }
+
+    #[test]
+    fn a19_pc_fetches_from_separately_routed_second_bank() {
+        // An 8372A strapped for 512 KiB of chip RAM: a Copper list at
+        // $080000 lives in the trapdoor RAM that is Agnus's second bank.
+        let chip = vec![0u8; super::super::dma_ram::DRAM_BANK_BYTES];
+        let bank = [0x01, 0x80, 0x0A, 0xBC];
+        let ram = super::super::dma_ram::DmaRam::new(&chip, Some(&bank), 0);
+        let mut copper = Copper::new();
+        copper.jump(0x0008_0000);
+        assert_eq!(
+            copper.fetch_decode(&ram),
+            CopperFetch::FirstWord {
+                pc: 0x0008_0000,
+                word: 0x0180
+            }
+        );
+        assert!(matches!(
+            copper.fetch_decode(&ram),
+            CopperFetch::Instruction {
+                instruction: CopperInstruction::Move {
+                    register: 0x0180,
+                    value: 0x0ABC
+                },
+                ..
+            }
+        ));
     }
 
     #[test]

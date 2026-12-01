@@ -7126,3 +7126,20 @@ fn a_coasting_controller_goes_idle_exactly_at_its_bound() {
     assert!(ctrl.is_idle(), "idle at the bound");
     assert_eq!(ctrl.cck_until_idle(), None);
 }
+
+#[test]
+fn disk_dma_with_a19_reaches_separately_routed_second_bank() {
+    // An 8372A strapped for 512 KiB of chip RAM: disk DMA at $080000+
+    // reads and writes the trapdoor RAM, never the chip RAM below it.
+    let mut chip = vec![0u8; crate::chipset::dma_ram::DRAM_BANK_BYTES];
+    let mut bank = vec![0u8; crate::chipset::dma_ram::DRAM_BANK_BYTES];
+    {
+        let mut ram = DmaRamMut::new(&mut chip, Some(&mut bank), 0);
+        write_chip_word(&mut ram, 0x000A_0100, 0x4489);
+        assert_eq!(read_chip_word(&ram, 0x000A_0100), 0x4489);
+        // A19 clear still wraps within the chip RAM.
+        write_chip_word(&mut ram, 0x0002_0100, 0x1234);
+    }
+    assert_eq!(&bank[0x2_0100..0x2_0102], &[0x44, 0x89]);
+    assert_eq!(&chip[0x2_0100..0x2_0102], &[0x12, 0x34]);
+}
