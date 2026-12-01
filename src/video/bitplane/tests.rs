@@ -10138,6 +10138,65 @@ fn captured_fetch_at_cck_zero_keeps_its_origin_count_and_fetch_slots() {
 }
 
 #[test]
+fn ecs_and_aga_runs_below_the_hard_start_count_words_from_shw() {
+    // An ECS Agnus or AGA Alice DDFSTRT match below $18 only latches
+    // BPHSTART; the run starts at SHW ($18). The renderer's word count must
+    // follow the run the bus fetches, or the captured row is rejected and
+    // re-read from chip RAM at the wrong stride. With DDFSTOP $00 (fired
+    // before the start) the lo-res BPL64 run goes to the hard stop: seven
+    // gulps, 28 words, not the 32 a count from the raw $10 gives. OCS keeps
+    // the raw comparator origin.
+    for (revision, fmode, ddfstop) in [
+        (AgnusRevision::AgaAlice, 0x0003, 0x0000),
+        (AgnusRevision::AgaAlice, 0x0003, 0x00D8),
+        (AgnusRevision::Ecs8372Rev4, 0x0000, 0x0000),
+    ] {
+        let control = ControlState {
+            agnus_revision: revision,
+            dmacon: 0x0300,
+            bplcon0: 0x1200,
+            fmode,
+            diwstrt: 0x2C81,
+            diwstop: 0x2CC1,
+            ddfstrt: 0x0010,
+            ddfstop,
+            ..ControlState::default()
+        };
+        assert_eq!(
+            control.ddf_window(),
+            Some((0x0018, 0x00D8)),
+            "{revision:?} FMODE {fmode} DDFSTOP {ddfstop:#06X}"
+        );
+        assert_eq!(
+            control.words_per_row(native_frame_width_for_control(control)),
+            crate::chipset::agnus::bitplane_words_per_row(
+                revision, 0x1200, fmode, 0x0010, ddfstop, false
+            ),
+            "{revision:?} FMODE {fmode} DDFSTOP {ddfstop:#06X}"
+        );
+    }
+    let wide = ControlState {
+        agnus_revision: AgnusRevision::AgaAlice,
+        dmacon: 0x0300,
+        bplcon0: 0x1200,
+        fmode: 0x0003,
+        ddfstrt: 0x0010,
+        ddfstop: 0x0000,
+        ..ControlState::default()
+    };
+    assert_eq!(wide.words_per_row(native_frame_width_for_control(wide)), 28);
+    let ocs = ControlState {
+        agnus_revision: AgnusRevision::Ocs,
+        dmacon: 0x0300,
+        bplcon0: 0x1200,
+        ddfstrt: 0x0010,
+        ddfstop: 0x0000,
+        ..ControlState::default()
+    };
+    assert_eq!(ocs.ddf_window(), Some((0x0010, 0x00D8)));
+}
+
+#[test]
 fn captured_zero_origin_replaces_inverted_register_window() {
     // The middle band of ddfprobe-zero rewrites DDFSTRT behind the beam
     // to $10 while DDFSTOP remains $00, after the run already began at 0.

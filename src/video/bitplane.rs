@@ -6065,11 +6065,18 @@ fn render_from_input_with_scratch(
             // logged as control segments describe windows the sequencer
             // never ran (the oldhwstop band-entry rows), and the register-
             // derived maximum would otherwise disagree with the captured
-            // planes and push the row onto the fallback re-fetch path.
+            // planes and push the row onto the fallback re-fetch path. A
+            // wide-FMODE row has no run origin, but its capture is sized to
+            // the run the bus fetched (a DDFSTOP rewritten after the run
+            // stopped describes a window that never ran), so it is the
+            // authority too.
             let words_per_row = captured_bitplane_rows
                 .get(y)
                 .and_then(Option::as_ref)
-                .filter(|row| row.fetch_origin_cck.is_some() && row.words_per_row != 0)
+                .filter(|row| {
+                    (row.fetch_origin_cck.is_some() || base_controls[y].fetch_quantum() != 1)
+                        && row.words_per_row != 0
+                })
                 .map(|row| row.words_per_row)
                 .unwrap_or_else(|| line_words_per_row(base_controls[y], row_control_segments));
             let beam_y = visible_line0 as u32 + y as u32;
@@ -8480,17 +8487,28 @@ fn effective_ddf_window(
     ddfstop: u16,
     harddis: bool,
 ) -> Option<(u16, u16)> {
-    // The start is not floored to the hardwired window: a DDFSTRT below $18
-    // keeps its raw fetch-grid position (see `effective_ddf_start_hpos`).
-    let (_, hard_stop) = ddf_hard_bounds(harddis);
+    let (hard_start, hard_stop) = ddf_hard_bounds(harddis);
     let start = effective_ddf_start_hpos_raw(revision, hires, ddfstrt);
     let mut stop = effective_ddf_stop_hpos(revision, hires, ddfstop);
     if start == 0 || start > hard_stop {
         return None;
     }
-    if matches!(revision, AgnusRevision::Ocs) && stop == start {
+    // A DDFSTOP match before the start finds no run to stop; the run DDFSTRT
+    // starts ends at the hardwired stop (see
+    // `agnus::effective_bitplane_ddf_window`, including its two-run TODO).
+    if stop < start || (matches!(revision, AgnusRevision::Ocs) && stop == start) {
         stop = hard_stop;
     }
+    // OCS keeps a DDFSTRT below $18 at its raw fetch-grid position (see
+    // `effective_ddf_start_hpos`). On an ECS Agnus or AGA Alice such a match
+    // only latches BPHSTART and the run starts at SHW ($18, see
+    // `ddf_run_start_hpos`), so its words count from there, as the bus
+    // fetches them.
+    let start = if matches!(revision, AgnusRevision::Ocs) {
+        start
+    } else {
+        start.max(hard_start)
+    };
     let stop = stop.min(hard_stop);
     (stop >= start).then_some((start, stop))
 }

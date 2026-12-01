@@ -33,9 +33,11 @@
 ; +16,-16 (bands 10/13, on-grid: tap 8 linear, tap 56 folded),
 ; -16,-32 (bands 11/12), -10,-18 (bands 14/15).
 ; Re-verified 2026-08-27 on vAmiga 5.0b1's new A1200_2MB AGA setup: every
-; band position agrees, with one raster line of disagreement at a band edge
-; (104 of 202628 pixels, all on row 130) -- the two models place that single
-; transition line differently.  Hi-res/SHRES pipeline scaling is not pinned.
+; band position agrees.  The one transition line that differed then (row
+; 130) matches since 2026-11-30 (0 of 202628 pixels differ): the band's
+; mid-line DDFSTRT rewrite had given the renderer a larger register window
+; than the captured wide-FMODE run, so it re-read that row from chip RAM.
+; Hi-res/SHRES pipeline scaling is not pinned.
 CUST   equ $dff000
 BMP    equ $40000
 CLIST  equ $60000

@@ -198,9 +198,11 @@ matrix: 48 bands covering hi-res and SHRES, 32/64-bit fetches, on-grid
 starts and off-grid phases, and taps around the candidate pipeline
 boundaries. At vAmiga v5 revision `8ee181c8a4ac420f04402c82de20977b312027c5`,
 the resolution-dependent scroll mask removes the SHRES BPL32 wrap
-disagreements. The complete matrix still differs by 284 of 202,628 aligned
-pixels (0.140%): 28 pixels on the first line and 32 pixels on each of the
-four lines in bands 40 and 44. Those two bands select SHRES BPL64,
+disagreements. The complete matrix still differs by 256 of 202,628 aligned
+pixels (0.126%): 32 pixels on each of the four lines in bands 40 and 44.
+(The first line's 28-pixel disagreement went once the renderer took the
+captured wide-FMODE row's word count over the register window of a mid-line
+DDFSTRT rewrite.) Those two bands select SHRES BPL64,
 DDFSTRT `$42`, and legacy taps 0/16 (both wrap to native tap 0). vAmiga puts
 their markers one 64-sample gulp to the right. The other 46 band interiors
 agree. That is the lo-res wrapped boundary (arrival 16 + 64 samples, one

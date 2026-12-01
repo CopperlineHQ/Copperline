@@ -38,7 +38,8 @@ use winit::keyboard::KeyCode;
 
 /// One control on an emulated controller, in the order the remap UI lists
 /// them. Directions and the two joystick buttons apply to every device; the
-/// rest are CD32 pad buttons, inert on a plain joystick.
+/// rest are CD32 pad buttons, inert on a plain joystick (see
+/// [`JoyControl::on_device`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum JoyControl {
     Up,
@@ -78,6 +79,33 @@ impl JoyControl {
     /// Stable index into a per-control array.
     pub const fn index(self) -> usize {
         self as usize
+    }
+
+    /// Whether `device` has this control, and so whether a key bound to it
+    /// has anything to drive in that port.
+    ///
+    /// A digital joystick has the four direction switches, fire on /FIRx
+    /// and button 2 on POTxY. A CD32 pad adds green, yellow, play, reverse
+    /// and forward, which reach the machine only through its serial button
+    /// shifter. A mouse driven from the keys moves with the directions and
+    /// clicks with fire (left), button 2 (right) and green (middle, on
+    /// POTxX). Any other device has none of them.
+    pub fn on_device(self, device: crate::bus::PortDevice) -> bool {
+        use crate::bus::PortDevice;
+        let cd32 = device == PortDevice::Cd32Pad;
+        let stick = cd32 || device == PortDevice::Joystick;
+        match self {
+            JoyControl::Up
+            | JoyControl::Down
+            | JoyControl::Left
+            | JoyControl::Right
+            | JoyControl::Fire
+            | JoyControl::Button2 => stick || device.is_mouse(),
+            JoyControl::Green => cd32 || device.is_mouse(),
+            JoyControl::Yellow | JoyControl::Play | JoyControl::Rewind | JoyControl::Forward => {
+                cd32
+            }
+        }
     }
 
     /// Label shown in the remap UI.

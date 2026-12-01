@@ -3951,16 +3951,33 @@ impl App {
         }
     }
 
-    /// Whether a keyboard mapping owns its keys right now: mapping 0
+    /// Whether a keyboard mapping drives a port right now: mapping 0
     /// (cursor keys) when a port routes to the keyboard source, mapping 1
-    /// (numpad) when it is the gamepad port's stand-in.
+    /// (numpad) when it is the gamepad port's stand-in. Which of its keys
+    /// it then takes is [`Self::keyboard_mapping_owns`]'s answer.
+    #[cfg(test)]
     fn keyboard_mapping_active(&self, mapping: usize) -> bool {
+        self.keyboard_mapping_port(mapping).is_some()
+    }
+
+    /// The port keyboard mapping `mapping` drives right now, if any.
+    fn keyboard_mapping_port(&self, mapping: usize) -> Option<usize> {
         let r = self.host_routing();
         if mapping == 0 {
-            r.keyboard.is_some()
+            r.keyboard
         } else {
-            r.keyboard2.is_some()
+            r.keyboard2
         }
+    }
+
+    /// Whether keyboard mapping `mapping` takes the keys bound to `control`
+    /// away from the Amiga keyboard right now: only while it drives a port
+    /// whose device has that control. The CD32 pad's extra buttons are
+    /// nothing on a plain joystick, so there their keys (Return is Play)
+    /// keep typing on the Amiga keyboard.
+    fn keyboard_mapping_owns(&self, mapping: usize, control: keymap::JoyControl) -> bool {
+        self.keyboard_mapping_port(mapping)
+            .is_some_and(|port| control.on_device(self.emu.bus().input.device(port)))
     }
 
     /// Drive a mouse port from the cursor-key mapping: held direction
@@ -4327,13 +4344,15 @@ impl App {
     }
 
     /// Consume a mapped host key as joystick input when keyboard joystick
-    /// emulation is active. Releases for previously consumed mapped keys
-    /// are also swallowed, even if a gamepad has taken over meanwhile.
+    /// emulation is active and the driven device has the key's control
+    /// (see [`Self::keyboard_mapping_owns`]). Releases for previously
+    /// consumed mapped keys are also swallowed, even if a gamepad has taken
+    /// over meanwhile.
     fn handle_keyboard_joystick_key(&mut self, code: KeyCode, pressed: bool) -> bool {
-        let Some((mapping, _control)) = self.keymap.lookup(code) else {
+        let Some((mapping, control)) = self.keymap.lookup(code) else {
             return false;
         };
-        let active = self.keyboard_mapping_active(mapping);
+        let active = self.keyboard_mapping_owns(mapping, control);
         let was_held = self.keyboard_joy_held[mapping].is_set(code);
         if (!active || !pressed) && !was_held {
             // A key pressed before this mapping took ownership still owes

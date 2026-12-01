@@ -778,6 +778,7 @@ impl Bus {
         }
         if tick.new_lines != 0 || tick.new_frames != 0 {
             self.bitplane_ddfstart_miss = None;
+            self.bitplane_ddfstop_held = None;
             self.ocs_same_line_diw_start_blocked_vpos = None;
             // Carry the DDF sequencer flops into the new line. Quanta are at
             // most a few colour clocks, so exactly one line boundary can be
@@ -1505,6 +1506,69 @@ impl Bus {
             .is_some_and(|miss| miss.vpos == vpos && miss.ddfstart == ddfstart)
     }
 
+    /// Once a line's fetch run has stopped -- at its DDFSTOP match or at the
+    /// hardwired stop -- it is over for the line: a DDFSTOP written after
+    /// that cannot restart it, because only a DDFSTRT match starts a run
+    /// (and the line's match has passed). The wide-FMODE value window has no
+    /// run state and would read the new register pair as a fresh window,
+    /// fetching again from the write onwards (with the modulo applied a
+    /// second time) whenever the new pair spans the beam -- a stop rewritten
+    /// below DDFSTRT, which runs to the hard stop, or one moved later. The
+    /// outgoing value is held for the rest of the line instead. The judgment
+    /// uses the sequencer's edge semantics (`ddf_line.rs`): the outgoing stop
+    /// still fires on the write's effect clock.
+    ///
+    /// TODO: a write that moves a still-pending stop behind the beam leaves
+    /// the run without a stop that can fire, so it should continue to the
+    /// hardwired stop drain as the FMODE=0 flop walk does; this value window
+    /// stops the run at the write instead.
+    pub(super) fn record_ddfstop_write_after_run_end(&mut self, previous: u16) {
+        if self.ddf_seq_active() {
+            // FMODE=0: the walked flop table keeps the run state itself.
+            return;
+        }
+        let vpos = self.agnus.vpos;
+        if self
+            .bitplane_ddfstop_held
+            .is_some_and(|held| held.vpos == vpos)
+        {
+            // An earlier write already found the run over on this line.
+            return;
+        }
+        let bplcon0 = self.effective_bitplane_bplcon0();
+        let Some((start, stop)) = effective_ddf_window(
+            self.agnus.revision(),
+            bplcon0,
+            self.denise.ddfstrt,
+            previous,
+            self.harddis_for(bplcon0),
+        ) else {
+            return;
+        };
+        let effect = u32::from(self.agnus.hpos as u16 + super::ddf_line::DDF_WRITE_COMMIT_CCK);
+        let start = u32::from(start);
+        if start >= effect || self.bitplane_ddfstart_missed_on_line(vpos, start) {
+            // No run has started on this line yet: the new stop governs it.
+            return;
+        }
+        if u32::from(stop) <= effect {
+            self.bitplane_ddfstop_held = Some(BitplaneDdfStopHeld {
+                vpos,
+                ddfstop: previous,
+            });
+        }
+    }
+
+    /// The DDFSTOP the wide-FMODE value window uses on line `vpos`: the
+    /// held value of a run that ended before a later DDFSTOP write, or the
+    /// register.
+    pub(super) fn bitplane_ddfstop_on_line(&self, vpos: u32) -> u16 {
+        match self.bitplane_ddfstop_held {
+            Some(held) if held.vpos == vpos => held.ddfstop,
+            _ => self.denise.ddfstop,
+        }
+    }
+
     pub(super) fn bitplane_slot_active_at(&self, vpos: u32, hpos: u32) -> bool {
         if self.ddf_seq_active() {
             // FMODE=0: the walked DDF sequencer table owns the decision
@@ -1626,7 +1690,7 @@ impl Bus {
             bplen: dmacon & (DMACON_DMAEN | DMACON_BPLEN) == (DMACON_DMAEN | DMACON_BPLEN),
             bplcon0: bitplane_slot_plan_bplcon0_key(bplcon0, self.aga_enabled()),
             ddfstrt: self.denise.ddfstrt,
-            ddfstop: self.denise.ddfstop,
+            ddfstop: self.bitplane_ddfstop_on_line(self.agnus.vpos),
             fmode: self.agnus.fmode(),
             harddis: self.harddis_for(bplcon0),
         };

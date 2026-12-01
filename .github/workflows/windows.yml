@@ -371,6 +371,9 @@ jobs:
             }
           }
           if (-not (Test-Path ci-bins\bin\copperline.exe)) { throw "copperline.exe was not staged" }
+          # The checkout these binaries were compiled in, for the test jobs
+          # (packaging/windows/reach-build-checkout.ps1).
+          (Get-Location).Path | Set-Content -Path ci-bins\checkout-path.txt
           Get-ChildItem ci-bins, ci-bins\bin
       - name: Upload binaries for the test jobs
         uses: actions/upload-artifact@v7
@@ -541,6 +544,12 @@ jobs:
         with:
           name: windows-test-bins-${{ matrix.arch }}
           path: ci-bins
+      - name: Reach the build job's checkout
+        shell: pwsh
+        # The binaries find fixtures and the emulator under the checkout
+        # they were compiled in, which can be on the other drive from this
+        # job's (see the script).
+        run: packaging/windows/reach-build-checkout.ps1 -RecordPath ci-bins\checkout-path.txt
       - name: Unit tests
         shell: pwsh
         # The inline #[cfg(test)] suites in the lib and binaries, prebuilt
@@ -558,8 +567,8 @@ jobs:
         shell: pwsh
         # The suites spawn copperline.exe, copperline-ctl.exe, and the other
         # ordinary binaries through compile-time CARGO_BIN_EXE_* paths under
-        # the --target build directory (the same absolute path in every job
-        # of this repo on hosted runners), so restore everything the
+        # the --target build directory of the test-bins job's checkout,
+        # which the step above makes lead here, so restore everything the
         # test-bins job staged there first.
         run: |
           $ErrorActionPreference = "Stop"
@@ -599,6 +608,12 @@ jobs:
         with:
           name: windows-test-bins-${{ matrix.arch }}
           path: ci-bins
+      - name: Reach the build job's checkout
+        shell: pwsh
+        # The binaries find fixtures and the emulator under the checkout
+        # they were compiled in, which can be on the other drive from this
+        # job's (see the script).
+        run: packaging/windows/reach-build-checkout.ps1 -RecordPath ci-bins\checkout-path.txt
       - name: Probe golden renders
         shell: pwsh
         # tests/probe_golden.rs is fully self-contained (committed probe
@@ -611,8 +626,8 @@ jobs:
         # re-bless workflow.
         #
         # The test harness spawns the emulator through the compile-time
-        # CARGO_BIN_EXE_copperline path, which on hosted runners is the same
-        # absolute path in every job of this repo -- hence the copy of the
+        # CARGO_BIN_EXE_copperline path, under the test-bins job's checkout
+        # (which the step above makes lead here) -- hence the copy of the
         # staged binaries into the --target build directory before running.
         run: |
           $ErrorActionPreference = "Stop"
