@@ -704,6 +704,22 @@ probe_tests! {
     // the stop and the 24-word fetch shears the markers (the Pacmania
     // WHDLoad AGA regression class); FS-UAE/WinUAE-core semantics.
     golden_ddfprobe_agahwstop => probe_aga("ddfprobe-agahwstop", "ddfprobe-agahwstop.bin", 16.0);
+    // A DDFSTOP that fires before DDFSTRT finds no run to stop, so a lo-res
+    // BPL64 $38 run ends at the $D8 hard stop: DDFSTOP $D8, $0100 (masked
+    // to $00) and $10 all fetch the same six gulps and a -48 modulo keeps
+    // every band's bars straight. Reading the inverted pair as no window
+    // blanks the lower two bands (the Aladdin AGA intro, issue #1029).
+    golden_ddfprobe_agaearlystop => probe_aga("ddfprobe-agaearlystop", "ddfprobe-agaearlystop.bin", 16.0);
+    // A wide-FMODE run that has stopped stays stopped for the line: a
+    // DDFSTOP rewrite after the stop (to $00, below DDFSTRT) cannot restart
+    // it, so the top band stays straight. An Alice DDFSTRT $10 run starts at
+    // SHW $18 and fetches 28 words to the hard stop, matching its -56
+    // modulo in the bottom band.
+    golden_ddfprobe_agaearlystop2 => probe_aga("ddfprobe-agaearlystop2", "ddfprobe-agaearlystop2.bin", 16.0);
+    // Bitplane DMA only takes sprite 7's slot inside the vertical display
+    // window: an armed $28/$00 DDF pair in vertical blank leaves the line-$19
+    // control-word fetch alone, so the sprite shows.
+    golden_ddfprobe_spr7vblank => probe_aga("ddfprobe-spr7vblank", "ddfprobe-spr7vblank.bin", 16.0);
     // The DDF start flop sets on the single colour clock where the counter
     // equals DDFSTRT: a write that moves the match behind the beam before
     // the old position fired drops the whole line (the blank middle band),

@@ -567,6 +567,7 @@ impl Bus {
                 }
                 let previous = self.denise.ddfstop;
                 self.denise.ddfstop = val;
+                self.record_ddfstop_write_after_run_end(previous);
                 self.ddf_seq_record_ddf_write(
                     super::ddf_line::DdfSeqWriteKind::Ddfstop(val),
                     previous,

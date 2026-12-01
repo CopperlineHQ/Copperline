@@ -594,16 +594,19 @@ impl Bus {
             }
             if !self.sprite_dma_inhibited_by_vertical_blank_at(vpos) {
                 let spren = dmacon & (DMACON_DMAEN | DMACON_SPREN) == (DMACON_DMAEN | DMACON_SPREN);
-                let ddf_blocked = sprite_dma_disabled_by_bitplane_ddf(
-                    sprite,
-                    self.agnus.revision(),
-                    self.effective_bitplane_bplcon0(),
-                    self.agnus.fmode(),
-                    self.effective_bitplane_dmacon(),
-                    self.denise.ddfstrt,
-                    self.denise.ddfstop,
-                    self.harddis_active(),
-                );
+                // Bitplane DMA can only take the slot on a line inside the
+                // vertical display window.
+                let ddf_blocked = self.diw_vertical_open_at(vpos)
+                    && sprite_dma_disabled_by_bitplane_ddf(
+                        sprite,
+                        self.agnus.revision(),
+                        self.effective_bitplane_bplcon0(),
+                        self.agnus.fmode(),
+                        self.effective_bitplane_dmacon(),
+                        self.denise.ddfstrt,
+                        self.denise.ddfstop,
+                        self.harddis_active(),
+                    );
                 if is_slot1 {
                     self.sprite_slot1(sprite, vpos, spren, ddf_blocked);
                 } else {
@@ -728,6 +731,9 @@ impl Bus {
         let mut fetched_lines = 0usize;
         let bitplane_bplcon0 = self.effective_bitplane_bplcon0();
         let bitplane_dmacon = self.effective_bitplane_dmacon();
+        // Bitplane DMA can only take a sprite slot on a line inside the
+        // vertical display window.
+        let bitplane_vertical = self.diw_vertical_open_at(vpos);
         for (sprite, &slot1_hpos) in SPRITE_DMA_SLOT1_HPOS.iter().enumerate() {
             // Each sprite line uses two hardware DMA slots: $15+4N fetches
             // POS or DATA, $17+4N fetches CTL or DATB. Both crossings are
@@ -748,16 +754,17 @@ impl Bus {
             let spren_at = |dmacon: u16| {
                 dmacon & (DMACON_DMAEN | DMACON_SPREN) == (DMACON_DMAEN | DMACON_SPREN)
             };
-            let ddf_blocked = sprite_dma_disabled_by_bitplane_ddf(
-                sprite,
-                self.agnus.revision(),
-                bitplane_bplcon0,
-                self.agnus.fmode(),
-                bitplane_dmacon,
-                self.denise.ddfstrt,
-                self.denise.ddfstop,
-                self.harddis_for(bitplane_bplcon0),
-            );
+            let ddf_blocked = bitplane_vertical
+                && sprite_dma_disabled_by_bitplane_ddf(
+                    sprite,
+                    self.agnus.revision(),
+                    bitplane_bplcon0,
+                    self.agnus.fmode(),
+                    bitplane_dmacon,
+                    self.denise.ddfstrt,
+                    self.denise.ddfstop,
+                    self.harddis_for(bitplane_bplcon0),
+                );
             if (old_hpos..new_hpos).contains(&slot1_hpos) {
                 let dmacon_now = self.effective_bitplane_dmacon_at(slot_cck(slot1_hpos));
                 // The start-of-line comparator update runs on every line,
@@ -1158,11 +1165,12 @@ impl Bus {
         if ram_len == 0 {
             return;
         }
+        let line_ddfstop = self.bitplane_ddfstop_on_line(vpos);
         let Some((effective_ddfstart, effective_ddfstop)) = effective_ddf_window(
             self.agnus.revision(),
             display_bplcon0,
             self.denise.ddfstrt,
-            self.denise.ddfstop,
+            line_ddfstop,
             self.harddis_for(display_bplcon0),
         ) else {
             return;
@@ -1225,7 +1233,7 @@ impl Bus {
                     anchor_bplcon0,
                     self.agnus.fmode(),
                     self.denise.ddfstrt,
-                    self.denise.ddfstop,
+                    line_ddfstop,
                     self.harddis_for(anchor_bplcon0),
                 )
             },

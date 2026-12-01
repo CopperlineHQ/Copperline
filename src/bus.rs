@@ -536,6 +536,16 @@ struct BitplaneDdfStartMiss {
     ddfstart: u32,
 }
 
+/// The DDFSTOP value that governs the rest of line `vpos` for the
+/// wide-FMODE value window, held because the run it ended was already over
+/// when a later DDFSTOP write reached the comparator (see
+/// `Bus::record_ddfstop_write_after_run_end`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct BitplaneDdfStopHeld {
+    vpos: u32,
+    ddfstop: u16,
+}
+
 /// Cache key for the memoized bitplane slot plan: every register input that
 /// feeds the Agnus fetch-ownership computation. The vpos-dependent gates
 /// (vertical display window, DDFSTRT write miss) are evaluated live in
@@ -1486,6 +1496,8 @@ pub struct Bus {
     bitplane_dmacon_delay: Option<BitplaneDmaconDelay>,
     bitplane_bplcon0_delay: Option<BitplaneBplcon0Delay>,
     bitplane_ddfstart_miss: Option<BitplaneDdfStartMiss>,
+    #[serde(default)]
+    bitplane_ddfstop_held: Option<BitplaneDdfStopHeld>,
     /// Memoized bitplane fetch plans for `bitplane_slot_active_at`, keyed on
     /// the registers that feed it. The arbiter asks for bitplane ownership on
     /// every slot candidate, and mid-line fetch-shape changes can alternate
@@ -4049,6 +4061,7 @@ impl Bus {
             bitplane_dmacon_delay: None,
             bitplane_bplcon0_delay: None,
             bitplane_ddfstart_miss: None,
+            bitplane_ddfstop_held: None,
             bitplane_slot_plan_cache: BitplaneSlotPlanCache::new(),
             wide_bitplane_hot_line: WideBitplaneHotLine::new(),
             wide_bitplane_dynamic_vpos: std::cell::Cell::new(None),
@@ -5715,6 +5728,7 @@ impl Bus {
         self.bitplane_dmacon_delay = None;
         self.bitplane_bplcon0_delay = None;
         self.bitplane_ddfstart_miss = None;
+        self.bitplane_ddfstop_held = None;
         self.wide_bitplane_hot_line.invalidate();
         self.wide_bitplane_dynamic_vpos.set(None);
         self.mem.overlay = true;
