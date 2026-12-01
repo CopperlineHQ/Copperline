@@ -3256,7 +3256,7 @@ pub fn exec_core(emu: &mut Emulator, ctx: &mut SessionCtx, op: &CoreOp) -> Resul
                 })
                 .flatten();
             let entries: Vec<Value> =
-                crate::disasm::dump_copper_list(|a| bus.peek_word_any(a), start, *max)
+                crate::disasm::dump_copper_list(|a| bus.peek_copper_word(a), start, *max)
                     .into_iter()
                     .map(|(addr, text)| {
                         let beam = traced.and_then(|(frame, cols, records)| {

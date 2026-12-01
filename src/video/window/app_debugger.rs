@@ -671,7 +671,7 @@ impl App {
                 ResourceKind::Copperlist => {
                     let bus = self.emu.bus();
                     let lines =
-                        crate::disasm::dump_copper_list(|a| bus.peek_word_any(a), r.address, 12)
+                        crate::disasm::dump_copper_list(|a| bus.peek_copper_word(a), r.address, 12)
                             .into_iter()
                             .map(|(addr, text)| format!("{addr:06X}: {text}"))
                             .collect();
@@ -2509,7 +2509,9 @@ impl App {
                     )));
                 }
                 let cbreaks = bus.ui_copper_breaks();
-                for (addr, text) in crate::disasm::dump_copper_list(read, start, 30) {
+                for (addr, text) in
+                    crate::disasm::dump_copper_list(|a| bus.peek_copper_word(a), start, 30)
+                {
                     let marker = if cbreaks.contains(&addr) { "*" } else { " " };
                     let line = format!("{marker}{addr:06X}  {text}");
                     lines.push(if !stopped && addr == anchor {

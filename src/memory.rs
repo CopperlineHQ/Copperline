@@ -313,22 +313,29 @@ impl Memory {
     /// (an 8372A board strapped for 512 KiB of chip RAM, see
     /// [`crate::chipset::dma_ram`]) Agnus's second DRAM bank is the trapdoor
     /// RAM the CPU sees at $C00000; `floating` is what a DMA read of an
-    /// unfitted part of that bank returns.
+    /// unfitted part of that bank returns. Reads through it have no side
+    /// effects.
     pub fn dma_ram(&self, second_bank: bool, floating: u16) -> DmaRam<'_> {
         let bank_len = self.slow_ram.len().min(DRAM_BANK_BYTES);
         let bank = second_bank.then(|| &self.slow_ram[..bank_len]);
         DmaRam::new(&self.chip_ram, bank, floating)
     }
 
-    /// Mutable form of [`Self::dma_ram`].
-    pub fn dma_ram_mut(&mut self, second_bank: bool, floating: u16) -> DmaRamMut<'_> {
+    /// Mutable form of [`Self::dma_ram`], for channels that move words over
+    /// the chip data bus: `bus` is that bus's latch, which takes every word
+    /// they drive and which an undriven read floats to.
+    pub fn dma_ram_mut<'a>(
+        &'a mut self,
+        second_bank: bool,
+        bus: &'a std::cell::Cell<u16>,
+    ) -> DmaRamMut<'a> {
         let bank_len = self.slow_ram.len().min(DRAM_BANK_BYTES);
         let bank = if second_bank {
             Some(&mut self.slow_ram[..bank_len])
         } else {
             None
         };
-        DmaRamMut::new(&mut self.chip_ram, bank, floating)
+        DmaRamMut::new(&mut self.chip_ram, bank, bus)
     }
 
     fn with_rom(

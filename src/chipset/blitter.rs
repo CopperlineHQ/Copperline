@@ -94,29 +94,31 @@ fn chip_off(ptr: u32, ram_len: usize) -> Option<usize> {
     (off + 1 < ram_len).then_some(off)
 }
 
-/// A blitter channel read. A pointer with A19 set on a board that routes
-/// Agnus's second DRAM bank separately reads that bank
-/// ([`crate::chipset::dma_ram`]); everything else reads the chip RAM image.
+/// A blitter channel read, putting the word on the chip data bus. On a
+/// board that routes Agnus's second DRAM bank separately the pointer
+/// decodes as Agnus does there ([`crate::chipset::dma_ram`]); everything
+/// else reads the chip RAM image.
 fn read_word<M: AsDmaRam + ?Sized>(ram: &M, ptr: u32) -> u16 {
     let ram = ram.dma_ram();
-    if let Some(word) = ram.second_bank_word(ptr) {
+    if let Some(word) = ram.routed_word(ptr) {
         return word;
     }
-    let ram = ram.chip;
-    let Some(off) = chip_off(ptr, ram.len()) else {
+    let chip = ram.chip;
+    let Some(off) = chip_off(ptr, chip.len()) else {
         return 0;
     };
-    let hi = ram[off];
-    let lo = ram[off + 1];
-    u16::from_be_bytes([hi, lo])
+    let word = u16::from_be_bytes([chip[off], chip[off + 1]]);
+    ram.drive(word);
+    word
 }
 
 /// A blitter D write; routed like [`read_word`].
 fn write_word<M: AsDmaRamMut + ?Sized>(ram: &mut M, ptr: u32, val: u16) {
     let mut ram = ram.dma_ram_mut();
-    if ram.write_second_bank_word(ptr, val) {
+    if ram.write_routed_word(ptr, val) {
         return;
     }
+    ram.drive(val);
     let ram = ram.chip;
     let len = ram.len();
     let Some(off) = chip_off(ptr, len) else {

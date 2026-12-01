@@ -5446,13 +5446,14 @@ impl Bus {
         self.mem.dma_ram(self.dma_second_bank, self.data_bus)
     }
 
-    /// One display or audio DMA word at chip-bus address `addr`: from the
-    /// separately routed second DRAM bank when A19 selects it, otherwise
-    /// from the chip RAM image, wrapping past its end.
+    /// One display or audio DMA word at chip-bus address `addr`, decoded as
+    /// Agnus does on a board that routes its second DRAM bank separately,
+    /// otherwise from the chip RAM image, wrapping past its end. The caller
+    /// latches the word on the data bus.
     #[inline]
     pub(crate) fn dma_read_word_wrapping(&self, addr: u32) -> u16 {
         if self.dma_second_bank {
-            if let Some(word) = self.dma_ram().second_bank_word(addr) {
+            if let Some(word) = self.dma_ram().routed_word(addr) {
                 return word;
             }
         }
@@ -8024,10 +8025,10 @@ impl Bus {
 
     fn finish_pending_blitter(&mut self) {
         let was_busy = self.blitter.busy;
-        if self
-            .blitter
-            .finish_scheduled_now(&mut self.mem.dma_ram_mut(self.dma_second_bank, self.data_bus))
-        {
+        if self.blitter.finish_scheduled_now(&mut self.mem.dma_ram_mut(
+            self.dma_second_bank,
+            std::cell::Cell::from_mut(&mut self.data_bus),
+        )) {
             self.latch_blitter_completion("forced");
             self.trace_blitter_forced_finish(was_busy);
         }
@@ -9115,7 +9116,10 @@ impl Bus {
             let disk_irq = self.floppy.tick(
                 cck,
                 dmacon,
-                &mut self.mem.dma_ram_mut(self.dma_second_bank, self.data_bus),
+                &mut self.mem.dma_ram_mut(
+                    self.dma_second_bank,
+                    std::cell::Cell::from_mut(&mut self.data_bus),
+                ),
             );
             for transfer in self.floppy.take_dma_trace() {
                 let trace_position = if transfer.instantaneous {
@@ -10038,8 +10042,6 @@ impl Bus {
             && self.last_frame_chip_ram.len() == self.frame_ram_image_len()
         {
             std::sync::Arc::clone(&self.last_frame_chip_ram)
-        } else if crate::envcfg::flag("COPPERLINE_RENDER_LIVE_CHIP_RAM") {
-            std::sync::Arc::new(self.mem.chip_ram.clone())
         } else {
             let mut image = Vec::new();
             self.fill_frame_ram_image(&mut image);
@@ -11006,6 +11008,20 @@ impl Bus {
         }
         regions.sort_by_key(|(base, _)| *base);
         regions
+    }
+
+    /// The word the Copper fetches at `addr`, read without side effects for
+    /// Copper list disassembly. On a board that routes Agnus's second DRAM
+    /// bank separately this is Agnus's DMA view (a list at $080000 is in the
+    /// trapdoor RAM, not where the CPU sees $080000); elsewhere it matches
+    /// [`Self::peek_word_any`].
+    pub fn peek_copper_word(&self, addr: u32) -> u16 {
+        if self.dma_second_bank {
+            if let Some(word) = self.dma_ram().routed_word(addr) {
+                return word;
+            }
+        }
+        self.peek_word_any(addr)
     }
 
     /// Read a 16-bit big-endian word from whichever RAM/ROM region maps

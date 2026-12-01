@@ -5130,12 +5130,13 @@ fn adf_sectors_per_track(adf_len: usize) -> usize {
     FloppyDensity::from_adf_len(adf_len).sectors_per_track()
 }
 
-/// A disk write-DMA fetch. A pointer with A19 set on a board that routes
-/// Agnus's second DRAM bank separately reads that bank
-/// ([`crate::chipset::dma_ram`]); everything else wraps in the chip RAM.
+/// A disk write-DMA fetch, putting the word on the chip data bus. On a
+/// board that routes Agnus's second DRAM bank separately the pointer
+/// decodes as Agnus does there ([`crate::chipset::dma_ram`]); everything
+/// else wraps in the chip RAM.
 fn read_chip_word<M: AsDmaRam + ?Sized>(ram: &M, addr: u32) -> u16 {
     let ram = ram.dma_ram();
-    if let Some(word) = ram.second_bank_word(addr) {
+    if let Some(word) = ram.routed_word(addr) {
         return word;
     }
     let chip_ram = ram.chip;
@@ -5145,15 +5146,18 @@ fn read_chip_word<M: AsDmaRam + ?Sized>(ram: &M, addr: u32) -> u16 {
     let off = (addr as usize) % chip_ram.len();
     let hi = chip_ram[off];
     let lo = chip_ram[(off + 1) % chip_ram.len()];
-    u16::from_be_bytes([hi, lo])
+    let word = u16::from_be_bytes([hi, lo]);
+    ram.drive(word);
+    word
 }
 
 /// A disk read-DMA store; routed like [`read_chip_word`].
 fn write_chip_word<M: AsDmaRamMut + ?Sized>(ram: &mut M, addr: u32, word: u16) {
     let mut ram = ram.dma_ram_mut();
-    if ram.write_second_bank_word(addr, word) {
+    if ram.write_routed_word(addr, word) {
         return;
     }
+    ram.drive(word);
     let chip_ram = ram.chip;
     if chip_ram.is_empty() {
         return;

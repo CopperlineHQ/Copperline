@@ -17309,6 +17309,86 @@ fn display_and_audio_dma_with_a19_read_trapdoor_ram_on_8372a_512k() {
 }
 
 #[test]
+fn undriven_blitter_read_of_empty_second_bank_floats_to_the_previous_blitter_word() {
+    // 512 KiB of chip RAM on an 8372A with no trapdoor RAM: channel A reads
+    // $ABCD from chip RAM, channel B reads the empty second bank, and D
+    // stores B. The B read floats to the word A just put on the data bus,
+    // not to whatever the bus held before the blit.
+    let mut bus = bus_with_chip_and_slow_ram(512 * 1024, 0, AgnusRevision::Ecs8372Rev4);
+    bus.mem.chip_ram[0x0400..0x0402].copy_from_slice(&[0xAB, 0xCD]);
+    bus.data_bus = 0x1234;
+    bus.agnus.dmacon = DMACON_DMAEN | DMACON_BLTEN;
+    bus.agnus.hpos = 0x20;
+    const USE_A: u16 = 1 << 11;
+    const USE_B: u16 = 1 << 10;
+    // D = B.
+    assert!(!bus.custom_write(0x040, 2, u64::from(USE_A | USE_B | BLTCON0_USE_D | 0x00CC)));
+    assert!(!bus.custom_write(0x042, 2, 0));
+    assert!(!bus.custom_write(0x044, 2, 0xFFFF));
+    assert!(!bus.custom_write(0x046, 2, 0xFFFF));
+    for (reg, ptr) in [
+        (0x050, 0x0000_0400u32),
+        (0x04C, 0x0008_0400),
+        (0x054, 0x0000_0800),
+    ] {
+        assert!(!bus.custom_write(reg, 2, u64::from(ptr >> 16)));
+        assert!(!bus.custom_write(reg + 2, 2, u64::from(ptr & 0xFFFF)));
+    }
+    assert!(!bus.custom_write(0x058, 2, (1 << 6) | 1));
+    let mut guard = 0;
+    while bus.blitter.busy {
+        bus.advance_chipset(1);
+        guard += 1;
+        assert!(guard < 256, "one-word blit must complete");
+    }
+    assert_eq!(&bus.mem.chip_ram[0x0800..0x0802], &[0xAB, 0xCD]);
+}
+
+#[test]
+fn frame_replay_writes_reach_every_repeat_of_smaller_chip_ram_in_the_first_bank() {
+    // 256 KiB of chip RAM repeats through the first bank of an 8372A that
+    // routes its second bank to trapdoor RAM, and the frame RAM image lays
+    // both copies out, so one CPU write is replayed into each.
+    let mut bus = bus_with_chip_and_slow_ram(256 * 1024, 512 * 1024, AgnusRevision::Ecs8372Rev4);
+    let before = bus.current_frame_chip_ram_writes.len();
+    bus.record_cpu_chip_ram_write(0x0100, 2, 0xFFFF);
+    let offsets: Vec<u32> = bus.current_frame_chip_ram_writes[before..]
+        .iter()
+        .map(|write| write.offset)
+        .collect();
+    assert_eq!(offsets, vec![0x0_0100, 0x4_0100]);
+
+    // A full first bank, or a board without the routed bank, logs one copy.
+    for (chip, agnus) in [
+        (512 * 1024, AgnusRevision::Ecs8372Rev4),
+        (256 * 1024, AgnusRevision::Ocs),
+    ] {
+        let mut bus = bus_with_chip_and_slow_ram(chip, 512 * 1024, agnus);
+        let before = bus.current_frame_chip_ram_writes.len();
+        bus.record_cpu_chip_ram_write(0x0100, 2, 0xFFFF);
+        assert_eq!(bus.current_frame_chip_ram_writes.len(), before + 1);
+    }
+}
+
+#[test]
+fn copper_disassembly_reads_a_list_in_the_routed_second_bank() {
+    let mut bus = bus_with_chip_and_slow_ram(512 * 1024, 512 * 1024, AgnusRevision::Ecs8372Rev4);
+    bus.mem.slow_ram[0x7_FFFE..0x8_0000].copy_from_slice(&[0x01, 0x80]);
+    bus.mem.chip_ram[0x7_FFFE..0x8_0000].copy_from_slice(&[0x12, 0x34]);
+    // The Copper fetches $0FFFFE from the trapdoor RAM; the CPU's view of
+    // that address is something else.
+    assert_eq!(bus.peek_copper_word(0x000F_FFFE), 0x0180);
+    assert_ne!(bus.peek_word_any(0x000F_FFFE), 0x0180);
+    // Elsewhere the reader matches the CPU's view.
+    assert_eq!(bus.peek_copper_word(0x0007_FFFE), 0x1234);
+    let bus = bus_with_chip_and_slow_ram(512 * 1024, 512 * 1024, AgnusRevision::Ocs);
+    assert_eq!(
+        bus.peek_copper_word(0x0007_FFFE),
+        bus.peek_word_any(0x0007_FFFE)
+    );
+}
+
+#[test]
 fn frame_ram_image_carries_trapdoor_ram_as_second_bank_for_the_renderer() {
     let mut bus = bus_with_chip_and_slow_ram(512 * 1024, 256 * 1024, AgnusRevision::Ecs8372Rev4);
     bus.mem.chip_ram[0x20] = 0x11;

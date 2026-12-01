@@ -453,10 +453,10 @@ impl Bus {
             } else {
                 0
             };
-            if self
-                .blitter
-                .tick_scheduled_slot(&mut self.mem.dma_ram_mut(self.dma_second_bank, self.data_bus))
-            {
+            if self.blitter.tick_scheduled_slot(&mut self.mem.dma_ram_mut(
+                self.dma_second_bank,
+                std::cell::Cell::from_mut(&mut self.data_bus),
+            )) {
                 self.latch_blitter_completion("idle_pipeline");
             }
             self.note_blitter_slot_ticked(bzero_before, bzero_delay_cck);
@@ -585,7 +585,7 @@ impl Bus {
         let fetch_pc = (self.mem_watches_armed() || trace_full).then(|| self.copper.pc());
         let was_asleep = self.copper.sleeping_wait().is_some();
         let action = self.copper.step_eligible_slot(
-            self.mem.dma_ram(self.dma_second_bank, self.data_bus),
+            &self.mem.dma_ram(self.dma_second_bank, self.data_bus),
             vpos,
             hpos,
             blitter_busy,
@@ -834,9 +834,10 @@ impl Bus {
                 } else {
                     0
                 };
-                if self.blitter.tick_scheduled_slot(
-                    &mut self.mem.dma_ram_mut(self.dma_second_bank, self.data_bus),
-                ) {
+                if self.blitter.tick_scheduled_slot(&mut self.mem.dma_ram_mut(
+                    self.dma_second_bank,
+                    std::cell::Cell::from_mut(&mut self.data_bus),
+                )) {
                     self.latch_blitter_completion("bus_slot");
                 }
                 self.note_blitter_slot_ticked(bzero_before, bzero_delay_cck);
@@ -1120,7 +1121,7 @@ impl Bus {
                     && !self.copper_bus_lockout_active_at(hpos)
                 {
                     let _ = copper.step_eligible_slot(
-                        self.dma_ram(),
+                        &self.dma_ram(),
                         vpos,
                         hpos,
                         self.blitter.busy,
@@ -1141,7 +1142,7 @@ impl Bus {
             } else {
                 !matches!(
                     copper.step_eligible_slot(
-                        self.dma_ram(),
+                        &self.dma_ram(),
                         vpos,
                         hpos,
                         self.blitter.busy,
@@ -1359,7 +1360,7 @@ impl Bus {
 
     pub(super) fn read_chip_word_for_audio_dma(&self, address: u32) -> u16 {
         if self.dma_second_bank {
-            if let Some(word) = self.dma_ram().second_bank_word(address) {
+            if let Some(word) = self.dma_ram().routed_word(address) {
                 return word;
             }
         }

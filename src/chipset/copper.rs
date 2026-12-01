@@ -8,7 +8,7 @@
 
 #[cfg(test)]
 use super::agnus::{COLORCLOCKS_PER_LINE, PAL_LINES};
-use super::dma_ram::{AsDmaRam, DmaRam};
+use super::dma_ram::AsDmaRam;
 
 pub const DMACON_COPEN: u16 = 1 << 7;
 
@@ -669,9 +669,11 @@ impl Copper {
         }
         let ram = ram.dma_ram();
         let word_pc = self.pc & !1;
-        // A PC with A19 set on a board that routes Agnus's second DRAM bank
-        // separately fetches from that bank (crate::chipset::dma_ram).
-        let word = match ram.second_bank_word(word_pc) {
+        // On a board that routes Agnus's second DRAM bank separately, the
+        // PC decodes as Agnus does there: A19 picks the bank, the first
+        // bank repeats smaller chip RAM, and the 20-bit address wraps
+        // (crate::chipset::dma_ram).
+        let word = match ram.routed_word(word_pc) {
             Some(word) => word,
             None => {
                 let chip_ram = ram.chip;
@@ -729,9 +731,9 @@ impl Copper {
     /// `copper_cycle_free` is false when fixed DMA (bitplane/sprite/disk/
     /// audio/refresh) owns this color clock: the comparator still runs, but
     /// the post-WAIT wake-up cycle cannot be spent there.
-    pub fn step_eligible_slot(
+    pub fn step_eligible_slot<M: AsDmaRam + ?Sized>(
         &mut self,
-        ram: DmaRam<'_>,
+        ram: &M,
         vpos: u32,
         hpos: u32,
         blitter_busy: bool,
@@ -790,7 +792,7 @@ impl Copper {
                         }
                     }
                 }
-                match self.fetch_decode(&ram) {
+                match self.fetch_decode(ram) {
                     CopperFetch::Idle => CopperSlotAction::Idle,
                     CopperFetch::FirstWord { word, .. } => {
                         CopperSlotAction::BusUsed { subtype: 0, word }
@@ -1133,6 +1135,62 @@ mod tests {
                 },
                 ..
             }
+        ));
+    }
+
+    #[test]
+    fn routed_pc_repeats_smaller_chip_ram_and_wraps_at_20_bits() {
+        use super::super::dma_ram::{DmaRam, DRAM_BANK_BYTES};
+        // 256 KiB of chip RAM on a board that routes the second bank
+        // separately repeats through the first bank: a list at $040000
+        // runs from $000000 instead of stopping the Copper.
+        let mut chip = vec![0u8; 256 * 1024];
+        chip[..4].copy_from_slice(&[0x01, 0x80, 0x0A, 0xBC]);
+        let bank = vec![0u8; DRAM_BANK_BYTES];
+        let ram = DmaRam::new(&chip, Some(&bank), 0);
+        let mut copper = Copper::new();
+        copper.jump(0x0004_0000);
+        assert_eq!(
+            copper.fetch_decode(&ram),
+            CopperFetch::FirstWord {
+                pc: 0x0004_0000,
+                word: 0x0180
+            }
+        );
+
+        // A MOVE whose first word is the last word of the second bank takes
+        // its second word from $000000: an 8372A has no A20.
+        let chip = [0x0A, 0xBC, 0x00, 0x00];
+        let mut bank = vec![0u8; DRAM_BANK_BYTES];
+        bank[DRAM_BANK_BYTES - 2..].copy_from_slice(&[0x01, 0x80]);
+        let ram = DmaRam::new(&chip, Some(&bank), 0);
+        let mut copper = Copper::new();
+        copper.jump(0x000F_FFFE);
+        assert!(matches!(
+            copper.fetch_decode(&ram),
+            CopperFetch::FirstWord { word: 0x0180, .. }
+        ));
+        assert!(matches!(
+            copper.fetch_decode(&ram),
+            CopperFetch::Instruction {
+                instruction: CopperInstruction::Move {
+                    register: 0x0180,
+                    value: 0x0ABC
+                },
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn step_eligible_slot_still_takes_a_bare_chip_ram_slice() {
+        let chip_ram: &[u8] = &[0x01, 0x80, 0x0A, 0xBC];
+        let mut copper = Copper::new();
+        copper.jump(0);
+        let action = copper.step_eligible_slot(chip_ram, 0, 2, false, 0, 0, true, 0, true);
+        assert!(matches!(
+            action,
+            super::CopperSlotAction::BusUsed { word: 0x0180, .. }
         ));
     }
 

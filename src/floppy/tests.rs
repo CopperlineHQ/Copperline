@@ -7133,8 +7133,9 @@ fn disk_dma_with_a19_reaches_separately_routed_second_bank() {
     // reads and writes the trapdoor RAM, never the chip RAM below it.
     let mut chip = vec![0u8; crate::chipset::dma_ram::DRAM_BANK_BYTES];
     let mut bank = vec![0u8; crate::chipset::dma_ram::DRAM_BANK_BYTES];
+    let bus = std::cell::Cell::new(0);
     {
-        let mut ram = DmaRamMut::new(&mut chip, Some(&mut bank), 0);
+        let mut ram = DmaRamMut::new(&mut chip, Some(&mut bank), &bus);
         write_chip_word(&mut ram, 0x000A_0100, 0x4489);
         assert_eq!(read_chip_word(&ram, 0x000A_0100), 0x4489);
         // A19 clear still wraps within the chip RAM.
@@ -7142,4 +7143,6 @@ fn disk_dma_with_a19_reaches_separately_routed_second_bank() {
     }
     assert_eq!(&bank[0x2_0100..0x2_0102], &[0x44, 0x89]);
     assert_eq!(&chip[0x2_0100..0x2_0102], &[0x12, 0x34]);
+    // Disk DMA drives the chip data bus with each word it moves.
+    assert_eq!(bus.get(), 0x1234);
 }

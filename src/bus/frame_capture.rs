@@ -222,15 +222,25 @@ impl Bus {
     }
 
     pub(crate) fn record_cpu_chip_ram_write(&mut self, offset: usize, size: usize, value: u32) {
+        use crate::chipset::dma_ram::DRAM_BANK_BYTES;
         self.update_last_cpu_trace_data(u64::from(value), size.min(4) as u8);
-        self.current_frame_chip_ram_writes
-            .push(BeamChipRamWrite::from_cpu_write(
-                self.agnus.vpos,
-                self.agnus.hpos,
-                offset,
-                size,
-                value,
-            ));
+        let write =
+            BeamChipRamWrite::from_cpu_write(self.agnus.vpos, self.agnus.hpos, offset, size, value);
+        // When the frame RAM image lays out Agnus's whole first bank (see
+        // fill_frame_ram_image), chip RAM smaller than the bank appears there
+        // once per repeat, and one physical write updates every copy.
+        let chip_len = self.mem.chip_ram.len();
+        if !(self.dma_second_bank && chip_len != 0 && chip_len < DRAM_BANK_BYTES) {
+            self.current_frame_chip_ram_writes.push(write);
+            return;
+        }
+        let mut copy_offset = offset;
+        while copy_offset < DRAM_BANK_BYTES {
+            let mut copy = write.clone();
+            copy.offset = copy_offset as u32;
+            self.current_frame_chip_ram_writes.push(copy);
+            copy_offset += chip_len;
+        }
     }
 
     /// Log a CPU write to trapdoor RAM for the renderer's replay when that

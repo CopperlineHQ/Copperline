@@ -158,9 +158,18 @@ the trapdoor RAM the CPU sees at $C00000. Blitter, bitplane, sprite,
 Copper, disk and audio DMA at $080000 + n therefore read and write
 $C00000 + n. With no trapdoor RAM fitted (or past the part of the bank
 that is), writes go nowhere and reads float to the last value the chip
-data bus carried. `src/chipset/dma_ram.rs` carries the second bank into
-the channels, and the renderer's frame image places the trapdoor RAM at
-$080000 for fetches it replays. vAmiga models the same DMA view as its
+data bus carried, usually the word the previous DMA slot moved: blitter
+and disk DMA latch each word they transfer into `Bus.data_bus`, as the
+display and audio fetches do. The first bank holds the chip RAM,
+repeating through its 512K when less is fitted, and an address past
+$0FFFFF (a Copper PC stepping off the end of the second bank) wraps to
+$000000, since the 8372A has no A20. The CPU samples trapdoor RAM at its
+granted bus slot, as it does chip RAM, because DMA can change that
+RAM in the cycle's trailing colour clock. `src/chipset/dma_ram.rs`
+decodes these addresses for the channels. The renderer's frame image
+lays out both banks for fetches it replays, with trapdoor RAM at $080000
+and smaller chip RAM once per repeat, and the debuggers disassemble
+Copper lists through the same DMA view. vAmiga models the same DMA view as its
 "ECS memory mirroring" option (on by default). OCS pointers hold only 19
 bits, so a 512K OCS machine wraps the same DMA onto chip RAM. A
 regression example: the ALARM demo 1824 Overture double-buffers through
