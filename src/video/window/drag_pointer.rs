@@ -119,7 +119,9 @@ impl DragPointer {
         let xlib = &self.xlib;
         let xwindow = match handle {
             RawWindowHandle::Xlib(handle) => handle.window,
-            RawWindowHandle::Xcb(handle) => u64::from(handle.window.get()),
+            // XQueryPointer takes the native width (c_ulong), which is
+            // 32 bits on a 32-bit target.
+            RawWindowHandle::Xcb(handle) => std::os::raw::c_ulong::from(handle.window.get()),
             _ => return None,
         };
         let display = match window.display_handle().ok()?.as_raw() {

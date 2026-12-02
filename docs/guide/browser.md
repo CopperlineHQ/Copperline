@@ -25,8 +25,9 @@ The web version runs at [copperline.dev/try](https://copperline.dev/try/):
   `?df0=<url>&df1=<url>`. Gzip images may expand to at most 128 MiB; netplay
   replacements have a smaller 16 MiB limit on both the file and its expanded contents.
   A disk image dropped on the page goes into `DF0:`. With a machine running, the drop
-  hint splits in two: drop on the top half to insert the disk, or on the bottom half to
-  insert it and cold-reset the machine so it boots from it.
+  hint over the emulator splits in two: drop on the top half to insert the disk, or on
+  the bottom half to insert it and cold-reset the machine so it boots from it. A drop
+  anywhere else on the page just inserts.
 - **Floppy speed:** 100, 200, 400 or 800 percent, or turbo. URL query parameter:
   `?fdspeed=400` (`0` or `turbo` for turbo).
 - **Display options:**

@@ -347,13 +347,17 @@ under the pointer:
 - **Insert and reset** (the bottom half) puts a floppy image in DF0: (a CD
   image in the CD drive) and then power-cycles the machine, as pressing
   the power button off and on would, so it boots from the new disk. A
-  machine that is switched off is switched on. If the disk fails to load,
-  the machine is left running.
+  machine that is switched off is switched on. If any of the dropped disks
+  fails to load, the machine is left running.
 
 A floppy image can also be dropped on a drive's buttons in the status bar
 to go straight into that drive, with no chooser. The zones are not offered
-during netplay or on a machine with neither a DF0: nor a CD drive; then a
-single hint covers the display and every drop inserts.
+during netplay, while input is being recorded (a recorded script cannot
+express the reset), or on a machine with neither a DF0: that takes images
+nor a CD drive; then a single hint covers the display and every drop
+inserts. When DF0: is a physical drive (`[floppy.df0] bridge`), the reset
+zone takes only a CD image. In the debugger layout only a drop on the
+display's own pane picks a zone; one over the debugger's panels inserts.
 
 What a drop does depends on the kind of file:
 

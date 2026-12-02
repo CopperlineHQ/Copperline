@@ -371,15 +371,43 @@ impl App {
         self.drag_pointer.is_some() || self.wayland_data.is_some()
     }
 
-    /// Whether a drop here can do more than insert: the machine has a DF0:
-    /// or a CD drive to boot from, and is not in a netplay session (where
-    /// every drop goes to the first drive and only the host may make one)
-    /// or on the configuration screen (which takes no disks at all).
+    /// Whether a drop here can do more than insert: the machine has an
+    /// image-backed DF0: or a CD drive to boot from, and is not in a netplay
+    /// session (where every drop goes to the first drive and only the host
+    /// may make one), on the configuration screen (which takes no disks at
+    /// all), or recording input (a script has no way to say the machine was
+    /// reset, so a replay would put later input before the insert).
     pub(super) fn drop_zones_apply(&self) -> bool {
-        let bus = self.emu.bus();
         self.netplay.is_none()
+            && self.input_recorder.is_none()
             && !matches!(self.ui.panel, Some(Panel::Launcher(_)))
-            && (bus.floppy.drive_connected(0) || bus.cd_drive_present())
+            && (self.df0_takes_images() || self.emu.bus().cd_drive_present())
+    }
+
+    /// Whether DF0: is a physical drive (`[floppy.df0] bridge`). A machine
+    /// that is switched off has let go of the drive (see `power_off`), so
+    /// the configuration says so then: an image put in the empty bay would
+    /// be thrown out when the power-on takes the drive back.
+    fn df0_is_physical(&self) -> bool {
+        #[cfg(feature = "fluxbridge")]
+        {
+            self.emu.bus().floppy.is_bridged(0)
+                || self
+                    .machine_config
+                    .floppy
+                    .df0
+                    .as_ref()
+                    .and_then(|drive| drive.bridge.as_deref())
+                    .is_some_and(|bridge| !bridge.trim().eq_ignore_ascii_case("off"))
+        }
+        #[cfg(not(feature = "fluxbridge"))]
+        false
+    }
+
+    /// Whether DF0: is wired and takes disk images: what the reset zone
+    /// boots a dropped floppy from.
+    fn df0_takes_images(&self) -> bool {
+        self.emu.bus().floppy.drive_connected(0) && !self.df0_is_physical()
     }
 
     /// What a drop with its pointer at `phys` (physical window pixels)
@@ -419,7 +447,7 @@ impl App {
             [drive] => format!("into DF{drive}:"),
             _ => "then pick the drive".to_string(),
         };
-        let reset_note = if bus.floppy.drive_connected(0) {
+        let reset_note = if self.df0_takes_images() {
             "boots from DF0:"
         } else {
             "boots from the CD"
@@ -523,16 +551,24 @@ impl App {
         // A WHDLoad game reboots the machine into itself whichever zone it
         // landed on, so it leaves nothing for the reset zone to do.
         let booting_whdload = whdload.is_some();
-        let mut reset = false;
+        // The reset zone resets only once every disk it was given is in: a
+        // medium that failed would leave the machine booting what was there.
+        let mut inserted = false;
+        let mut failed = false;
         if let Some(path) = whdload {
             self.boot_whdload_game(whdload_game_config_path(path));
             handled = true;
         }
         if let Some(path) = cd {
             if self.emu.bus().cd_drive_present() {
-                reset |= self.insert_cd_image_from_path(&path);
+                if self.insert_cd_image_from_path(&path) {
+                    inserted = true;
+                } else {
+                    failed = true;
+                }
             } else {
                 self.show_osd("No CD drive on this machine");
+                failed = true;
             }
             handled = true;
         }
@@ -544,10 +580,21 @@ impl App {
                 DropTarget::Drive(drive) if connected.contains(&drive) => {
                     self.insert_disk_playlist(drive, floppies);
                 }
-                DropTarget::InsertAndReset if connected.contains(&0) => {
-                    reset |= self.insert_disk_playlist(0, floppies);
+                DropTarget::InsertAndReset if self.df0_takes_images() => {
+                    if self.insert_disk_playlist(0, floppies) {
+                        inserted = true;
+                    } else {
+                        failed = true;
+                    }
                 }
-                DropTarget::InsertAndReset => self.show_osd("No DF0: drive connected"),
+                DropTarget::InsertAndReset => {
+                    self.show_osd(if connected.contains(&0) {
+                        "DF0: is a physical drive"
+                    } else {
+                        "No DF0: drive connected"
+                    });
+                    failed = true;
+                }
                 _ => match connected.len() {
                     0 => self.show_osd("No floppy drive connected"),
                     1 => {
@@ -566,7 +613,7 @@ impl App {
             }
             handled = true;
         }
-        if reset && target == DropTarget::InsertAndReset && !booting_whdload {
+        if target == DropTarget::InsertAndReset && inserted && !failed && !booting_whdload {
             self.power_cycle();
             // The insert's own notice names the disk; say it was booted.
             if let Some(text) = self.osd.as_ref().map(|osd| osd.text.clone()) {

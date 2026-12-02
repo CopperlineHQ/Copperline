@@ -7202,11 +7202,17 @@ function ensureDropHint() {
   return dropHint;
 }
 
-// The hint's zone under a drag at viewport height `clientY`: the reset half
-// is offered only with a machine running (before boot there is nothing to
-// reset, and the disk waits for the boot button anyway).
-function dropZoneAt(clientY) {
+// The hint's zone under a drag at viewport point (`clientX`, `clientY`). The
+// reset half is offered only with a machine running (before boot there is
+// nothing to reset, and the disk waits for the boot button anyway), and only
+// over the emulator itself: the page takes drops anywhere, so a file dropped
+// on the controls beside or below the screen just inserts.
+function dropZoneAt(clientX, clientY) {
   if (!emu || !dropZones) return 'insert';
+  const area = shell.getBoundingClientRect();
+  const over =
+    clientX >= area.left && clientX < area.right && clientY >= area.top && clientY < area.bottom;
+  if (!over) return 'insert';
   const top = dropZones.insert.box.getBoundingClientRect().bottom;
   const bottom = dropZones.reset.box.getBoundingClientRect().top;
   return clientY >= (top + bottom) / 2 ? 'reset' : 'insert';
@@ -7246,11 +7252,14 @@ async function handleDroppedFiles(files, zone = 'insert') {
   const rom = list.find((f) => /\.rom$/i.test(f.name));
   const disk = list.find((f) => !/\.rom$/i.test(f.name));
   try {
-    if (rom) {
-      fitRom(new Uint8Array(await rom.arrayBuffer()), rom.name);
-    }
-    if (disk) {
-      insertDisk(new Uint8Array(await disk.arrayBuffer()), disk.name);
+    // Both files are read before either is fitted: fitting a ROM restarts
+    // the machine, and a wait for the disk after that would let it boot
+    // whatever disk was in DF0 before.
+    const romBytes = rom ? new Uint8Array(await rom.arrayBuffer()) : null;
+    const diskBytes = disk ? new Uint8Array(await disk.arrayBuffer()) : null;
+    if (romBytes) fitRom(romBytes, rom.name);
+    if (diskBytes) {
+      insertDisk(diskBytes, disk.name);
       // A fitted ROM has power-cycled the machine already; otherwise the
       // reset half boots the disk just inserted.
       if (zone === 'reset' && emu && !rom) {
@@ -7270,13 +7279,13 @@ document.addEventListener('dragenter', (e) => {
   if (!e.dataTransfer?.types?.includes('Files')) return;
   e.preventDefault();
   dragDepth += 1;
-  showDropHint(true, dropZoneAt(e.clientY));
+  showDropHint(true, dropZoneAt(e.clientX, e.clientY));
 });
 document.addEventListener('dragover', (e) => {
   if (!e.dataTransfer?.types?.includes('Files')) return;
   e.preventDefault();
   e.dataTransfer.dropEffect = 'copy';
-  showDropHint(true, dropZoneAt(e.clientY));
+  showDropHint(true, dropZoneAt(e.clientX, e.clientY));
 });
 document.addEventListener('dragleave', () => {
   dragDepth = Math.max(0, dragDepth - 1);
@@ -7284,7 +7293,7 @@ document.addEventListener('dragleave', () => {
 });
 document.addEventListener('drop', (e) => {
   dragDepth = 0;
-  const zone = dropZoneAt(e.clientY);
+  const zone = dropZoneAt(e.clientX, e.clientY);
   showDropHint(false);
   if (!e.dataTransfer) return;
   e.preventDefault();

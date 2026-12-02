@@ -11656,6 +11656,79 @@ fn dropped_floppies_on_a_drive_button_skip_the_chooser() {
 }
 
 #[test]
+fn reset_zone_leaves_the_machine_running_when_any_disk_fails() {
+    // A floppy that loads and a CD the machine has no drive for: the reset
+    // would boot without the CD, so there is none.
+    let mut app = test_app();
+    for _ in 0..3 {
+        app.emu.step_frame().expect("frame");
+    }
+    let adf = temp_adf("reset-zone-mixed.adf");
+    app.handle_dropped_files_at(
+        vec![adf.clone(), PathBuf::from("game.cue")],
+        DropTarget::InsertAndReset,
+    );
+    assert!(
+        app.emu.bus().floppy.disk_inserted(0),
+        "the floppy still goes in"
+    );
+    assert!(
+        app.emu.stats.frames > 0,
+        "the running machine is left alone"
+    );
+    std::fs::remove_file(&adf).unwrap();
+}
+
+#[cfg(feature = "fluxbridge")]
+#[test]
+fn reset_zone_refuses_a_configured_physical_df0_on_a_machine_that_is_off() {
+    // Powered off, the machine has let go of the drive, so the bay is
+    // empty; the power-on would take the drive back and throw the image
+    // out. The drop is refused instead of booting nothing.
+    let mut app = test_app();
+    app.machine_config.floppy.df0 = Some(crate::config::RawFloppyDrive {
+        bridge: Some("greaseweazle".to_string()),
+        ..Default::default()
+    });
+    app.power_off();
+    let adf = temp_adf("reset-zone-physical.adf");
+    app.handle_dropped_files_at(vec![adf.clone()], DropTarget::InsertAndReset);
+    assert!(!app.powered_on, "the machine stays off");
+    assert!(!app.emu.bus().floppy.disk_inserted(0));
+    assert_eq!(app.osd.as_ref().unwrap().text, "DF0: is a physical drive");
+    // `off` hands the bay back to images.
+    app.machine_config.floppy.df0.as_mut().unwrap().bridge = Some("off".to_string());
+    app.handle_dropped_files_at(vec![adf.clone()], DropTarget::InsertAndReset);
+    assert!(app.powered_on);
+    assert!(app.emu.bus().floppy.disk_inserted(0));
+    std::fs::remove_file(&adf).unwrap();
+}
+
+#[test]
+fn drops_over_the_debugger_panels_land_on_no_zone() {
+    use super::present::drop_position_on_layout;
+    let pane = (100, 50, 800, 600);
+    let layout = super::debug_present_layout(pane, false, None, None);
+    let (dx, dy, dw, dh) = layout.display_dst;
+    let at = |x: u32, y: u32| winit::dpi::PhysicalPosition::new(f64::from(x), f64::from(y));
+    // Inside the display's pane, even beside the picture, a drop lands.
+    assert!(drop_position_on_layout(&layout, Some(pane), at(dx + dw / 2, dy + dh / 2)).is_some());
+    assert!(drop_position_on_layout(&layout, Some(pane), at(pane.0, dy + 1)).is_some());
+    // Over the panels round the pane it lands nowhere, rather than being
+    // pulled onto the display.
+    assert_eq!(
+        drop_position_on_layout(&layout, Some(pane), at(dx + dw / 2, pane.1 + pane.3 + 10)),
+        None
+    );
+    assert_eq!(
+        drop_position_on_layout(&layout, Some(pane), at(pane.0 + pane.2 + 10, dy + 1)),
+        None
+    );
+    // Without a pane (the ordinary window) the letterbox is pulled in.
+    assert!(drop_position_on_layout(&layout, None, at(dx + dw / 2, dy + dh + 10)).is_some());
+}
+
+#[test]
 fn drop_zones_need_a_boot_drive_and_no_netplay() {
     let mut app = test_app();
     assert!(app.drop_zones_apply());
@@ -11664,6 +11737,15 @@ fn drop_zones_need_a_boot_drive_and_no_netplay() {
         .floppy
         .set_connected_drives([false, true, false, false]);
     // Nothing to boot from without DF0: or a CD drive: drops just insert.
+    assert!(!app.drop_zones_apply());
+}
+
+#[test]
+fn drop_zones_are_off_while_input_is_recorded() {
+    // A recorded script cannot say the machine was reset, so its replay
+    // would put later input before the insert.
+    let mut app = test_app();
+    app.input_recorder = Some(crate::inputrec::InputRecorder::new(0.0));
     assert!(!app.drop_zones_apply());
 }
 
