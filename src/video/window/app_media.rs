@@ -86,9 +86,9 @@ impl App {
     /// Replace a drive's swap playlist with `paths` and insert the first
     /// image, with the standard OSD. Shared by the load dialog and window
     /// drops.
-    pub(super) fn insert_disk_playlist(&mut self, drive_idx: usize, paths: Vec<PathBuf>) {
+    pub(super) fn insert_disk_playlist(&mut self, drive_idx: usize, paths: Vec<PathBuf>) -> bool {
         let Some(path) = paths.first().cloned() else {
-            return;
+            return false;
         };
         let count = paths.len();
         if self.netplay.is_none() {
@@ -104,8 +104,10 @@ impl App {
             } else {
                 self.show_osd(format!("DF{drive_idx}: {name}"));
             }
+            true
         } else {
             self.show_osd(format!("DF{drive_idx}: load failed (see log)"));
+            false
         }
     }
 
@@ -196,17 +198,19 @@ impl App {
     /// Mount a CD image with the media-change notification, ejecting any
     /// current disc first. Shared by the load dialog, window drops, and
     /// scheduled `--insert-cd-after` events.
-    pub(super) fn insert_cd_image_from_path(&mut self, path: &std::path::Path) {
+    pub(super) fn insert_cd_image_from_path(&mut self, path: &std::path::Path) -> bool {
         match crate::cdrom::CdImage::load(path) {
             Ok(image) => {
                 info!("cd image: {} ({})", path.display(), image.describe());
                 self.emu.bus_mut().cd_insert_disc(image, path);
                 self.show_osd(format!("CD: {}", display_file_name(path)));
                 self.request_redraw();
+                true
             }
             Err(e) => {
                 warn!("cd image load failed ({}): {e:#}", path.display());
                 self.show_osd("CD: load failed (see log)");
+                false
             }
         }
     }
@@ -266,6 +270,7 @@ impl App {
     pub(super) fn note_file_drag_hover(&mut self) {
         if !self.drop_hover {
             self.drop_hover = true;
+            self.drop_pointer = self.query_drag_pointer();
             self.request_redraw();
         }
     }
@@ -273,17 +278,53 @@ impl App {
     /// The drag left the window without dropping.
     pub(super) fn note_file_drag_cancelled(&mut self) {
         self.drop_hover = false;
+        self.drop_pointer = None;
         self.request_redraw();
     }
 
     /// Files were dropped on the main window. No cancel follows a
     /// successful drop, so the hint is cleared here. winit delivers one
     /// event per file; they are coalesced into a single action in
-    /// about_to_wait.
+    /// about_to_wait, landing on whatever the first one was dropped on.
     pub(super) fn note_dropped_files(&mut self, files: Vec<PathBuf>) {
+        if self.pending_dropped_files.is_empty() {
+            // Picked while the overlay is still up, so against the layout
+            // the drag was shown (a drag widens an autocropped picture).
+            // The last position the overlay saw stands in if the platform
+            // will not answer now.
+            let at = self.query_drag_pointer().or(self.drop_pointer);
+            self.pending_drop_target = Some(self.drop_target_for(at));
+        }
         self.drop_hover = false;
+        self.drop_pointer = None;
         self.pending_dropped_files.extend(files);
         self.request_redraw();
+    }
+
+    /// Ask the platform where the pointer is during a drag winit delivers.
+    /// None on native Wayland, whose receiver reports it in its events.
+    pub(super) fn query_drag_pointer(&self) -> Option<winit::dpi::PhysicalPosition<f64>> {
+        let render = self.render.as_ref()?;
+        self.drag_pointer.as_ref()?.position(&render.window)
+    }
+
+    /// Follow the pointer of a drag winit delivers, so the overlay lights
+    /// the zone under it; called for every redraw while the drag is over
+    /// the window.
+    pub(super) fn track_drag_pointer(&mut self) {
+        if self.drop_hover && self.drag_pointer.is_some() {
+            self.drop_pointer = self.query_drag_pointer();
+        }
+    }
+
+    /// The pointer of a Wayland drag, from the compositor's logical surface
+    /// coordinates to the physical pixels the rest of the window works in.
+    fn wayland_drop_pointer(&self, x: f64, y: f64) -> winit::dpi::PhysicalPosition<f64> {
+        let scale = self
+            .render
+            .as_ref()
+            .map_or(1.0, |render| render.window.scale_factor());
+        winit::dpi::PhysicalPosition::new(x * scale, y * scale)
     }
 
     /// Act on what the native Wayland drop receiver saw since the last pass.
@@ -302,23 +343,142 @@ impl App {
     pub(super) fn apply_wayland_drop_events(&mut self, events: Vec<wayland_data::DropEvent>) {
         for event in events {
             match event {
-                wayland_data::DropEvent::Hovered => self.note_file_drag_hover(),
+                wayland_data::DropEvent::Hovered { x, y } => {
+                    self.note_file_drag_hover();
+                    self.drop_pointer = Some(self.wayland_drop_pointer(x, y));
+                }
+                wayland_data::DropEvent::Moved { x, y } => {
+                    if self.drop_hover {
+                        self.drop_pointer = Some(self.wayland_drop_pointer(x, y));
+                    }
+                }
                 wayland_data::DropEvent::Cancelled => self.note_file_drag_cancelled(),
-                wayland_data::DropEvent::Dropped(files) => {
+                wayland_data::DropEvent::Dropped { files, x, y } => {
+                    // Picked before the overlay goes, as for winit's drops.
+                    let target = self.drop_target_for(Some(self.wayland_drop_pointer(x, y)));
                     self.drop_hover = false;
-                    self.handle_dropped_files(files);
+                    self.drop_pointer = None;
+                    self.handle_dropped_files_at(files, target);
                     self.request_redraw();
                 }
             }
         }
     }
 
-    /// Route files dropped on the window: floppy images to a drive
-    /// (directly, or via the chooser panel when several drives could take
-    /// them), a CD image (cue/iso/nrg/chd) to the CD drive, and everything else to
-    /// an explanatory notice. winit reports drops with no cursor position,
-    /// so the target drive can only be picked after the fact.
+    /// Whether the host reports where a drag's pointer is: the platform
+    /// query for drags winit delivers, or the Wayland receiver's events.
+    fn drop_positions_known(&self) -> bool {
+        self.drag_pointer.is_some() || self.wayland_data.is_some()
+    }
+
+    /// Whether a drop here can do more than insert: the machine has an
+    /// image-backed DF0: or a CD drive to boot from, and is not in a netplay
+    /// session (where every drop goes to the first drive and only the host
+    /// may make one), on the configuration screen (which takes no disks at
+    /// all), or recording input (a script has no way to say the machine was
+    /// reset, so a replay would put later input before the insert).
+    pub(super) fn drop_zones_apply(&self) -> bool {
+        self.netplay.is_none()
+            && self.input_recorder.is_none()
+            && !matches!(self.ui.panel, Some(Panel::Launcher(_)))
+            && (self.df0_takes_images() || self.emu.bus().cd_drive_present())
+    }
+
+    /// Whether DF0: is a physical drive (`[floppy.df0] bridge`). A machine
+    /// that is switched off has let go of the drive (see `power_off`), so
+    /// the configuration says so then: an image put in the empty bay would
+    /// be thrown out when the power-on takes the drive back.
+    fn df0_is_physical(&self) -> bool {
+        #[cfg(feature = "fluxbridge")]
+        {
+            self.emu.bus().floppy.is_bridged(0)
+                || self
+                    .machine_config
+                    .floppy
+                    .df0
+                    .as_ref()
+                    .and_then(|drive| drive.bridge.as_deref())
+                    .is_some_and(|bridge| !bridge.trim().eq_ignore_ascii_case("off"))
+        }
+        #[cfg(not(feature = "fluxbridge"))]
+        false
+    }
+
+    /// Whether DF0: is wired and takes disk images: what the reset zone
+    /// boots a dropped floppy from.
+    fn df0_takes_images(&self) -> bool {
+        self.emu.bus().floppy.drive_connected(0) && !self.df0_is_physical()
+    }
+
+    /// What a drop with its pointer at `phys` (physical window pixels)
+    /// does. A drop whose position is unknown, or with no zones to choose
+    /// between, inserts.
+    pub(super) fn drop_target_for(
+        &self,
+        phys: Option<winit::dpi::PhysicalPosition<f64>>,
+    ) -> DropTarget {
+        if !self.drop_positions_known() || !self.drop_zones_apply() {
+            return DropTarget::Insert;
+        }
+        let canvas = phys.and_then(|phys| {
+            let render = self.render.as_ref()?;
+            main_drop_position(
+                render,
+                self.display_canvas_src(),
+                self.rtg_present_dims,
+                phys,
+            )
+        });
+        drop_target_at(canvas, &self.media_bar())
+    }
+
+    /// The two-zone overlay for the drag over the window now, or None when
+    /// it gets the single hint instead (see [`Self::drop_target_for`]).
+    pub(super) fn drop_zones_view(&self, target: DropTarget) -> Option<ui::DropZonesView> {
+        if !self.drop_positions_known() || !self.drop_zones_apply() {
+            return None;
+        }
+        let bus = self.emu.bus();
+        let drives: Vec<usize> = (0..4)
+            .filter(|&drive| bus.floppy.drive_connected(drive))
+            .collect();
+        let insert_note = match drives.as_slice() {
+            [] => "into the CD drive".to_string(),
+            [drive] => format!("into DF{drive}:"),
+            _ => "then pick the drive".to_string(),
+        };
+        let reset_note = if self.df0_takes_images() {
+            "boots from DF0:"
+        } else {
+            "boots from the CD"
+        };
+        Some(ui::DropZonesView {
+            insert_note,
+            reset_note,
+            drive_buttons: !drives.is_empty() && status_bar_height() > 0,
+            lit: match target {
+                DropTarget::Insert => Some(ui::DropZone::Insert),
+                DropTarget::InsertAndReset => Some(ui::DropZone::Reset),
+                DropTarget::Drive(_) => None,
+            },
+        })
+    }
+
+    /// Route files dropped on the window as if onto the insert zone: what
+    /// a drop does when the host does not report where it landed.
+    #[cfg(test)]
     pub(super) fn handle_dropped_files(&mut self, files: Vec<PathBuf>) {
+        self.handle_dropped_files_at(files, DropTarget::Insert);
+    }
+
+    /// Route files dropped on the window at `target`: floppy images to a
+    /// drive (the one dropped on, DF0: for the reset zone, else directly
+    /// or via the chooser panel when several drives could take them), a
+    /// CD image (cue/iso/nrg/chd) to the CD drive, and everything else to
+    /// an explanatory notice. A drop on the reset zone power-cycles the
+    /// machine once its disk is in.
+    pub(super) fn handle_dropped_files_at(&mut self, files: Vec<PathBuf>, target: DropTarget) {
+        info!("file drop: {} file(s) onto {target:?}", files.len());
         if self.netplay.is_some() {
             if !self.netplay.as_ref().is_some_and(|s| s.can_change_disk()) {
                 self.show_osd("Only the host can change disks; wait for the session to be ready");
@@ -388,15 +548,27 @@ impl App {
             }
         }
         let mut handled = false;
+        // A WHDLoad game reboots the machine into itself whichever zone it
+        // landed on, so it leaves nothing for the reset zone to do.
+        let booting_whdload = whdload.is_some();
+        // The reset zone resets only once every disk it was given is in: a
+        // medium that failed would leave the machine booting what was there.
+        let mut inserted = false;
+        let mut failed = false;
         if let Some(path) = whdload {
             self.boot_whdload_game(whdload_game_config_path(path));
             handled = true;
         }
         if let Some(path) = cd {
             if self.emu.bus().cd_drive_present() {
-                self.insert_cd_image_from_path(&path);
+                if self.insert_cd_image_from_path(&path) {
+                    inserted = true;
+                } else {
+                    failed = true;
+                }
             } else {
                 self.show_osd("No CD drive on this machine");
+                failed = true;
             }
             handled = true;
         }
@@ -404,20 +576,49 @@ impl App {
             let connected: Vec<usize> = (0..4)
                 .filter(|&idx| self.emu.bus().floppy.drive_connected(idx))
                 .collect();
-            match connected.len() {
-                0 => self.show_osd("No floppy drive connected"),
-                1 => self.insert_disk_playlist(connected[0], floppies),
-                _ => {
-                    // The chooser takes the panel slot; an open menu or an
-                    // informational panel (About, Shortcuts...) yields to it.
-                    self.ui.menu_open = false;
-                    if self.ui.panel.is_some() {
-                        self.close_panel();
-                    }
-                    self.open_drop_chooser(floppies, connected);
+            match target {
+                DropTarget::Drive(drive) if connected.contains(&drive) => {
+                    self.insert_disk_playlist(drive, floppies);
                 }
+                DropTarget::InsertAndReset if self.df0_takes_images() => {
+                    if self.insert_disk_playlist(0, floppies) {
+                        inserted = true;
+                    } else {
+                        failed = true;
+                    }
+                }
+                DropTarget::InsertAndReset => {
+                    self.show_osd(if connected.contains(&0) {
+                        "DF0: is a physical drive"
+                    } else {
+                        "No DF0: drive connected"
+                    });
+                    failed = true;
+                }
+                _ => match connected.len() {
+                    0 => self.show_osd("No floppy drive connected"),
+                    1 => {
+                        self.insert_disk_playlist(connected[0], floppies);
+                    }
+                    _ => {
+                        // The chooser takes the panel slot; an open menu or an
+                        // informational panel (About, Shortcuts...) yields to it.
+                        self.ui.menu_open = false;
+                        if self.ui.panel.is_some() {
+                            self.close_panel();
+                        }
+                        self.open_drop_chooser(floppies, connected);
+                    }
+                },
             }
             handled = true;
+        }
+        if target == DropTarget::InsertAndReset && inserted && !failed && !booting_whdload {
+            self.power_cycle();
+            // The insert's own notice names the disk; say it was booted.
+            if let Some(text) = self.osd.as_ref().map(|osd| osd.text.clone()) {
+                self.show_osd(format!("Reset with {text}"));
+            }
         }
         if !handled {
             if let Some(text) = notice {
@@ -545,5 +746,41 @@ impl App {
         };
         self.finish_host_io_pause();
         result
+    }
+}
+
+/// Where a file drag over the main window would land if released now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum DropTarget {
+    /// The insert zone, and every drop whose position is unknown: floppy
+    /// images go to the only connected drive or open the drive chooser.
+    Insert,
+    /// The reset zone: floppy images go to DF0: (a CD image to the CD
+    /// drive) and the machine is power-cycled to boot from them.
+    InsertAndReset,
+    /// A floppy drive's buttons on the status bar: floppy images go
+    /// straight into that drive.
+    Drive(usize),
+}
+
+/// The target under a drag's pointer at canvas position `pos`: the
+/// overlay's zone over the display, a drive's status-bar buttons below it.
+/// Anywhere else on the status bar, or nowhere known, inserts.
+pub(super) fn drop_target_at(pos: Option<(i32, i32)>, media: &MediaBar) -> DropTarget {
+    let Some(pos) = pos else {
+        return DropTarget::Insert;
+    };
+    match ui::drop_zone_at(pos) {
+        Some(ui::DropZone::Insert) => return DropTarget::Insert,
+        Some(ui::DropZone::Reset) => return DropTarget::InsertAndReset,
+        None => {}
+    }
+    match control_at(pos, &bar_layout(media)) {
+        Some(
+            BarControl::DriveLoad(drive)
+            | BarControl::DriveSwap(drive)
+            | BarControl::DriveEject(drive),
+        ) => DropTarget::Drive(drive),
+        _ => DropTarget::Insert,
     }
 }

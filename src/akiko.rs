@@ -706,14 +706,18 @@ impl Akiko {
         log::info!("akiko: disc ejected");
     }
 
-    /// System reset: clear controller state but keep the mounted disc
-    /// and the NVRAM contents.
+    /// System reset: clear controller state but keep the mounted disc,
+    /// a disc still settling in the tray, and the NVRAM contents.
     pub fn reset(&mut self) {
         // A guest reset does not stop the mechanism: the disc keeps
         // spinning and the lead-in stays cached, which is why a warm
         // CD32 reboot reaches the boot screen far faster than a cold
-        // power-on (toc_spin_up_cck stays cleared below).
+        // power-on (toc_spin_up_cck stays cleared below). Nor does it
+        // stop the tray: a disc loaded just before the reset still lands
+        // when the tray settles, as the CDTV drive's does.
         let disc = self.disc.take();
+        let pending = self.pending_disc.take();
+        let delay = self.insert_delay_cck;
         let toc = std::mem::take(&mut self.toc);
         let path = self.nvram.path.take();
         let memory = std::mem::take(&mut self.nvram.memory);
@@ -721,6 +725,8 @@ impl Akiko {
         trace.reset();
         *self = Self::default();
         self.disc = disc;
+        self.pending_disc = pending;
+        self.insert_delay_cck = delay;
         self.toc = toc;
         self.nvram.path = path;
         self.nvram.memory = memory;
@@ -2248,6 +2254,23 @@ mod tests {
         akiko.toc_spin_up_cck = 0;
         akiko.rearm_cold_spin_up();
         assert_eq!(akiko.toc_spin_up_cck, 0);
+    }
+
+    #[test]
+    fn a_disc_settling_in_the_tray_lands_after_a_reset() {
+        // A reset (warm or the power cycle's) does not stop the tray: the
+        // disc loaded just before it still mounts once the tray settles.
+        let mut chip = vec![0u8; 64 * 1024];
+        let mut ring = CdAudioRing::default();
+        let mut akiko = Akiko::new();
+        akiko.insert_disc_after(test_disc(), 0.01);
+        akiko.reset();
+        akiko.rearm_cold_spin_up();
+        assert!(akiko.has_disc(), "the disc is still in the tray");
+        assert!(akiko.disc.is_none(), "and has not landed yet");
+        let tray = (0.01 * f64::from(crate::chipset::paula::PAULA_CLOCK_HZ)) as u32;
+        akiko.tick(tray + 1, &mut chip, &mut ring);
+        assert!(akiko.disc.is_some(), "the tray settled after the reset");
     }
 
     #[test]

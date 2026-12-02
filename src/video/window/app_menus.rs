@@ -294,7 +294,9 @@ impl App {
             A::EjectPcmciaCard => {
                 self.eject_pcmcia_card();
             }
-            A::InsertHostCd(drive) => self.insert_cd_image_from_path(std::path::Path::new(&drive)),
+            A::InsertHostCd(drive) => {
+                self.insert_cd_image_from_path(std::path::Path::new(&drive));
+            }
             A::EjectCd => self.eject_cd(),
 
             A::SetAudioOutput(choice) => {

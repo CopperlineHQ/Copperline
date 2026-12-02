@@ -22,15 +22,16 @@ use super::{
     tint_display_rows, tint_lut, tint_rows_in_place, track_counter_digit_rect,
     track_counter_layout, tv_aperture_source_row, tv_centre_source_offset, tv_source_h_bounds,
     volume_mute_hit_rect, volume_percent_from_pos, volume_slider_knob_rect,
-    volume_slider_track_rect, BarControl, DriveBar, JoystickInputMode, MediaBar, PresentationLatch,
-    StatusBarView, ToolPanelKind, AMIGA_RAWKEY_LEFT_ALT, AMIGA_RAWKEY_LEFT_SHIFT,
-    AMIGA_RAWKEY_RIGHT_ALT, AMIGA_RAWKEY_RIGHT_SHIFT, BUTTON_GLYPH, BUTTON_GLYPH_DISABLED, CD_BODY,
-    CD_LED_OFF, CD_LED_ON, CD_TRACK_SEGMENT_OFF, CD_TRACK_SEGMENT_ON, DISK_BODY, DISK_BODY_SHADOW,
-    DISK_LABEL, DISK_LABEL_LIT, FDD_LED_OFF, FDD_LED_ON, HDD_LED_OFF, HDD_LED_ON, POWER_GLYPH_OFF,
-    POWER_GLYPH_ON, POWER_LED_BRIGHT, POWER_LED_DIM, POWER_LED_OFF, STANDARD_PAL_VISIBLE_LINES,
-    STANDARD_PAL_VISIBLE_START_VPOS, STATUS_BG, TRACK_SEGMENT_OFF, TRACK_SEGMENT_ON,
-    TUBE_NTSC_PRESENT_HEIGHT, TUBE_PAL_PRESENT_HEIGHT, TV_CAPTURED_SOURCE_X, TV_CAPTURED_WIDTH,
-    TV_LIVE_PAD_X, TV_NTSC_PRESENT_HEIGHT, TV_PAL_PRESENT_HEIGHT, TV_PRESENT_SOURCE_Y, VOLUME_FILL,
+    volume_slider_track_rect, BarControl, DriveBar, DropTarget, JoystickInputMode, MediaBar,
+    PresentationLatch, StatusBarView, ToolPanelKind, AMIGA_RAWKEY_LEFT_ALT,
+    AMIGA_RAWKEY_LEFT_SHIFT, AMIGA_RAWKEY_RIGHT_ALT, AMIGA_RAWKEY_RIGHT_SHIFT, BUTTON_GLYPH,
+    BUTTON_GLYPH_DISABLED, CD_BODY, CD_LED_OFF, CD_LED_ON, CD_TRACK_SEGMENT_OFF,
+    CD_TRACK_SEGMENT_ON, DISK_BODY, DISK_BODY_SHADOW, DISK_LABEL, DISK_LABEL_LIT, FDD_LED_OFF,
+    FDD_LED_ON, HDD_LED_OFF, HDD_LED_ON, POWER_GLYPH_OFF, POWER_GLYPH_ON, POWER_LED_BRIGHT,
+    POWER_LED_DIM, POWER_LED_OFF, STANDARD_PAL_VISIBLE_LINES, STANDARD_PAL_VISIBLE_START_VPOS,
+    STATUS_BG, TRACK_SEGMENT_OFF, TRACK_SEGMENT_ON, TUBE_NTSC_PRESENT_HEIGHT,
+    TUBE_PAL_PRESENT_HEIGHT, TV_CAPTURED_SOURCE_X, TV_CAPTURED_WIDTH, TV_LIVE_PAD_X,
+    TV_NTSC_PRESENT_HEIGHT, TV_PAL_PRESENT_HEIGHT, TV_PRESENT_SOURCE_Y, VOLUME_FILL,
     VOLUME_GLYPH_X,
 };
 use crate::audio::{AudioSink, NullSink};
@@ -11483,11 +11484,16 @@ fn native_wayland_drops_queued_together_stay_separate() {
     // Two whole drops completed before the main loop drained the receiver:
     // each is its own action, so the second replaces DF0's disk rather
     // than joining the first as one two-disk batch.
+    let dropped = |name: &str| DropEvent::Dropped {
+        files: vec![PathBuf::from(name)],
+        x: 10.0,
+        y: 10.0,
+    };
     app.apply_wayland_drop_events(vec![
-        DropEvent::Hovered,
-        DropEvent::Dropped(vec![PathBuf::from("a.adf")]),
-        DropEvent::Hovered,
-        DropEvent::Dropped(vec![PathBuf::from("b.adf")]),
+        DropEvent::Hovered { x: 10.0, y: 10.0 },
+        dropped("a.adf"),
+        DropEvent::Hovered { x: 10.0, y: 10.0 },
+        dropped("b.adf"),
     ]);
     assert_eq!(app.disk_playlists[0], vec![PathBuf::from("b.adf")]);
     assert!(app.pending_dropped_files.is_empty());
@@ -11498,10 +11504,249 @@ fn native_wayland_drops_queued_together_stay_separate() {
 fn native_wayland_drag_hint_follows_hover_and_cancel() {
     use super::wayland_data::DropEvent;
     let mut app = test_app();
-    app.apply_wayland_drop_events(vec![DropEvent::Hovered]);
+    app.apply_wayland_drop_events(vec![DropEvent::Hovered { x: 4.0, y: 5.0 }]);
     assert!(app.drop_hover);
     app.apply_wayland_drop_events(vec![DropEvent::Cancelled]);
     assert!(!app.drop_hover);
+}
+
+#[test]
+fn native_wayland_drag_position_follows_the_pointer() {
+    use super::wayland_data::DropEvent;
+    let mut app = test_app();
+    // No window here, so the logical surface position is taken at scale 1.
+    app.apply_wayland_drop_events(vec![DropEvent::Hovered { x: 4.0, y: 5.0 }]);
+    assert_eq!(
+        app.drop_pointer,
+        Some(winit::dpi::PhysicalPosition::new(4.0, 5.0))
+    );
+    app.apply_wayland_drop_events(vec![
+        DropEvent::Moved { x: 6.0, y: 7.0 },
+        DropEvent::Moved { x: 8.0, y: 9.0 },
+    ]);
+    assert_eq!(
+        app.drop_pointer,
+        Some(winit::dpi::PhysicalPosition::new(8.0, 9.0))
+    );
+    app.apply_wayland_drop_events(vec![DropEvent::Cancelled]);
+    assert_eq!(app.drop_pointer, None);
+    // A motion after the drag is gone steers nothing.
+    app.apply_wayland_drop_events(vec![DropEvent::Moved { x: 1.0, y: 1.0 }]);
+    assert_eq!(app.drop_pointer, None);
+}
+
+#[test]
+fn drop_target_follows_the_zones_and_the_drive_buttons() {
+    use super::app_media::drop_target_at;
+    let mut media = test_app().media_bar();
+    media.drives[1].connected = true;
+    let height = present_height() as i32;
+    assert_eq!(drop_target_at(None, &media), DropTarget::Insert);
+    assert_eq!(drop_target_at(Some((10, 10)), &media), DropTarget::Insert);
+    // The two halves of the display meet at its middle, margins included.
+    assert_eq!(
+        drop_target_at(Some((10, height / 2 - 1)), &media),
+        DropTarget::Insert
+    );
+    assert_eq!(
+        drop_target_at(Some((10, height / 2)), &media),
+        DropTarget::InsertAndReset
+    );
+    assert_eq!(
+        drop_target_at(Some((10, height - 1)), &media),
+        DropTarget::InsertAndReset
+    );
+    // Below the display, each connected drive's buttons take its own drop.
+    let layout = bar_layout(&media);
+    for drive in 0..2 {
+        for rect in [
+            layout.drive_load[drive],
+            layout.drive_swap[drive],
+            layout.drive_eject[drive],
+        ] {
+            let rect = rect.expect("a connected drive has buttons");
+            let centre = ((rect.x + rect.w / 2) as i32, (rect.y + rect.h / 2) as i32);
+            assert_eq!(
+                drop_target_at(Some(centre), &media),
+                DropTarget::Drive(drive)
+            );
+        }
+    }
+    // The rest of the status bar inserts as usual.
+    let power = power_button_rect();
+    let centre = (
+        (power.x + power.w / 2) as i32,
+        (power.y + power.h / 2) as i32,
+    );
+    assert_eq!(drop_target_at(Some(centre), &media), DropTarget::Insert);
+}
+
+#[test]
+fn dropped_floppy_on_the_reset_zone_boots_it_from_df0() {
+    let mut app = test_app();
+    app.emu
+        .bus_mut()
+        .floppy
+        .set_connected_drives([true, true, false, false]);
+    for _ in 0..3 {
+        app.emu.step_frame().expect("frame");
+    }
+    // A cold boot clears chip RAM; a warm keyboard reset would not.
+    app.emu.bus_mut().mem.chip_ram[0x4000..0x4004].copy_from_slice(b"CPLN");
+    let adf = temp_adf("reset-zone.adf");
+    app.handle_dropped_files_at(vec![adf.clone()], DropTarget::InsertAndReset);
+    // DF0 even with a second drive: no chooser.
+    assert!(app.ui.panel.is_none());
+    assert!(app.emu.bus().floppy.disk_inserted(0));
+    assert!(!app.emu.bus().floppy.disk_inserted(1));
+    assert_eq!(app.disk_playlists[0], vec![adf.clone()]);
+    assert!(app.powered_on);
+    assert_eq!(app.emu.stats.frames, 0, "the machine starts over");
+    assert_ne!(&app.emu.bus().mem.chip_ram[0x4000..0x4004], b"CPLN");
+    let osd = &app.osd.as_ref().unwrap().text;
+    assert!(osd.starts_with("Reset with DF0:"), "{osd}");
+    std::fs::remove_file(&adf).unwrap();
+}
+
+#[test]
+fn dropped_floppy_that_fails_to_load_on_the_reset_zone_does_not_reset() {
+    let mut app = test_app();
+    for _ in 0..3 {
+        app.emu.step_frame().expect("frame");
+    }
+    app.handle_dropped_files_at(
+        vec![PathBuf::from("/no/such/disk.adf")],
+        DropTarget::InsertAndReset,
+    );
+    assert!(
+        app.emu.stats.frames > 0,
+        "the running machine is left alone"
+    );
+    assert!(app.osd.as_ref().unwrap().text.contains("load failed"));
+}
+
+#[test]
+fn reset_zone_switches_on_a_machine_that_is_off() {
+    let mut app = test_app();
+    app.power_off();
+    assert!(!app.powered_on);
+    let adf = temp_adf("reset-zone-off.adf");
+    app.handle_dropped_files_at(vec![adf.clone()], DropTarget::InsertAndReset);
+    assert!(app.powered_on);
+    assert!(app.emu.bus().floppy.disk_inserted(0));
+    std::fs::remove_file(&adf).unwrap();
+}
+
+#[test]
+fn dropped_floppies_on_a_drive_button_skip_the_chooser() {
+    let mut app = test_app();
+    app.emu
+        .bus_mut()
+        .floppy
+        .set_connected_drives([true, true, false, false]);
+    let first = temp_adf("drive-button-1.adf");
+    let second = temp_adf("drive-button-2.adf");
+    app.handle_dropped_files_at(vec![first.clone(), second.clone()], DropTarget::Drive(1));
+    assert!(app.ui.panel.is_none());
+    assert!(!app.emu.bus().floppy.disk_inserted(0));
+    assert!(app.emu.bus().floppy.disk_inserted(1));
+    assert_eq!(app.disk_playlists[1], vec![first.clone(), second.clone()]);
+    std::fs::remove_file(&first).unwrap();
+    std::fs::remove_file(&second).unwrap();
+}
+
+#[test]
+fn reset_zone_leaves_the_machine_running_when_any_disk_fails() {
+    // A floppy that loads and a CD the machine has no drive for: the reset
+    // would boot without the CD, so there is none.
+    let mut app = test_app();
+    for _ in 0..3 {
+        app.emu.step_frame().expect("frame");
+    }
+    let adf = temp_adf("reset-zone-mixed.adf");
+    app.handle_dropped_files_at(
+        vec![adf.clone(), PathBuf::from("game.cue")],
+        DropTarget::InsertAndReset,
+    );
+    assert!(
+        app.emu.bus().floppy.disk_inserted(0),
+        "the floppy still goes in"
+    );
+    assert!(
+        app.emu.stats.frames > 0,
+        "the running machine is left alone"
+    );
+    std::fs::remove_file(&adf).unwrap();
+}
+
+#[cfg(feature = "fluxbridge")]
+#[test]
+fn reset_zone_refuses_a_configured_physical_df0_on_a_machine_that_is_off() {
+    // Powered off, the machine has let go of the drive, so the bay is
+    // empty; the power-on would take the drive back and throw the image
+    // out. The drop is refused instead of booting nothing.
+    let mut app = test_app();
+    app.machine_config.floppy.df0 = Some(crate::config::RawFloppyDrive {
+        bridge: Some("greaseweazle".to_string()),
+        ..Default::default()
+    });
+    app.power_off();
+    let adf = temp_adf("reset-zone-physical.adf");
+    app.handle_dropped_files_at(vec![adf.clone()], DropTarget::InsertAndReset);
+    assert!(!app.powered_on, "the machine stays off");
+    assert!(!app.emu.bus().floppy.disk_inserted(0));
+    assert_eq!(app.osd.as_ref().unwrap().text, "DF0: is a physical drive");
+    // `off` hands the bay back to images.
+    app.machine_config.floppy.df0.as_mut().unwrap().bridge = Some("off".to_string());
+    app.handle_dropped_files_at(vec![adf.clone()], DropTarget::InsertAndReset);
+    assert!(app.powered_on);
+    assert!(app.emu.bus().floppy.disk_inserted(0));
+    std::fs::remove_file(&adf).unwrap();
+}
+
+#[test]
+fn drops_over_the_debugger_panels_land_on_no_zone() {
+    use super::present::drop_position_on_layout;
+    let pane = (100, 50, 800, 600);
+    let layout = super::debug_present_layout(pane, false, None, None);
+    let (dx, dy, dw, dh) = layout.display_dst;
+    let at = |x: u32, y: u32| winit::dpi::PhysicalPosition::new(f64::from(x), f64::from(y));
+    // Inside the display's pane, even beside the picture, a drop lands.
+    assert!(drop_position_on_layout(&layout, Some(pane), at(dx + dw / 2, dy + dh / 2)).is_some());
+    assert!(drop_position_on_layout(&layout, Some(pane), at(pane.0, dy + 1)).is_some());
+    // Over the panels round the pane it lands nowhere, rather than being
+    // pulled onto the display.
+    assert_eq!(
+        drop_position_on_layout(&layout, Some(pane), at(dx + dw / 2, pane.1 + pane.3 + 10)),
+        None
+    );
+    assert_eq!(
+        drop_position_on_layout(&layout, Some(pane), at(pane.0 + pane.2 + 10, dy + 1)),
+        None
+    );
+    // Without a pane (the ordinary window) the letterbox is pulled in.
+    assert!(drop_position_on_layout(&layout, None, at(dx + dw / 2, dy + dh + 10)).is_some());
+}
+
+#[test]
+fn drop_zones_need_a_boot_drive_and_no_netplay() {
+    let mut app = test_app();
+    assert!(app.drop_zones_apply());
+    app.emu
+        .bus_mut()
+        .floppy
+        .set_connected_drives([false, true, false, false]);
+    // Nothing to boot from without DF0: or a CD drive: drops just insert.
+    assert!(!app.drop_zones_apply());
+}
+
+#[test]
+fn drop_zones_are_off_while_input_is_recorded() {
+    // A recorded script cannot say the machine was reset, so its replay
+    // would put later input before the insert.
+    let mut app = test_app();
+    app.input_recorder = Some(crate::inputrec::InputRecorder::new(0.0));
+    assert!(!app.drop_zones_apply());
 }
 
 /// Windowed control-protocol drain tests: a synthetic ControlHandle

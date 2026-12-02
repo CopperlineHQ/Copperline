@@ -2470,6 +2470,45 @@ fn panels_render_into_their_rects() {
     assert_eq!(frame[present_height() * w * 4], 0xFF);
     save(&frame, "drop-hint");
 
+    // Where the host reports the pointer, the hint splits into two zones,
+    // and the one a drop would land in is lit.
+    let view = DropZonesView {
+        insert_note: "then pick the drive".to_string(),
+        reset_note: "boots from DF0:",
+        drive_buttons: true,
+        lit: Some(DropZone::Reset),
+    };
+    // Over a dark backdrop, like a booting machine's display, so the
+    // preview reads as it does in the window.
+    let backdrop = [0x1C, 0x22, 0x30, 0xFF];
+    let mut frame = backdrop.repeat(w * h);
+    draw_drop_zones(&mut frame, scale, &view);
+    let bar = present_height() * w * 4;
+    assert_eq!(
+        frame[bar..bar + 4],
+        backdrop,
+        "the status bar is left alone"
+    );
+    let pixel = |frame: &[u8], zone: DropZone| {
+        let rect = drop_zone_rect(zone);
+        let at = ((rect.y + 4) * scale * w + (rect.x + 4) * scale) * 4;
+        frame[at..at + 4].to_vec()
+    };
+    assert_ne!(
+        pixel(&frame, DropZone::Insert),
+        pixel(&frame, DropZone::Reset),
+        "the lit zone stands out"
+    );
+    save(&frame, "drop-zones");
+    // The zones split the display at its middle; the status bar is neither.
+    let height = present_height() as i32;
+    assert_eq!(drop_zone_at((0, 0)), Some(DropZone::Insert));
+    assert_eq!(drop_zone_at((0, height / 2 - 1)), Some(DropZone::Insert));
+    assert_eq!(drop_zone_at((0, height / 2)), Some(DropZone::Reset));
+    assert_eq!(drop_zone_at((0, height - 1)), Some(DropZone::Reset));
+    assert_eq!(drop_zone_at((0, height)), None);
+    assert_eq!(drop_zone_at((0, -1)), None);
+
     let mut frame = vec![0u8; w * h * 4];
     let session = crate::gamepad::CalibrationSession::new();
     let rows = (0..crate::gamepad::CalibrationSession::step_count())

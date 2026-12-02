@@ -1460,7 +1460,9 @@ behaviours gate that transport, both pinned against a real CD32 (a filmed
 cold boot plus the `tools/cd32-probe` rows): a freshly loaded disc pays the
 mechanism's spin-up before the first lead-in dump delivers entries (~8.8 s
 from a cold power-on, ~3.5 s for a change on a warm drive; a guest reset
-keeps the disc spinning, so warm reboots skip it), and an in-flight dump is
+keeps the disc spinning, so warm reboots skip it, and does not stop the
+tray either, so a disc loaded just before a reset still lands when the tray
+settles, as the CDTV drive's does), and an in-flight dump is
 finished before the drive acts on the next queued command. Together these
 hold the Kickstart driver's first TOC transaction -- and every I/O request
 queued behind it, the boot screen's one-shot `CD_CHANGESTATE` included --

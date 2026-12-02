@@ -1691,6 +1691,18 @@ pub struct App {
     /// Files from DroppedFile events, coalesced in about_to_wait: winit
     /// delivers one event per file, and a multi-file drop must act once.
     pending_dropped_files: Vec<PathBuf>,
+    /// Where the pointer is during a file drag over the main window,
+    /// physical pixels from the content area's top-left: what picks the
+    /// drop overlay's zone. None when the host has not said.
+    drop_pointer: Option<winit::dpi::PhysicalPosition<f64>>,
+    /// What the files in `pending_dropped_files` were dropped on, picked
+    /// at the first of them.
+    pending_drop_target: Option<DropTarget>,
+    /// Asks the platform where the pointer is during a drag winit delivers,
+    /// whose events carry no position (drag_pointer.rs). None on native
+    /// Wayland, whose own drag events carry it, and where the platform
+    /// cannot say; with neither, drops get no zones.
+    drag_pointer: Option<drag_pointer::DragPointer>,
     /// Copperline's own Wayland data device (wayland_data.rs): the file
     /// drops winit 0.30 does not deliver there, and the egui states'
     /// clipboard. None on X11, XWayland and other platforms, and for a
@@ -3470,6 +3482,9 @@ impl App {
             osd: None,
             drop_hover: false,
             pending_dropped_files: Vec::new(),
+            drop_pointer: None,
+            pending_drop_target: None,
+            drag_pointer: None,
             wayland_data: None,
             wayland_data_wake: None,
             #[cfg(feature = "game-library")]
@@ -5315,6 +5330,11 @@ impl ApplicationHandler for App {
                 }),
             );
         }
+        // Drops winit delivers say nothing of where they land; ask the
+        // platform instead, so the drop overlay can offer its zones.
+        if self.wayland_data.is_none() && !headless_capture {
+            self.drag_pointer = drag_pointer::DragPointer::new(&window);
+        }
         // winit's with_window_icon above does nothing for the macOS dock; set
         // the application icon explicitly now that NSApplication exists.
         #[cfg(target_os = "macos")]
@@ -6244,9 +6264,21 @@ impl ApplicationHandler for App {
                     &mut self.last_fdd_track,
                 );
                 let media = self.media_bar();
-                let hover = self
-                    .cursor_pos
-                    .and_then(|pos| control_at(pos, &bar_layout(&media)));
+                // A file drag over the window lights what a drop would land
+                // on: an overlay zone, or a drive's status-bar buttons in
+                // place of whatever the pointer last hovered.
+                self.track_drag_pointer();
+                let drop_target = self
+                    .drop_hover
+                    .then(|| self.drop_target_for(self.drop_pointer));
+                let drop_zones = drop_target.and_then(|target| self.drop_zones_view(target));
+                let hover = match drop_target {
+                    Some(DropTarget::Drive(drive)) => Some(BarControl::DriveLoad(drive)),
+                    Some(_) => None,
+                    None => self
+                        .cursor_pos
+                        .and_then(|pos| control_at(pos, &bar_layout(&media))),
+                };
                 let control_connected = {
                     #[allow(unused_mut)]
                     let mut connected = false;
@@ -6633,7 +6665,10 @@ impl ApplicationHandler for App {
                         // land wherever the drag is released, panels or not. The
                         // launcher refuses drops, so no hint over it.
                         if self.drop_hover && !matches!(self.ui.panel, Some(Panel::Launcher(_))) {
-                            scrims += ui::draw_drop_hint(frame, texture_scale);
+                            scrims += match &drop_zones {
+                                Some(view) => ui::draw_drop_zones(frame, texture_scale, view),
+                                None => ui::draw_drop_hint(frame, texture_scale),
+                            };
                         }
                         if rtg_gpu && scrims > 0 {
                             rtg_ui.capture(
@@ -7014,7 +7049,11 @@ impl ApplicationHandler for App {
         // below, so a drop-raised OSD keeps the loop awake for its fade.
         if !self.pending_dropped_files.is_empty() {
             let files = std::mem::take(&mut self.pending_dropped_files);
-            self.handle_dropped_files(files);
+            let target = self
+                .pending_drop_target
+                .take()
+                .unwrap_or(DropTarget::Insert);
+            self.handle_dropped_files_at(files, target);
         }
         // A picker sheet that was dismissed is answered here, ahead of the
         // run state: what was waiting on it may power the machine on (a
@@ -8838,6 +8877,7 @@ mod app_netplay;
 mod app_states;
 #[cfg(feature = "update-check")]
 mod app_update;
+use app_media::DropTarget;
 use app_nav::{cycle_hold_delay, PadNav};
 use native_dialog::{PickDir, PickRequest};
 mod adapter;
@@ -8851,6 +8891,7 @@ mod control;
 mod crt_shader;
 #[cfg(feature = "coppersynth")]
 mod csynthpanel;
+mod drag_pointer;
 mod egui_debugger;
 mod egui_overlay;
 mod egui_paint;

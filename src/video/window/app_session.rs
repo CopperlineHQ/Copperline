@@ -2238,6 +2238,17 @@ impl App {
         self.request_redraw();
     }
 
+    /// Power-cycle the machine, as pressing the power button off and on
+    /// again would: a cold boot (RAM cleared) from whatever media is in the
+    /// drives, which the cold reset leaves where it is. A machine already
+    /// off is just switched on.
+    pub(super) fn power_cycle(&mut self) {
+        if self.powered_on {
+            self.power_off();
+        }
+        self.toggle_power();
+    }
+
     /// Open the real floppy drives this machine's configuration asks for.
     ///
     /// Powering off let go of them, so powering back on has to take them
