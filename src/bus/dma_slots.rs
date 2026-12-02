@@ -318,7 +318,7 @@ impl Bus {
                 matches!(owner, ChipBusOwner::Blitter) || blitter_non_bus_advanced,
             );
             if matches!(owner, ChipBusOwner::Blitter) {
-                if let Some(access) = self.blitter.current_bus_access(&self.mem.chip_ram) {
+                if let Some(access) = self.blitter.current_bus_access(&self.dma_ram()) {
                     self.record_frame_blit_access(access);
                 }
             }
@@ -341,7 +341,7 @@ impl Bus {
                     0,
                 ),
                 ChipBusOwner::Blitter => {
-                    if let Some(access) = self.blitter.current_bus_access(&self.mem.chip_ram) {
+                    if let Some(access) = self.blitter.current_bus_access(&self.dma_ram()) {
                         let subtype = access.channel
                             | if access.fill { 0x10 } else { 0 }
                             | if access.line { 0x20 } else { 0 };
@@ -389,7 +389,7 @@ impl Bus {
                 ChipBusOwner::Blitter => {
                     if self
                         .blitter
-                        .current_bus_access(&self.mem.chip_ram)
+                        .current_bus_access(&self.dma_ram())
                         .is_some_and(|access| access.final_d)
                     {
                         self.note_bus_event_named(BUS_EVENT_BLIT_FINAL_D, Some("blitter_final_d"));
@@ -453,7 +453,10 @@ impl Bus {
             } else {
                 0
             };
-            if self.blitter.tick_scheduled_slot(&mut self.mem.chip_ram) {
+            if self.blitter.tick_scheduled_slot(&mut self.mem.dma_ram_mut(
+                self.dma_second_bank,
+                std::cell::Cell::from_mut(&mut self.data_bus),
+            )) {
                 self.latch_blitter_completion("idle_pipeline");
             }
             self.note_blitter_slot_ticked(bzero_before, bzero_delay_cck);
@@ -582,7 +585,7 @@ impl Bus {
         let fetch_pc = (self.mem_watches_armed() || trace_full).then(|| self.copper.pc());
         let was_asleep = self.copper.sleeping_wait().is_some();
         let action = self.copper.step_eligible_slot(
-            &self.mem.chip_ram,
+            &self.mem.dma_ram(self.dma_second_bank, self.data_bus),
             vpos,
             hpos,
             blitter_busy,
@@ -831,7 +834,10 @@ impl Bus {
                 } else {
                     0
                 };
-                if self.blitter.tick_scheduled_slot(&mut self.mem.chip_ram) {
+                if self.blitter.tick_scheduled_slot(&mut self.mem.dma_ram_mut(
+                    self.dma_second_bank,
+                    std::cell::Cell::from_mut(&mut self.data_bus),
+                )) {
                     self.latch_blitter_completion("bus_slot");
                 }
                 self.note_blitter_slot_ticked(bzero_before, bzero_delay_cck);
@@ -1115,7 +1121,7 @@ impl Bus {
                     && !self.copper_bus_lockout_active_at(hpos)
                 {
                     let _ = copper.step_eligible_slot(
-                        &self.mem.chip_ram,
+                        &self.dma_ram(),
                         vpos,
                         hpos,
                         self.blitter.busy,
@@ -1136,7 +1142,7 @@ impl Bus {
             } else {
                 !matches!(
                     copper.step_eligible_slot(
-                        &self.mem.chip_ram,
+                        &self.dma_ram(),
                         vpos,
                         hpos,
                         self.blitter.busy,
@@ -1353,6 +1359,11 @@ impl Bus {
     }
 
     pub(super) fn read_chip_word_for_audio_dma(&self, address: u32) -> u16 {
+        if self.dma_second_bank {
+            if let Some(word) = self.dma_ram().routed_word(address) {
+                return word;
+            }
+        }
         if self.mem.chip_ram.is_empty() {
             return 0;
         }

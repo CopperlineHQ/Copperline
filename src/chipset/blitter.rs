@@ -20,6 +20,8 @@
 //! retire it over time. This keeps DMACONR.BBUSY observable while
 //! software waits with the standard `VBLT` macro.
 
+use crate::chipset::dma_ram::{AsDmaRam, AsDmaRamMut, DmaRam, DmaRamMut};
+
 const BLTCON0_USE_A: u16 = 1 << 11;
 const BLTCON0_USE_B: u16 = 1 << 10;
 const BLTCON0_USE_C: u16 = 1 << 9;
@@ -92,16 +94,32 @@ fn chip_off(ptr: u32, ram_len: usize) -> Option<usize> {
     (off + 1 < ram_len).then_some(off)
 }
 
-fn read_word(ram: &[u8], ptr: u32) -> u16 {
-    let Some(off) = chip_off(ptr, ram.len()) else {
+/// A blitter channel read, putting the word on the chip data bus. On a
+/// board that routes Agnus's second DRAM bank separately the pointer
+/// decodes as Agnus does there ([`crate::chipset::dma_ram`]); everything
+/// else reads the chip RAM image.
+fn read_word<M: AsDmaRam + ?Sized>(ram: &M, ptr: u32) -> u16 {
+    let ram = ram.dma_ram();
+    if let Some(word) = ram.routed_word(ptr) {
+        return word;
+    }
+    let chip = ram.chip;
+    let Some(off) = chip_off(ptr, chip.len()) else {
         return 0;
     };
-    let hi = ram[off];
-    let lo = ram[off + 1];
-    u16::from_be_bytes([hi, lo])
+    let word = u16::from_be_bytes([chip[off], chip[off + 1]]);
+    ram.drive(word);
+    word
 }
 
-fn write_word(ram: &mut [u8], ptr: u32, val: u16) {
+/// A blitter D write; routed like [`read_word`].
+fn write_word<M: AsDmaRamMut + ?Sized>(ram: &mut M, ptr: u32, val: u16) {
+    let mut ram = ram.dma_ram_mut();
+    if ram.write_routed_word(ptr, val) {
+        return;
+    }
+    ram.drive(val);
+    let ram = ram.chip;
     let len = ram.len();
     let Some(off) = chip_off(ptr, len) else {
         return;
@@ -602,15 +620,19 @@ impl Blitter {
     /// snapshotted at BLTSIZE); this immediate form is kept for unit tests
     /// that check the blit math directly.
     #[cfg(test)]
-    pub fn execute(&mut self, bltsize: u16, ram: &mut [u8]) {
+    pub fn execute<M: AsDmaRamMut + ?Sized>(&mut self, bltsize: u16, ram: &mut M) {
+        let mut ram = ram.dma_ram_mut();
+        let ram = &mut ram;
         let (h, w) = decode_bltsize(bltsize);
         self.execute_dims(h, w, ram);
     }
 
     #[cfg(test)]
-    fn execute_dims(&mut self, h: u32, w: u32, ram: &mut [u8]) {
+    fn execute_dims<M: AsDmaRamMut + ?Sized>(&mut self, h: u32, w: u32, ram: &mut M) {
+        let mut ram = ram.dma_ram_mut();
+        let ram = &mut ram;
         self.pending = None;
-        if ram.is_empty() {
+        if ram.chip.is_empty() {
             self.busy = false;
             self.bbusy = false;
             return;
@@ -629,23 +651,33 @@ impl Blitter {
         self.finish_blit();
     }
 
-    pub fn start_scheduled(&mut self, bltsize: u16, ram: &[u8]) {
+    pub fn start_scheduled<M: AsDmaRam + ?Sized>(&mut self, bltsize: u16, ram: &M) {
         let (h, w) = decode_bltsize(bltsize);
         self.start_scheduled_dims(h, w, ram);
     }
 
-    pub(crate) fn start_scheduled_delayed(&mut self, size: u16, ram: &[u8], clocks: u8) {
+    pub(crate) fn start_scheduled_delayed<M: AsDmaRam + ?Sized>(
+        &mut self,
+        size: u16,
+        ram: &M,
+        clocks: u8,
+    ) {
         let old_zero = self.bzero;
         self.start_scheduled(size, ram);
         self.defer_start_strobe(clocks, old_zero);
     }
 
-    pub fn start_scheduled_ecs(&mut self, bltsizh: u16, ram: &[u8]) {
+    pub fn start_scheduled_ecs<M: AsDmaRam + ?Sized>(&mut self, bltsizh: u16, ram: &M) {
         let (h, w) = decode_ecs_bltsize(self.bltsizv, bltsizh);
         self.start_scheduled_dims(h, w, ram);
     }
 
-    pub(crate) fn start_scheduled_ecs_delayed(&mut self, size: u16, ram: &[u8], clocks: u8) {
+    pub(crate) fn start_scheduled_ecs_delayed<M: AsDmaRam + ?Sized>(
+        &mut self,
+        size: u16,
+        ram: &M,
+        clocks: u8,
+    ) {
         let old_zero = self.bzero;
         self.start_scheduled_ecs(size, ram);
         self.defer_start_strobe(clocks, old_zero);
@@ -662,7 +694,8 @@ impl Blitter {
         }
     }
 
-    fn start_scheduled_dims(&mut self, h: u32, w: u32, ram: &[u8]) {
+    fn start_scheduled_dims<M: AsDmaRam + ?Sized>(&mut self, h: u32, w: u32, ram: &M) {
+        let ram = ram.dma_ram();
         self.start_strobe_clocks = 0;
         self.busy = true;
         self.bbusy = true;
@@ -715,7 +748,9 @@ impl Blitter {
         self.start_strobe_clocks != 0
     }
 
-    pub fn tick_scheduled_slot(&mut self, ram: &mut [u8]) -> bool {
+    pub fn tick_scheduled_slot<M: AsDmaRamMut + ?Sized>(&mut self, ram: &mut M) -> bool {
+        let mut ram = ram.dma_ram_mut();
+        let ram = &mut ram;
         if self.start_strobe_clocks != 0 {
             self.start_strobe_clocks -= 1;
             // The start/busy latch precedes the engine/zero reset by one
@@ -984,19 +1019,20 @@ impl Blitter {
         }
     }
 
-    pub fn current_bus_access(&self, ram: &[u8]) -> Option<BlitBusAccess> {
+    pub fn current_bus_access<M: AsDmaRam + ?Sized>(&self, ram: &M) -> Option<BlitBusAccess> {
+        let ram = ram.dma_ram();
         match self.pending.as_ref()? {
             PendingBlit::Normal(state) => {
                 let fill = state.ife || state.efe;
                 let access = match state.phase {
                     NormalBlitPhase::A if state.use_a => {
-                        (0, state.apt, read_word(ram, state.apt), false, false)
+                        (0, state.apt, read_word(&ram, state.apt), false, false)
                     }
                     NormalBlitPhase::B if state.use_b => {
-                        (1, state.bpt, read_word(ram, state.bpt), false, false)
+                        (1, state.bpt, read_word(&ram, state.bpt), false, false)
                     }
                     NormalBlitPhase::C if state.use_c => {
-                        (2, state.cpt, read_word(ram, state.cpt), false, false)
+                        (2, state.cpt, read_word(&ram, state.cpt), false, false)
                     }
                     NormalBlitPhase::D if state.pipeline_full && state.write_d => {
                         (3, state.d_hold_pt, state.d_hold, true, false)
@@ -1020,10 +1056,10 @@ impl Blitter {
             PendingBlit::Line(state) => {
                 let access = match state.phase {
                     LineBlitPhase::LB if state.use_b => {
-                        (1, state.bpt, read_word(ram, state.bpt), 2, false)
+                        (1, state.bpt, read_word(&ram, state.bpt), 2, false)
                     }
                     LineBlitPhase::L2 if state.use_c => {
-                        (2, state.cpt, read_word(ram, state.cpt), 2, false)
+                        (2, state.cpt, read_word(&ram, state.cpt), 2, false)
                     }
                     LineBlitPhase::L4 if state.use_c => {
                         let a = state.a_word >> state.ash_now as u32;
@@ -1062,7 +1098,9 @@ impl Blitter {
         }
     }
 
-    pub fn finish_scheduled_now(&mut self, ram: &mut [u8]) -> bool {
+    pub fn finish_scheduled_now<M: AsDmaRamMut + ?Sized>(&mut self, ram: &mut M) -> bool {
+        let mut ram = ram.dma_ram_mut();
+        let ram = &mut ram;
         if self.start_strobe_clocks != 0 {
             self.start_strobe_clocks = 0;
             self.bbusy = true;
@@ -1097,7 +1135,7 @@ impl Blitter {
     }
 
     #[cfg(test)]
-    fn execute_normal(&mut self, h: u32, w: u32, ram: &mut [u8]) {
+    fn execute_normal(&mut self, h: u32, w: u32, ram: &mut DmaRamMut<'_>) {
         let con0 = self.bltcon0;
         let con1 = self.bltcon1;
         let use_a = con0 & BLTCON0_USE_A != 0;
@@ -1283,7 +1321,7 @@ impl Blitter {
     /// pixel's sometimes step, then updates SIGN from BLTAPT for the next
     /// pixel after applying BLTAMOD/BLTBMOD.
     #[cfg(test)]
-    fn execute_line(&mut self, npixels: u32, ram: &mut [u8]) {
+    fn execute_line(&mut self, npixels: u32, ram: &mut DmaRamMut<'_>) {
         let con0 = self.bltcon0;
         let lf = (con0 & 0xFF) as u8;
         let ash = ((con0 >> 12) & 0x0F) as u32;
@@ -1472,7 +1510,7 @@ impl LineBlitState {
         }
     }
 
-    fn tick_slot(&mut self, ram: &mut [u8], bzero: &mut bool) -> bool {
+    fn tick_slot(&mut self, ram: &mut DmaRamMut<'_>, bzero: &mut bool) -> bool {
         if self.slots_remaining == 0 {
             return true;
         }
@@ -1587,7 +1625,7 @@ impl LineBlitState {
 
     fn run_to_completion(
         &mut self,
-        ram: &mut [u8],
+        ram: &mut DmaRamMut<'_>,
         bzero: &mut bool,
         bltbdat: &mut u16,
         b_hold_latch: &mut u16,
@@ -1614,7 +1652,7 @@ impl LineBlitState {
         }
     }
 
-    fn process_phase(&mut self, ram: &mut [u8], bzero: &mut bool) {
+    fn process_phase(&mut self, ram: &mut DmaRamMut<'_>, bzero: &mut bool) {
         match self.phase {
             LineBlitPhase::StartDelay => {
                 if self.start_extra > 0 {
@@ -1705,7 +1743,7 @@ impl LineBlitState {
         shift_combine(previous, raw, self.bsh as u32, false)
     }
 
-    fn process_latched_pixel(&mut self, ram: &mut [u8], bzero: &mut bool) {
+    fn process_latched_pixel(&mut self, ram: &mut DmaRamMut<'_>, bzero: &mut bool) {
         // A SING-suppressed dot only locks the store: the A shifter, the
         // minterm and the BZERO update still run on the full inputs
         // (vAmiga HOLD_A/HOLD_D are unconditional; lockD gates WRITE_D).
@@ -1790,7 +1828,7 @@ impl LineBlitState {
 }
 
 impl NormalBlitState {
-    fn new(blitter: &Blitter, h: u32, w: u32, _ram: &[u8]) -> Self {
+    fn new(blitter: &Blitter, h: u32, w: u32, _ram: DmaRam<'_>) -> Self {
         let con0 = blitter.bltcon0;
         let con1 = blitter.bltcon1;
         let desc = con1 & BLTCON1_DESC != 0;
@@ -1867,7 +1905,7 @@ impl NormalBlitState {
         self.pipeline_full = false;
     }
 
-    fn tick_slot(&mut self, ram: &mut [u8], bzero: &mut bool) -> bool {
+    fn tick_slot(&mut self, ram: &mut DmaRamMut<'_>, bzero: &mut bool) -> bool {
         if self.slots_remaining == 0 {
             return true;
         }
@@ -2060,7 +2098,7 @@ impl NormalBlitState {
 
     fn run_to_completion(
         &mut self,
-        ram: &mut [u8],
+        ram: &mut DmaRamMut<'_>,
         bzero: &mut bool,
         bltbdat: &mut u16,
         b_hold_latch: &mut u16,
@@ -2076,7 +2114,7 @@ impl NormalBlitState {
         }
     }
 
-    fn process_phase(&mut self, ram: &mut [u8], bzero: &mut bool) {
+    fn process_phase(&mut self, ram: &mut DmaRamMut<'_>, bzero: &mut bool) {
         match self.phase {
             NormalBlitPhase::StartDelay => {
                 if self.start_extra > 0 {
@@ -2088,7 +2126,7 @@ impl NormalBlitState {
             NormalBlitPhase::Init => self.phase = NormalBlitPhase::A,
             NormalBlitPhase::A => {
                 self.begin_word();
-                self.fetch_a(ram);
+                self.fetch_a(ram.view());
                 self.phase = if self.use_b {
                     NormalBlitPhase::B
                 } else if self.has_c_phase() {
@@ -2098,7 +2136,7 @@ impl NormalBlitState {
                 };
             }
             NormalBlitPhase::B => {
-                self.fetch_b(ram);
+                self.fetch_b(ram.view());
                 self.phase = if self.has_c_phase() {
                     NormalBlitPhase::C
                 } else {
@@ -2109,7 +2147,7 @@ impl NormalBlitState {
                 // Fill mode's C slot is idle (USEC clear): begin_word already
                 // set cur_c = bltcdat, so do not fetch from BLTCPT.
                 if self.use_c {
-                    self.fetch_c(ram);
+                    self.fetch_c(ram.view());
                 }
                 if self.use_d {
                     self.phase = NormalBlitPhase::D;
@@ -2203,13 +2241,13 @@ impl NormalBlitState {
         masked
     }
 
-    fn fetch_a(&mut self, ram: &[u8]) {
+    fn fetch_a(&mut self, ram: DmaRam<'_>) {
         let a_raw = if self.use_a {
             // Sample the source when A actually receives its DMA slot.
             let addr = self.apt;
             self.snap_a_idx += 1;
             self.apt = self.apt.wrapping_add(self.step as u32);
-            read_word(ram, addr)
+            read_word(&ram, addr)
         } else {
             self.bltadat
         };
@@ -2219,22 +2257,22 @@ impl NormalBlitState {
         self.cur_a = a;
     }
 
-    fn fetch_b(&mut self, ram: &[u8]) {
+    fn fetch_b(&mut self, ram: DmaRam<'_>) {
         debug_assert!(self.use_b);
         let b_raw = {
             let addr = self.bpt;
             self.snap_b_idx += 1;
             self.bpt = self.bpt.wrapping_add(self.step as u32);
-            read_word(ram, addr)
+            read_word(&ram, addr)
         };
         let b = shift_combine(self.b_prev, b_raw, self.bsh, self.desc);
         self.b_prev = b_raw;
         self.cur_b = b;
     }
 
-    fn fetch_c(&mut self, ram: &[u8]) {
+    fn fetch_c(&mut self, ram: DmaRam<'_>) {
         self.cur_c = if self.use_c {
-            let v = read_word(ram, self.cpt);
+            let v = read_word(&ram, self.cpt);
             self.cpt = self.cpt.wrapping_add(self.step as u32);
             v
         } else {
@@ -2242,7 +2280,7 @@ impl NormalBlitState {
         };
     }
 
-    fn write_queued_d(&mut self, ram: &mut [u8]) {
+    fn write_queued_d(&mut self, ram: &mut DmaRamMut<'_>) {
         if !self.pipeline_full {
             return;
         }
@@ -4281,11 +4319,11 @@ mod tests {
             state.cur_c = previous_c;
             let mut ram = vec![0u8; 64]; // next C word is zero.
             let mut bzero = true;
-            state.process_phase(&mut ram, &mut bzero);
+            state.process_phase(&mut ram.dma_ram_mut(), &mut bzero);
             assert_eq!(state.cur_c, 0, "L2 fetched next C after evaluating prior C");
             assert!(bzero, "USEB-off BZERO remains set through L2");
             assert_eq!(state.deferred_bzero_clear, !expected_bzero);
-            state.process_phase(&mut ram, &mut bzero); // L3 commits queued clear.
+            state.process_phase(&mut ram.dma_ram_mut(), &mut bzero); // L3 commits queued clear.
             assert_eq!(bzero, expected_bzero, "previous C={previous_c:04X}");
         }
     }
@@ -4305,14 +4343,14 @@ mod tests {
             state.npixels_remaining = 2;
             let mut ram = vec![0u8; 64];
             let mut bzero = true;
-            state.process_phase(&mut ram, &mut bzero); // first pixel holds shifted A.
+            state.process_phase(&mut ram.dma_ram_mut(), &mut bzero); // first pixel holds shifted A.
             assert_eq!(state.previous_a_hold, Some(1 >> ash));
             assert_eq!(state.bsh, 15);
             state.phase = LineBlitPhase::L2;
-            state.process_phase(&mut ram, &mut bzero);
+            state.process_phase(&mut ram.dma_ram_mut(), &mut bzero);
             assert!(bzero, "USEB-off BZERO remains set through L2");
             assert_eq!(state.deferred_bzero_clear, !expected_bzero);
-            state.process_phase(&mut ram, &mut bzero); // L3 commits queued clear.
+            state.process_phase(&mut ram.dma_ram_mut(), &mut bzero); // L3 commits queued clear.
             assert_eq!(bzero, expected_bzero, "ASH={ash}");
         }
     }

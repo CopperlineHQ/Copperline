@@ -752,7 +752,7 @@ impl App {
                     }
                 )];
                 for (addr, text) in
-                    crate::disasm::dump_copper_list(|a| bus.peek_word_any(a), start, count)
+                    crate::disasm::dump_copper_list(|a| bus.peek_copper_word(a), start, count)
                 {
                     let cursor = if addr == copper_pc { ">" } else { " " };
                     lines.push(format!("{cursor}{addr:06X}  {text}"));
