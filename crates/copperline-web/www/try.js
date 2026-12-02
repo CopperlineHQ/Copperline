@@ -7160,33 +7160,72 @@ for (const id of ['bug-report', 'bug-report-err']) {
 
 // --- drag and drop ---------------------------------------------------------
 // Files dropped anywhere on the page route like the pickers: a .rom loads
-// (or queues) a Kickstart, anything else inserts into DF0. The hint overlay
-// is built here rather than in the page shell (index.html lives in the
-// website repository and is left alone).
+// (or queues) a Kickstart, anything else inserts into DF0. With a machine
+// running, the hint splits in two like the desktop window's: a disk dropped
+// on the bottom half also cold-resets the machine to boot from it. The hint
+// overlay is built here rather than in the page shell (index.html lives in
+// the website repository and is left alone).
 
 let dropHint = null; // built lazily, like the fullscreen UI
+let dropZones = null; // { insert, reset }: the hint's two halves
 let dragDepth = 0; // dragenter/dragleave fire per element crossed
 
 function ensureDropHint() {
   if (dropHint) return dropHint;
   dropHint = document.createElement('div');
   dropHint.style.cssText =
-    'position:absolute;inset:0;z-index:4;display:none;' +
-    'align-items:center;justify-content:center;text-align:center;' +
-    'pointer-events:none;background:rgba(10,13,22,0.7);' +
-    'border:2px dashed rgba(255,255,255,0.5);' +
-    'color:rgba(255,255,255,0.9);padding:1rem;' +
+    'position:absolute;inset:0;z-index:4;display:none;flex-direction:column;' +
+    'gap:0.5rem;padding:0.75rem;pointer-events:none;' +
+    'background:rgba(10,13,22,0.7);color:rgba(255,255,255,0.9);' +
     'font:600 1rem "IBM Plex Mono",ui-monospace,monospace;';
-  dropHint.textContent = 'Drop: disk image -> DF0, .rom -> Kickstart, .clstate -> restore';
+  const zone = (title) => {
+    const box = document.createElement('div');
+    box.style.cssText =
+      'flex:1;display:flex;flex-direction:column;gap:0.25rem;' +
+      'align-items:center;justify-content:center;text-align:center;' +
+      'border:2px dashed rgba(255,255,255,0.5);border-radius:6px;';
+    const heading = document.createElement('div');
+    heading.textContent = title;
+    const note = document.createElement('div');
+    note.style.cssText = 'font-size:0.8rem;font-weight:400;opacity:0.75;';
+    box.append(heading, note);
+    dropHint.appendChild(box);
+    return { box, heading, note };
+  };
+  dropZones = { insert: zone('Insert disk'), reset: zone('Insert and reset') };
+  dropZones.reset.note.textContent = 'boots from DF0:';
+  const footer = document.createElement('div');
+  footer.style.cssText = 'text-align:center;font-size:0.8rem;font-weight:400;opacity:0.75;';
+  footer.textContent = '.rom loads a Kickstart - .clstate restores a saved state';
+  dropHint.appendChild(footer);
   shell.appendChild(dropHint);
   return dropHint;
 }
 
-function showDropHint(on) {
-  ensureDropHint().style.display = on ? 'flex' : 'none';
+// The hint's zone under a drag at viewport height `clientY`: the reset half
+// is offered only with a machine running (before boot there is nothing to
+// reset, and the disk waits for the boot button anyway).
+function dropZoneAt(clientY) {
+  if (!emu || !dropZones) return 'insert';
+  const top = dropZones.insert.box.getBoundingClientRect().bottom;
+  const bottom = dropZones.reset.box.getBoundingClientRect().top;
+  return clientY >= (top + bottom) / 2 ? 'reset' : 'insert';
 }
 
-async function handleDroppedFiles(files) {
+function showDropHint(on, zone = 'insert') {
+  ensureDropHint().style.display = on ? 'flex' : 'none';
+  if (!on) return;
+  dropZones.reset.box.style.display = emu ? 'flex' : 'none';
+  dropZones.insert.note.textContent = emu ? 'into DF0:' : 'into DF0: at boot';
+  for (const [name, { box }] of Object.entries(dropZones)) {
+    const lit = name === zone;
+    box.style.background = lit ? 'rgba(0,85,170,0.6)' : 'transparent';
+    box.style.borderStyle = lit ? 'solid' : 'dashed';
+    box.style.borderColor = lit ? 'rgba(120,255,150,0.9)' : 'rgba(255,255,255,0.5)';
+  }
+}
+
+async function handleDroppedFiles(files, zone = 'insert') {
   const list = Array.from(files ?? []);
   if (!list.length) return;
   const oversize = list.find((f) => f.size > DISK_URL_MAX_BYTES);
@@ -7212,6 +7251,13 @@ async function handleDroppedFiles(files) {
     }
     if (disk) {
       insertDisk(new Uint8Array(await disk.arrayBuffer()), disk.name);
+      // A fitted ROM has power-cycled the machine already; otherwise the
+      // reset half boots the disk just inserted.
+      if (zone === 'reset' && emu && !rom) {
+        emu.reset();
+        lastFddTrack = null; // desktop clears its track latch on reset too
+        setLoadStatus(`Reset with DF0: ${disk.name}`);
+      }
     }
   } catch (err) {
     setLoadStatus(`drop failed: ${err.message ?? err}`);
@@ -7224,12 +7270,13 @@ document.addEventListener('dragenter', (e) => {
   if (!e.dataTransfer?.types?.includes('Files')) return;
   e.preventDefault();
   dragDepth += 1;
-  showDropHint(true);
+  showDropHint(true, dropZoneAt(e.clientY));
 });
 document.addEventListener('dragover', (e) => {
   if (!e.dataTransfer?.types?.includes('Files')) return;
   e.preventDefault();
   e.dataTransfer.dropEffect = 'copy';
+  showDropHint(true, dropZoneAt(e.clientY));
 });
 document.addEventListener('dragleave', () => {
   dragDepth = Math.max(0, dragDepth - 1);
@@ -7237,10 +7284,11 @@ document.addEventListener('dragleave', () => {
 });
 document.addEventListener('drop', (e) => {
   dragDepth = 0;
+  const zone = dropZoneAt(e.clientY);
   showDropHint(false);
   if (!e.dataTransfer) return;
   e.preventDefault();
-  handleDroppedFiles(e.dataTransfer.files);
+  handleDroppedFiles(e.dataTransfer.files, zone);
 });
 
 bootBtn.addEventListener('click', boot);

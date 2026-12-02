@@ -452,9 +452,9 @@ impl State {
         }
     }
 
-    /// Read the dropped URI list, then hand the paths to the main loop and
-    /// finish the offer.
-    fn receive_drop(&mut self, offer: DragOffer) {
+    /// Read the dropped URI list, then hand the paths and the drop
+    /// position `at` to the main loop and finish the offer.
+    fn receive_drop(&mut self, offer: DragOffer, (x, y): (f64, f64)) {
         let pipe = match offer.receive(URI_LIST.to_owned()) {
             Ok(pipe) => pipe,
             Err(e) => {
@@ -475,7 +475,7 @@ impl State {
             state.notify.send(if paths.is_empty() {
                 DropEvent::Cancelled
             } else {
-                DropEvent::Dropped(paths)
+                DropEvent::Dropped { files: paths, x, y }
             });
         });
         if !reading {
@@ -532,8 +532,8 @@ impl DataDeviceHandler for State {
         _: &Connection,
         _: &QueueHandle<Self>,
         device: &WlDataDevice,
-        _x: f64,
-        _y: f64,
+        x: f64,
+        y: f64,
         surface: &WlSurface,
     ) {
         let Some(offer) = drag_offer(device) else {
@@ -551,7 +551,7 @@ impl DataDeviceHandler for State {
             offer.accept_mime_type(offer.serial, Some(URI_LIST.to_owned()));
             offer.set_actions(DndAction::Copy, DndAction::Copy);
             self.active = Some(device.clone());
-            self.notify.send(DropEvent::Hovered);
+            self.notify.send(DropEvent::Hovered { x, y });
         } else {
             offer.accept_mime_type(offer.serial, None);
             offer.set_actions(DndAction::empty(), DndAction::empty());
@@ -573,7 +573,20 @@ impl DataDeviceHandler for State {
         }
     }
 
-    fn motion(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice, _: f64, _: f64) {}
+    fn motion(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        device: &WlDataDevice,
+        x: f64,
+        y: f64,
+    ) {
+        // The overlay's zone follows the pointer; a refused drag has no
+        // overlay to steer.
+        if self.active.as_ref() == Some(device) {
+            self.notify.send(DropEvent::Moved { x, y });
+        }
+    }
 
     fn selection(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice) {
         // Read only when something pastes (Clipboard::load).
@@ -604,7 +617,10 @@ impl DataDeviceHandler for State {
             self.notify.send(DropEvent::Cancelled);
             return;
         }
-        self.receive_drop(offer);
+        // Where it was dropped is known now; the file list comes later,
+        // read from the offer's pipe.
+        let at = (offer.x, offer.y);
+        self.receive_drop(offer, at);
     }
 }
 

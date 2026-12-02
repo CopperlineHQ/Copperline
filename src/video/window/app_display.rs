@@ -652,13 +652,14 @@ impl App {
     /// rect the layout shows.
     ///
     /// While a mode is on, the layout never falls back to the classic
-    /// letterbox: an open menu or panel widens the rect to the full
-    /// display region instead, as does a session with no content yet
-    /// under autocrop alone. The overlays draw into the display region
-    /// against the full canvas mapping, so this keeps them entirely
-    /// visible -- and it keeps the status-bar band pinned to the window
-    /// bottom, rather than hopping between the bottom-anchored band and
-    /// the letterbox's centred bar every time a menu opens.
+    /// letterbox: an open menu or panel, or the overlay of a file drag,
+    /// widens the rect to the full display region instead, as does a
+    /// session with no content yet under autocrop alone. The overlays draw
+    /// into the display region against the full canvas mapping, so this
+    /// keeps them entirely visible -- and it keeps the status-bar band
+    /// pinned to the window bottom, rather than hopping between the
+    /// bottom-anchored band and the letterbox's centred bar every time a
+    /// menu opens.
     pub(super) fn display_canvas_src(&self) -> Option<DisplaySrc> {
         self.display_canvas_src_for(per_axis_scaling_requested(), crate::video::autocrop())
     }
@@ -701,7 +702,7 @@ impl App {
             par.1 *= self.present_rows.max(1) as u32;
         }
         let full = (0, 0, FB_WIDTH, present_height());
-        if self.ui.active() {
+        if self.ui.active() || self.drop_hover {
             return Some(DisplaySrc {
                 rect: full,
                 par,

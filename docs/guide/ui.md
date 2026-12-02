@@ -331,7 +331,31 @@ and video recordings exclude it. Disabling
 
 ## Drag and drop
 
-Disk images can be dropped anywhere on the emulator window:
+```{figure} ../images/ui-preview-drop-zones.png
+:alt: The drop overlay split into an Insert disk zone above and a lit Insert and reset zone below
+:width: 80%
+
+While a file is dragged over the window the display splits into two
+zones, and the one a drop would land in is lit.
+```
+
+Disk images can be dropped anywhere on the emulator window. While a file
+is dragged over it, the display splits into two zones and lights the one
+under the pointer:
+
+- **Insert disk** (the top half) inserts the disk as described below.
+- **Insert and reset** (the bottom half) puts a floppy image in DF0: (a CD
+  image in the CD drive) and then power-cycles the machine, as pressing
+  the power button off and on would, so it boots from the new disk. A
+  machine that is switched off is switched on. If the disk fails to load,
+  the machine is left running.
+
+A floppy image can also be dropped on a drive's buttons in the status bar
+to go straight into that drive, with no chooser. The zones are not offered
+during netplay or on a machine with neither a DF0: nor a CD drive; then a
+single hint covers the display and every drop inserts.
+
+What a drop does depends on the kind of file:
 
 - **Floppy images** (ADF/ADZ/DMS/IPF/SCP, plain or gzip packed, plus
   ZIP-packed ADF): with one connected drive the disk is inserted
@@ -348,7 +372,8 @@ Disk images can be dropped anywhere on the emulator window:
   is a hard-disk image and is treated as such below.
 - **WHDLoad packages** (`.lha`, `.lzh`, `.zip`, or a bare `.slave`) reboot
   the machine straight into the game through the
-  [WHDLoad booter](whdload.md), keeping any explicit machine choices.
+  [WHDLoad booter](whdload.md), keeping any explicit machine choices,
+  whichever zone they are dropped on.
   A ZIP containing a `.slave` or `.slav` file takes this path even if it
   also contains disk images.
   Dropped on the configuration screen they fill the **WHDLoad** page's
@@ -361,10 +386,12 @@ Disk images can be dropped anywhere on the emulator window:
 During a [netplay](netplay.md) session only the host can drop disks, and
 only floppy images; they go to the first connected drive.
 
-The chooser opens after the drop rather than offering per-drive drop
-targets because the windowing layer reports file drops without a cursor
-position. Under native Wayland that layer reports no drops at all, so
-Copperline takes them from the compositor itself. It accepts a dragged list
+The windowing layer reports file drops without a cursor position, so
+Copperline asks the host where the pointer is while a drag is over the
+window: the window's mouse location on macOS, the cursor position on
+Windows, and `XQueryPointer` on X11. Under native Wayland that layer
+reports no drops at all, so Copperline takes them from the compositor
+itself, whose drag events carry the position. It accepts a dragged list
 of files (`text/uri-list`) as a copy, never as a move, so the file manager
 keeps the files; non-file URLs and files on another host are ignored.
 

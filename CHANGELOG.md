@@ -10,6 +10,14 @@ for the earlier release notes.
 
 ### Added
 
+- Dragging a file over the emulator window now splits the display into two
+  drop zones and lights the one under the pointer (#1033). **Insert disk**
+  inserts it as before; **Insert and reset** puts a floppy image in DF0: (a
+  CD image in the CD drive) and power-cycles the machine to boot from it. A
+  floppy image dropped on a drive's status-bar buttons goes straight into
+  that drive, with no chooser. The browser page gets the same two zones
+  once a machine is running (see docs/guide/ui.md, "Drag and drop").
+
 - A disc in one of the host's CD or DVD drives can be the disc in the
   emulated machine's CD drive, so original CD32, CDTV and Amiga CD-ROM discs
   play without being copied to an image first (#1006). Name the drive the

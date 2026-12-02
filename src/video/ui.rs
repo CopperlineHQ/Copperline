@@ -2951,9 +2951,132 @@ fn draw_drop_chooser(
     );
 }
 
-/// Full-display hint drawn while files hover over the window in a drag.
-/// Not a Panel: it must not gate input, and winit reports no positions
-/// during a file drag, so it can only announce that a drop will land.
+/// Which half of the drop overlay a file drag is over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::video) enum DropZone {
+    /// The top half: insert the dropped disk.
+    Insert,
+    /// The bottom half: insert it into DF0: (a disc into the CD drive) and
+    /// power-cycle the machine to boot from it.
+    Reset,
+}
+
+/// What the two-zone drop overlay says, and which zone is lit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::video) struct DropZonesView {
+    /// The line under "Insert disk": where a disk goes from there.
+    pub(in crate::video) insert_note: String,
+    /// The line under "Insert and reset": what the machine boots from.
+    pub(in crate::video) reset_note: &'static str,
+    /// Whether to point at the status bar's drive buttons, which take a
+    /// drop of their own.
+    pub(in crate::video) drive_buttons: bool,
+    /// The zone a drop would land in now, if it is one of the two.
+    pub(in crate::video) lit: Option<DropZone>,
+}
+
+/// Space round the two zone boxes, between them, and under the bottom
+/// one (where the drive-button line goes), in canvas pixels.
+const DROP_ZONE_MARGIN: usize = 16;
+const DROP_ZONE_GAP: usize = 12;
+const DROP_ZONE_FOOTER: usize = 24;
+
+/// The zone under a canvas position: the display's top half inserts and
+/// its bottom half resets. The margins and the gap between the boxes go
+/// to the nearer zone, so every point of the display picks one; below the
+/// display (the status bar) is neither.
+pub(in crate::video) fn drop_zone_at(pos: (i32, i32)) -> Option<DropZone> {
+    let height = present_height() as i32;
+    match pos.1 {
+        y if y < 0 || y >= height => None,
+        y if y < height / 2 => Some(DropZone::Insert),
+        _ => Some(DropZone::Reset),
+    }
+}
+
+/// The box a zone is drawn as.
+fn drop_zone_rect(zone: DropZone) -> Rect {
+    let height = present_height();
+    let half = height / 2;
+    let w = FB_WIDTH - 2 * DROP_ZONE_MARGIN;
+    match zone {
+        DropZone::Insert => Rect {
+            x: DROP_ZONE_MARGIN,
+            y: DROP_ZONE_MARGIN,
+            w,
+            h: half.saturating_sub(DROP_ZONE_MARGIN + DROP_ZONE_GAP / 2),
+        },
+        DropZone::Reset => {
+            let y = half + DROP_ZONE_GAP / 2;
+            Rect {
+                x: DROP_ZONE_MARGIN,
+                y,
+                w,
+                h: height.saturating_sub(DROP_ZONE_FOOTER + y),
+            }
+        }
+    }
+}
+
+/// The two-zone overlay drawn while files hover over the window and the
+/// host reports where the pointer is: the zone a drop would land in is
+/// lit. Like the single hint, it is not a Panel and gates no input.
+pub(in crate::video) fn draw_drop_zones(
+    frame: &mut [u8],
+    texture_scale: usize,
+    view: &DropZonesView,
+) -> u8 {
+    draw_panel_scrim(frame, texture_scale);
+    let mut canvas = FrameCanvas::new(frame, texture_scale);
+    for (zone, title, note) in [
+        (DropZone::Insert, "Insert disk", view.insert_note.as_str()),
+        (DropZone::Reset, "Insert and reset", view.reset_note),
+    ] {
+        let rect = drop_zone_rect(zone);
+        let lit = view.lit == Some(zone);
+        canvas.blend(rect, if lit { MENU_HILIGHT_BG } else { PANEL_BG }, 0.7);
+        outline(
+            &mut canvas,
+            rect,
+            if lit {
+                PANEL_TEXT_HILIGHT
+            } else {
+                PANEL_TEXT_DIM
+            },
+        );
+        let title_w = title.len() * font::GLYPH_W * 2;
+        let note_w = note.len() * font::GLYPH_W;
+        let block_h = font::GLYPH_H * 3 + 8;
+        let top = rect.y + rect.h.saturating_sub(block_h) / 2;
+        canvas.text(
+            rect.x + rect.w.saturating_sub(title_w) / 2,
+            top,
+            title,
+            if lit { MENU_HILIGHT_TEXT } else { PANEL_TEXT },
+            2,
+        );
+        canvas.text(
+            rect.x + rect.w.saturating_sub(note_w) / 2,
+            top + font::GLYPH_H * 2 + 8,
+            note,
+            if lit { PANEL_TEXT } else { PANEL_TEXT_DIM },
+            1,
+        );
+    }
+    if view.drive_buttons {
+        let note = "Or drop on a drive button below";
+        let y = present_height().saturating_sub(DROP_ZONE_FOOTER)
+            + (DROP_ZONE_FOOTER - font::GLYPH_H) / 2;
+        let x = FB_WIDTH.saturating_sub(note.len() * font::GLYPH_W) / 2;
+        canvas.text(x, y, note, PANEL_TEXT_DIM, 1);
+    }
+    1
+}
+
+/// Full-display hint drawn while files hover over the window and there are
+/// no zones to choose between: the host does not report where the pointer
+/// is during a drag, or every drop lands the same way (netplay). Not a
+/// Panel: it must not gate input.
 pub fn draw_drop_hint(frame: &mut [u8], texture_scale: usize) -> u8 {
     fill_rect_blend(
         frame,

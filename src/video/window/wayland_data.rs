@@ -24,6 +24,8 @@
 //! the source of a completed move. On drop the list is read from the offer's
 //! pipe and its `file:` URIs are decoded to paths; each drop is handed to
 //! the main loop as one batch, like a set of winit `DroppedFile` events.
+//! Entering, moving and dropping all carry the pointer's position, which
+//! winit's events lack: it picks the drop overlay's zone.
 //!
 //! TODO: remove this module once winit 0.31's drag-and-drop events reach
 //! Copperline through egui-winit, and give the egui states their own
@@ -74,7 +76,9 @@ pub(super) const SUPPORTED: bool = cfg!(any(
 ));
 
 /// What a drag over the main window did, in the order it happened.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Positions are the compositor's surface coordinates: logical pixels from
+/// the top-left of the window's content.
+#[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(
     not(any(
         target_os = "linux",
@@ -86,12 +90,14 @@ pub(super) const SUPPORTED: bool = cfg!(any(
     allow(dead_code)
 )]
 pub(super) enum DropEvent {
-    /// An acceptable drag is over the window: show the drop hint.
-    Hovered,
+    /// An acceptable drag entered the window here: show the drop hint.
+    Hovered { x: f64, y: f64 },
+    /// The accepted drag moved here.
+    Moved { x: f64, y: f64 },
     /// The drag left, was refused or failed: clear the hint.
     Cancelled,
-    /// The drag was dropped and delivered these local files.
-    Dropped(Vec<PathBuf>),
+    /// The drag was dropped here and delivered these local files.
+    Dropped { files: Vec<PathBuf>, x: f64, y: f64 },
 }
 
 /// Stand-ins on platforms without Wayland, where winit reports every drop

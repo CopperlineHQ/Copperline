@@ -1226,6 +1226,36 @@ pub(super) fn main_cursor_position(
     }
 }
 
+/// Where a file drag's pointer falls on the main window's canvas, for the
+/// drop overlay, which is drawn with the UI layout. Unlike a click, a drag
+/// over the letterbox round the picture still lands somewhere: the pointer
+/// is pulled in sideways onto the canvas, then (if it is above or below
+/// it) up or down onto the display, so it picks the zone it is level with.
+pub(super) fn main_drop_position(
+    r: &Render,
+    src: Option<DisplaySrc>,
+    rtg: Option<(u32, u32)>,
+    position: winit::dpi::PhysicalPosition<f64>,
+) -> Option<(i32, i32)> {
+    let layout = main_ui_present_layout(r, src, rtg);
+    let (x, y, w, h) = layout.display_dst;
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let inside =
+        |from: u32, len: u32, at: f64| at.clamp(f64::from(from), f64::from(from + len) - 1.0);
+    let level = winit::dpi::PhysicalPosition::new(inside(x, w, position.x), position.y);
+    layout
+        .cursor_position(position)
+        .or_else(|| layout.cursor_position(level))
+        .or_else(|| {
+            layout.cursor_position(winit::dpi::PhysicalPosition::new(
+                level.x,
+                inside(y, h, position.y),
+            ))
+        })
+}
+
 /// Physical area above chrome, including the board and the independent UI fit.
 pub(super) fn rtg_ui_viewport(r: &Render, board: &PresentLayout) -> (u32, u32, u32, u32) {
     let (x, y, w, h) =
