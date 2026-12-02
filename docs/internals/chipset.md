@@ -150,13 +150,34 @@ $080000 when it finds no alias, and ran into a Guru on the ECS-Agnus
 512K + 512K A500 while the mirror was missing. vAmiga maps the window
 the same way.
 
-Not modelled: on that same 512K + trapdoor strapping the second bank is
-still driven by Agnus, so Agnus's own DMA addresses with bit 19 set
-($080000-$0FFFFF in a 20-bit pointer) reach the trapdoor RAM. Copperline
-masks DMA pointers to the fitted chip RAM instead, so they wrap into the
-first bank; vAmiga models the DMA view as its "ECS memory mirroring"
-option. Software has to point a bitplane, blitter, or audio pointer
-above 512K on a 512K-chip machine to tell the difference.
+The strap only rewires the CPU's path into Agnus. The second bank is
+still Agnus's own, and its DMA keeps the 8372A's full 1M reach: the DMA
+pointers hold bit 19, and any DMA address with it set
+($080000-$0FFFFF) selects the second bank, which on this strapping is
+the trapdoor RAM the CPU sees at $C00000. Blitter, bitplane, sprite,
+Copper, disk and audio DMA at $080000 + n therefore read and write
+$C00000 + n. With no trapdoor RAM fitted (or past the part of the bank
+that is), writes go nowhere and reads float to the last value the chip
+data bus carried, usually the word the previous DMA slot moved: blitter
+and disk DMA latch each word they transfer into `Bus.data_bus`, as the
+display and audio fetches do. The first bank holds the chip RAM,
+repeating through its 512K when less is fitted, and an address past
+$0FFFFF (a Copper PC stepping off the end of the second bank) wraps to
+$000000, since the 8372A has no A20. The CPU samples trapdoor RAM at its
+granted bus slot, as it does chip RAM, because DMA can change that
+RAM in the cycle's trailing colour clock. `src/chipset/dma_ram.rs`
+decodes these addresses for the channels. The renderer's frame image
+lays out both banks for fetches it replays, with trapdoor RAM at $080000
+and smaller chip RAM once per repeat, and the debuggers disassemble
+Copper lists through the same DMA view. vAmiga models the same DMA view as its
+"ECS memory mirroring" option (on by default). OCS pointers hold only 19
+bits, so a 512K OCS machine wraps the same DMA onto chip RAM. A
+regression example: the ALARM demo 1824 Overture double-buffers through
+a pointer whose swap is two bytes off, so every other frame it clears
+and draws a screen at $0A0964. On a 512K + 512K A500 rev 6A that lands
+harmlessly in free trapdoor RAM, as it does in chip RAM on a 1M machine.
+Wrapped onto chip RAM, it wiped the demo's own code
+([#1031](https://github.com/CopperlineHQ/Copperline/issues/1031)).
 
 Sprite DMA is modelled at the register level, the way the chips work:
 there is no separate "descriptor" concept. Each channel keeps Agnus-side

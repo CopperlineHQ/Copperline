@@ -6,5 +6,6 @@ pub mod cia;
 pub mod copper;
 pub mod ddf_sequencer;
 pub mod denise;
+pub mod dma_ram;
 pub mod keyboard;
 pub mod paula;

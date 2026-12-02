@@ -104,11 +104,13 @@ impl Bus {
         // to a live copy for the renderer's blank/border output.
         let completed_chip_ram = if promote_render_frame
             && self.current_frame_display_snapshot_taken
-            && self.current_frame_chip_ram.len() == self.mem.chip_ram.len()
+            && self.current_frame_chip_ram.len() == self.frame_ram_image_len()
         {
             std::mem::take(&mut self.current_frame_chip_ram)
         } else if promote_render_frame {
-            self.mem.chip_ram.clone()
+            let mut image = Vec::new();
+            self.fill_frame_ram_image(&mut image);
+            image
         } else {
             Vec::new()
         };
@@ -220,15 +222,74 @@ impl Bus {
     }
 
     pub(crate) fn record_cpu_chip_ram_write(&mut self, offset: usize, size: usize, value: u32) {
+        use crate::chipset::dma_ram::DRAM_BANK_BYTES;
         self.update_last_cpu_trace_data(u64::from(value), size.min(4) as u8);
+        let write =
+            BeamChipRamWrite::from_cpu_write(self.agnus.vpos, self.agnus.hpos, offset, size, value);
+        // When the frame RAM image lays out Agnus's whole first bank (see
+        // fill_frame_ram_image), chip RAM smaller than the bank appears there
+        // once per repeat, and one physical write updates every copy.
+        let chip_len = self.mem.chip_ram.len();
+        if !(self.dma_second_bank && chip_len != 0 && chip_len < DRAM_BANK_BYTES) {
+            self.current_frame_chip_ram_writes.push(write);
+            return;
+        }
+        let mut copy_offset = offset;
+        while copy_offset < DRAM_BANK_BYTES {
+            let mut copy = write.clone();
+            copy.offset = copy_offset as u32;
+            self.current_frame_chip_ram_writes.push(copy);
+            copy_offset += chip_len;
+        }
+    }
+
+    /// Log a CPU write to trapdoor RAM for the renderer's replay when that
+    /// RAM is Agnus's second DRAM bank (and so display DMA can fetch it):
+    /// it lands at $080000 + `offset` of the frame RAM image.
+    pub(crate) fn record_cpu_second_bank_write(&mut self, offset: usize, size: usize, value: u32) {
+        if !self.dma_second_bank || offset >= crate::chipset::dma_ram::DRAM_BANK_BYTES {
+            return;
+        }
         self.current_frame_chip_ram_writes
             .push(BeamChipRamWrite::from_cpu_write(
                 self.agnus.vpos,
                 self.agnus.hpos,
-                offset,
+                crate::chipset::dma_ram::DRAM_BANK_BYTES + offset,
                 size,
                 value,
             ));
+    }
+
+    /// Length of the renderer's frame RAM image (see
+    /// [`Self::fill_frame_ram_image`]).
+    pub(crate) fn frame_ram_image_len(&self) -> usize {
+        if self.dma_second_bank && !self.mem.chip_ram.is_empty() {
+            2 * crate::chipset::dma_ram::DRAM_BANK_BYTES
+        } else {
+            self.mem.chip_ram.len()
+        }
+    }
+
+    /// Refill `dst` with the memory display DMA can reach, for the renderer
+    /// to replay a fetch the DMA capture did not record: the chip RAM image,
+    /// and, when Agnus's second DRAM bank is the trapdoor RAM, a full 1 MiB
+    /// image with that RAM at $080000 (the first bank repeating any chip RAM
+    /// smaller than 512 KiB, an unfitted tail reading zero).
+    pub(crate) fn fill_frame_ram_image(&self, dst: &mut Vec<u8>) {
+        use crate::chipset::dma_ram::DRAM_BANK_BYTES;
+        dst.clear();
+        dst.extend_from_slice(&self.mem.chip_ram);
+        if self.frame_ram_image_len() == dst.len() {
+            return;
+        }
+        let chip_len = self.mem.chip_ram.len();
+        while dst.len() < DRAM_BANK_BYTES {
+            let take = (DRAM_BANK_BYTES - dst.len()).min(chip_len);
+            dst.extend_from_within(..take);
+        }
+        let bank_len = self.mem.slow_ram.len().min(DRAM_BANK_BYTES);
+        dst.extend_from_slice(&self.mem.slow_ram[..bank_len]);
+        dst.resize(2 * DRAM_BANK_BYTES, 0);
     }
 
     pub(super) fn capture_current_frame_display_start(&mut self) {
@@ -236,9 +297,9 @@ impl Bus {
             return;
         }
         self.lazy_collision_vpos = self.current_frame_visible_start_vpos;
-        self.current_frame_chip_ram.clear();
-        self.current_frame_chip_ram
-            .extend_from_slice(&self.mem.chip_ram);
+        let mut image = std::mem::take(&mut self.current_frame_chip_ram);
+        self.fill_frame_ram_image(&mut image);
+        self.current_frame_chip_ram = image;
         self.current_frame_beam_top_palette = self.beam_top_palette;
         self.current_frame_display_snapshot_taken = true;
         if !self.current_frame_render_blocked {
@@ -935,7 +996,7 @@ impl Bus {
             if self.mem_watches_armed() {
                 self.note_dma_read(crate::debugger::WatchSource::Sprite(sprite as u8), addr, 2);
             }
-            *word = read_chip_word_wrapping(&self.mem.chip_ram, addr);
+            *word = self.dma_read_word_wrapping(addr);
         }
         let data = words
             .iter()
@@ -1338,7 +1399,7 @@ impl Bus {
                                 2,
                             );
                         }
-                        let fetched = read_chip_word_wrapping(&self.mem.chip_ram, addr);
+                        let fetched = self.dma_read_word_wrapping(addr);
                         if w == 0 {
                             trace_addr = addr;
                         }
@@ -1425,7 +1486,7 @@ impl Bus {
                                 2,
                             );
                         }
-                        let fetched = read_chip_word_wrapping(&self.mem.chip_ram, addr);
+                        let fetched = self.dma_read_word_wrapping(addr);
                         if w == 0 {
                             trace_addr = addr;
                         }

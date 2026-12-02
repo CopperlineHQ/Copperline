@@ -198,11 +198,23 @@ impl AgnusRevision {
     /// Agnus with A19 low, so the first bank repeats every 512 KiB exactly
     /// as on an OCS machine.
     pub fn cpu_chip_decode_mask(self, fitted_chip_ram: usize) -> u32 {
-        const FIRST_BANK: usize = 512 * 1024;
-        match self {
-            Self::Ecs8372Rev4 if fitted_chip_ram <= FIRST_BANK => 0x0007_FFFF,
-            _ => self.dma_addr_capability_mask(),
+        if self.second_bank_is_trapdoor(fitted_chip_ram) {
+            0x0007_FFFF
+        } else {
+            self.dma_addr_capability_mask()
         }
+    }
+
+    /// Whether Agnus's second DRAM bank is the trapdoor RAM rather than
+    /// chip RAM: an 8372A board strapped for 512 KiB of chip RAM (see
+    /// [`Self::cpu_chip_decode_mask`]). The strap only rewires the CPU's
+    /// path into Agnus; DMA keeps the 8372A's full 1 MiB reach, so a DMA
+    /// address with A19 set selects the second bank, which then holds the
+    /// trapdoor RAM, or nothing when none is fitted
+    /// ([`crate::chipset::dma_ram`]).
+    pub fn second_bank_is_trapdoor(self, fitted_chip_ram: usize) -> bool {
+        matches!(self, Self::Ecs8372Rev4)
+            && fitted_chip_ram <= crate::chipset::dma_ram::DRAM_BANK_BYTES
     }
 }
 

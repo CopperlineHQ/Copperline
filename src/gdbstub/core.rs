@@ -1111,7 +1111,7 @@ impl GdbCore {
             }
         );
         for (addr, text) in
-            crate::disasm::dump_copper_list(|addr| emu.bus().peek_word_any(addr), start, count)
+            crate::disasm::dump_copper_list(|addr| emu.bus().peek_copper_word(addr), start, count)
         {
             out.push_str(&format!("{addr:06X}  {text}\n"));
         }

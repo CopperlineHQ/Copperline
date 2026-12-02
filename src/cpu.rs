@@ -1293,7 +1293,7 @@ impl M68kMachine {
         let start = req.addr.unwrap_or(if cop1lc != 0 { cop1lc } else { coppc });
         let bus = &self.bus.bus;
         let lines = crate::disasm::dump_copper_list(
-            |addr| bus.peek_word_any(addr),
+            |addr| bus.peek_copper_word(addr),
             start,
             req.count as usize,
         );
@@ -5069,9 +5069,26 @@ impl CpuBus {
                 // through Agnus on the chip bus, so the CPU contends for it cycle
                 // by cycle exactly like chip RAM (that is why it is "slow" and does
                 // not accelerate chip-bus-bound code). Arbitrate it like chip RAM,
-                // not as uncontended external memory.
-                self.bus.grant_cpu_bus_access_at(Some(addr), size, kind);
-                return read_be(&self.bus.mem.slow_ram, off, size);
+                // not as uncontended external memory, and sample it at the
+                // granted slot like chip RAM too: on an 8372A strapped for
+                // 512 KiB of chip RAM it is Agnus's second DRAM bank, which
+                // DMA can write in the bus cycle's trailing colour clock.
+                let mut sampled = None;
+                self.bus.grant_cpu_bus_access_sampled(
+                    Some(addr),
+                    size,
+                    kind,
+                    |bus, slot, stride| {
+                        let offset = slot as usize * stride;
+                        let width = size.saturating_sub(offset).min(stride);
+                        let value = read_be(&bus.mem.slow_ram, off + offset, width);
+                        sampled = Some(match sampled {
+                            Some(previous) => (previous << (width * 8)) | value,
+                            None => value,
+                        });
+                    },
+                );
+                return sampled.unwrap_or_else(|| read_be(&self.bus.mem.slow_ram, off, size));
             }
             Some(PlainMemRegion::Rom(off)) => {
                 self.bill_rom(addr, size, kind);
@@ -5569,13 +5586,30 @@ impl CpuBus {
             Some(PlainMemRegion::SlowRam(off)) => {
                 // Slow/trapdoor RAM at $C00000 is on the chip bus (reached through
                 // Agnus), so CPU writes contend cycle by cycle like chip RAM rather
-                // than running at uncontended external-memory speed.
-                self.bus
-                    .grant_cpu_bus_access_at(Some(addr), size, CpuBusAccessKind::Write);
+                // than running at uncontended external-memory speed. They land
+                // at the granted slot, as chip RAM writes do, because DMA can
+                // reach this RAM as Agnus's second DRAM bank (see the read path).
+                let mut committed = false;
+                self.bus.grant_cpu_bus_access_sampled(
+                    Some(addr),
+                    size,
+                    CpuBusAccessKind::Write,
+                    |bus, slot, stride| {
+                        let byte = slot as usize * stride;
+                        let part = (size - byte).min(stride);
+                        let word = value >> ((size - byte - part) * 8);
+                        bus.record_cpu_second_bank_write(off + byte, part, word);
+                        write_be(&mut bus.mem.slow_ram, off + byte, part, word);
+                        committed = true;
+                    },
+                );
+                if !committed {
+                    self.bus.record_cpu_second_bank_write(off, size, value);
+                    write_be(&mut self.bus.mem.slow_ram, off, size, value);
+                }
                 self.bus
                     .update_last_cpu_trace_data(u64::from(value), size.min(4) as u8);
                 self.bus.ui_note_cpu_ram_write(addr, size);
-                write_be(&mut self.bus.mem.slow_ram, off, size, value);
                 self.dbg_note_memw(addr, size);
                 return;
             }
@@ -10709,18 +10743,44 @@ mod tests {
     }
 
     fn cpu_bus_before_final_d_only_blitter_write(initial_word: u16) -> CpuBus {
+        cpu_bus_before_final_d_only_blitter_write_in(initial_word, false)
+    }
+
+    /// The final-D fixture, with the cleared word in chip RAM or, with
+    /// `trapdoor`, in the trapdoor RAM an 8372A strapped for 512 KiB of chip
+    /// RAM reaches as its second DRAM bank (DMA $080400, CPU $C00400).
+    fn cpu_bus_before_final_d_only_blitter_write_in(initial_word: u16, trapdoor: bool) -> CpuBus {
+        use crate::chipset::agnus::AgnusRevision;
+        use crate::chipset::denise::DeniseRevision;
         const BLITTER_DMA_ENABLE: u16 = 1 << 6;
 
         let mut bus = test_bus_with_pc(0x100);
+        let dma_base = if trapdoor {
+            bus.set_chipset_revisions(AgnusRevision::Ecs8372Rev4, DeniseRevision::Ocs);
+            0x0008_0000
+        } else {
+            0
+        };
+        let read_target = |bus: &Bus| {
+            if trapdoor {
+                u16::from_be_bytes([bus.mem.slow_ram[0x0400], bus.mem.slow_ram[0x0401]])
+            } else {
+                read_chip_word(bus, 0x0400)
+            }
+        };
         bus.agnus.hpos = 0x20;
         bus.agnus.dmacon = DMACON_DMAEN | BLITTER_DMA_ENABLE;
-        write_chip_word(&mut bus, 0x0400, initial_word);
+        if trapdoor {
+            bus.mem.slow_ram[0x0400..0x0402].copy_from_slice(&initial_word.to_be_bytes());
+        } else {
+            write_chip_word(&mut bus, 0x0400, initial_word);
+        }
         // D-only clear.
         bus.blitter.bltcon0 = 0x0100;
 
         // The first D1 slot writes 0x03FE; the terminal F flush writes
         // 0x0400, after the CPU samples that address during E.
-        bus.blitter.bltdpt = 0x03FE;
+        bus.blitter.bltdpt = dma_base | 0x03FE;
         bus.blitter.start_scheduled((1 << 6) | 2, &bus.mem.chip_ram);
 
         // D-only, two-word clear: STRT, INIT, A0, D0, A1, D1. E is the
@@ -10731,11 +10791,38 @@ mod tests {
         }
         assert_eq!(bus.blitter.current_slot_label(), "E");
         assert!(!bus.blitter.current_slot_needs_bus());
-        assert_eq!(read_chip_word(&bus, 0x0400), initial_word);
+        assert_eq!(read_target(&bus), initial_word);
 
         let mut bus = cpu_bus(bus);
         bus.bus.set_cpu_bus_arbitration_enabled(true);
         bus
+    }
+
+    #[test]
+    fn trapdoor_ram_in_agnus_second_bank_samples_cpu_accesses_at_the_granted_slot() {
+        // On an 8372A strapped for 512 KiB of chip RAM, trapdoor RAM is
+        // Agnus's second DRAM bank, so the blitter's final D write can land
+        // in it during a CPU bus cycle's trailing colour clock. The CPU must
+        // sample it at its granted slot exactly as it does chip RAM.
+        let slow_word = |bus: &CpuBus, off: usize| {
+            u16::from_be_bytes([bus.bus.mem.slow_ram[off], bus.bus.mem.slow_ram[off + 1]])
+        };
+        for (size, value) in [(1, 0x55), (2, 0x5555), (4, 0x5555_3344)] {
+            let mut bus = cpu_bus_before_final_d_only_blitter_write_in(0xABCD, true);
+            bus.write_sized_unobserved(0x00C0_0400, size, value);
+            assert_eq!(slow_word(&bus, 0x0400), 0, "size {size}");
+            assert!(!bus.bus.blitter.busy);
+            if size == 4 {
+                assert_eq!(slow_word(&bus, 0x0402), 0x3344);
+            }
+        }
+        for (size, expected) in [(1, 0xAB), (2, 0xABCD)] {
+            let mut bus = cpu_bus_before_final_d_only_blitter_write_in(0xABCD, true);
+            let value = bus.read_sized_uncached(0x00C0_0400, size, CpuBusAccessKind::Read);
+            assert_eq!(value, expected, "size {size}");
+            assert_eq!(slow_word(&bus, 0x0400), 0);
+            assert!(!bus.bus.blitter.busy);
+        }
     }
 
     #[test]
