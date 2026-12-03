@@ -2709,6 +2709,7 @@ fn captured_mouse_motion_matches_the_cropped_cursor_map() {
         rect: (40, 20, 320, 200),
         par: (3, 2),
         horizontal_repeat: 1,
+        native_pitch: None,
     };
     let cropped = super::display_src_layout((960, 400), true, crop, None);
     assert_eq!(
@@ -2745,6 +2746,7 @@ fn captured_mouse_motion_uses_logical_units_on_hidpi_displays() {
         rect: (0, 0, 320, 200),
         par: (1, 1),
         horizontal_repeat: 1,
+        native_pitch: None,
     };
     for dpi in [1.0, 1.5, 2.0, 3.0] {
         for zoom in [1, 2, 4] {
@@ -13963,6 +13965,264 @@ fn display_canvas_src_crops_a_programmable_scan() {
     assert_ne!(standard.par, (1, 1));
 }
 
+/// A DblNTSC-like 35 ns frame's native glass at the window canvas's
+/// rows: 784 native columns (392 hi-res) by 480 rows, of which 400
+/// were captured.
+fn native_dblntsc_glass() -> super::NativeGlassFrame {
+    use crate::video::present_common::FieldPlacement;
+    let geometry = crate::video::FrameGeometry {
+        programmable: true,
+        visible_start_vpos: 20,
+        visible_lines: 400,
+        line_cck: 130,
+        frame_lines: 525,
+        lace: false,
+    };
+    let placement = FieldPlacement::for_field(
+        geometry,
+        2,
+        480,
+        Some((8, 392)),
+        Some((40, 480)),
+        geometry.visible_start_vpos,
+        0,
+    )
+    .native_glass(present_height(), false)
+    .expect("the glass fits the canvas");
+    super::NativeGlassFrame {
+        rows: present_height(),
+        width: 2 * FB_WIDTH,
+        placement,
+        content_rect: None,
+    }
+}
+
+/// Under integer scaling a programmable scan's natively placed glass is
+/// the display source: its rect on the canvas at the pixel shape that
+/// has it fill 4:3, fitted in native pixels, so every 35 ns column and
+/// every line lands on a whole block of surface pixels. Smooth scaling,
+/// a bezel, RTG scanout or an open overlay bring back the resampled
+/// glass.
+#[test]
+fn display_canvas_src_draws_the_native_glass_under_integer_scaling() {
+    use crate::video::bitplane::ContentRect;
+    let mut app = test_app();
+    let native = native_dblntsc_glass();
+    app.present_programmable = true;
+    app.present_rows = 480;
+    app.present_width = 2 * FB_WIDTH;
+    app.present_native = Some(native);
+
+    assert_eq!(app.native_display_for(true), Some(native));
+    assert_eq!(app.native_display_for(false), None);
+    let src = app.native_canvas_src(native, false);
+    let top = (present_height() - 480) / 2;
+    assert_eq!(src.rect, (162, top, 392, 480));
+    assert_eq!(src.native_pitch, Some(2));
+    // 784 x 480 native pixels filling the aspect's own picture shape.
+    let (glass_w, glass_h) = (FB_WIDTH, crate::video::capture_height());
+    assert_eq!(
+        u64::from(src.par.0) * (glass_h * 784) as u64,
+        u64::from(src.par.1) * (glass_w * 480) as u64
+    );
+    let layout = super::display_src_layout((1920, 1050), true, src, None);
+    let (columns, rows) = layout.factors.expect("a whole-number fit");
+    assert_eq!((columns % 2, rows % 2), (0, 0), "{layout:?}");
+    assert_eq!(layout.display_dst.2 as usize, 784 * columns / 2);
+    assert_eq!(layout.display_dst.3 as usize, 480 * rows / 2);
+    assert_eq!(layout.filter, super::scaler::ScaleFilter::Nearest);
+
+    // Autocrop shows the native content envelope, one to one.
+    app.native_content_rect = Some(ContentRect {
+        x0: 324 + 64,
+        x1: 324 + 64 + 640,
+        y0: top + 80,
+        y1: top + 480,
+    });
+    let cropped = app.native_canvas_src(native, true);
+    assert_eq!(cropped.rect, (162 + 32, top + 80, 320, 400));
+
+    // A bezel frames the resampled glass instead; so does RTG scanout,
+    // and an open overlay draws over a square-pixel canvas.
+    app.bezel = crate::config::BezelStyle::Model1084;
+    assert_eq!(app.native_display_for(true), None);
+    assert_eq!(app.native_glass_rows_for(true), None);
+    app.bezel = crate::config::BezelStyle::None;
+    app.drop_hover = true;
+    assert_eq!(app.native_display_for(true), None);
+    app.drop_hover = false;
+    app.rtg_present_dims = Some((640, 480));
+    assert_eq!(app.native_display_for(true), None);
+
+    // A frame painted straight into the main deinterlacer (the
+    // powered-off test screen) replaces the glass rather than sitting
+    // under it.
+    app.rtg_present_dims = None;
+    assert_eq!(app.native_display_for(true), Some(native));
+    super::paint_test_screen(&mut app.fb);
+    app.deinterlacer.push_field(
+        &app.fb,
+        crate::video::FB_HEIGHT,
+        FB_WIDTH,
+        false,
+        true,
+        true,
+    );
+    app.refresh_present_from_deinterlacer();
+    assert_eq!(app.native_display_for(true), None);
+}
+
+/// End to end through the render worker on a DblNTSC frame (a 130-cck
+/// super-hires line whose horizontal blank encloses the programmed
+/// sync): asked for the native glass, the worker builds it from the
+/// rendered field one to one -- the unblanked span's 784 native columns
+/// centred on the 35 ns canvas, black around them -- and the
+/// presentation buffer captures keep is byte for byte what it is
+/// without the request.
+#[test]
+fn render_worker_builds_the_native_glass_beside_an_unchanged_presentation() {
+    use crate::chipset::agnus::{
+        AgnusRevision, BEAMCON0_BLANKEN, BEAMCON0_VARBEAMEN, BEAMCON0_VARHSYEN,
+    };
+    use crate::chipset::denise::DeniseRevision;
+    use crate::video::bitplane::RenderInput;
+    let mut app = test_app();
+    {
+        let bus = app.emu.bus_mut();
+        bus.set_chipset_revisions(AgnusRevision::AgaAlice, DeniseRevision::AgaLisa);
+        bus.agnus.write_htotal(0x81);
+        bus.agnus.write_vtotal(0x1DD);
+        bus.agnus.write_hsstrt(0x0B);
+        bus.agnus.write_hsstop(0x15);
+        bus.agnus.write_hbstrt(0x01);
+        bus.agnus.write_hbstop(0x21);
+        bus.agnus
+            .write_beamcon0(BEAMCON0_VARBEAMEN | BEAMCON0_BLANKEN | BEAMCON0_VARHSYEN);
+        // ECSENA | SHRES, and EXTBLKEN so the blank shows.
+        bus.denise.bplcon0 = 0x0041;
+        bus.denise.bplcon3 = 0x0001;
+        bus.denise.palette.write_ocs(0, 0x0F80);
+    }
+    app.emu.step_video_frame().unwrap();
+    app.emu.step_video_frame().unwrap();
+    assert!(app.emu.bus().frame_geometry().programmable);
+    assert_eq!(app.emu.bus().frame_canvas_scale(), 2);
+
+    let width = 2 * FB_WIDTH;
+    let canvas_rows = crate::video::PRESENT_HEIGHT_SQUARE;
+    let render = |native_rows: Option<usize>| {
+        let job = super::RenderJob {
+            generation: 0,
+            input: RenderInput::from_bus(app.emu.bus()),
+            h_shift: 0,
+            overscan: Overscan::Tv,
+            deinterlace: true,
+            phosphor: 0.0,
+            native_rows,
+            presentation_fb: Vec::new(),
+            native_fb: Vec::new(),
+        };
+        let mut fb = vec![0u32; crate::video::MAX_CANVAS_PIXELS];
+        super::render_job_to_presentation(
+            job,
+            &mut fb,
+            &mut crate::video::deinterlace::Deinterlacer::new(),
+            &mut super::NativeGlassBuilder::default(),
+            &mut super::RepeatedPresentationCache::default(),
+        )
+    };
+    let plain = render(None);
+    let native = render(Some(canvas_rows));
+    assert_eq!(plain.native, None);
+    assert_eq!(
+        (native.present_rows, native.present_width, native.placement),
+        (plain.present_rows, plain.present_width, plain.placement)
+    );
+    let active = plain.present_rows * plain.present_width;
+    assert_eq!(
+        native.presentation_fb[..active],
+        plain.presentation_fb[..active]
+    );
+
+    // The field the glass came from, rendered straight.
+    let mut field = vec![0u32; crate::video::MAX_CANVAS_PIXELS];
+    crate::video::bitplane::render_from_input(&RenderInput::from_bus(app.emu.bus()), &mut field);
+    let frame = native.native.expect("a DblNTSC glass fits the canvas");
+    assert_eq!((frame.rows, frame.width), (canvas_rows, width));
+    let (x, y, w, h) = frame.placement.native_glass_rect(canvas_rows).unwrap();
+    // The unblanked span: 392 hi-res columns from x = 8, natively.
+    assert_eq!((x, w), ((width - 784) / 2, 784));
+    let field_rows = app.emu.bus().frame_geometry().visible_lines;
+    assert_eq!((y, h), ((canvas_rows - field_rows) / 2, field_rows));
+    let black = rgba(0, 0, 0);
+    let middle = &native.native_fb[(y + h / 2) * width..(y + h / 2 + 1) * width];
+    assert!(
+        middle[x..x + w].iter().all(|&px| px != black),
+        "the glass shows the unblanked border colour to its edges"
+    );
+    for row in 0..canvas_rows {
+        let out = &native.native_fb[row * width..(row + 1) * width];
+        if (y..y + h).contains(&row) {
+            let src = &field[(row - y) * width..(row - y + 1) * width];
+            assert_eq!(out[x..x + w], src[16..16 + 784], "row {row}");
+            assert!(out[..x].iter().chain(&out[x + w..]).all(|&px| px == black));
+        } else {
+            assert!(out.iter().all(|&px| px == black), "row {row}");
+        }
+    }
+}
+
+/// The texture factor of a natively drawn 35 ns glass is kept even, so
+/// the present copy gives each native column whole texels; a classic
+/// canvas's factor is left alone.
+#[test]
+fn texture_scale_stays_a_whole_multiple_of_the_native_glass_pitch() {
+    let plan = |texture_scale| super::PresentPlan {
+        texture_scale,
+        multiple: Some(texture_scale),
+    };
+    for (scale, aligned) in [(1, 2), (2, 2), (3, 4), (4, 4)] {
+        assert_eq!(
+            super::align_texture_scale(plan(scale), 2).texture_scale,
+            aligned
+        );
+        assert_eq!(super::align_texture_scale(plan(scale), 1), plan(scale));
+    }
+    // hidpi_texture off still holds a 35 ns glass's columns.
+    let capped = cap_texture_scale(plan(3), false);
+    assert_eq!(super::align_texture_scale(capped, 2).texture_scale, 2);
+}
+
+/// The present copy replicates a native glass buffer exactly at an even
+/// texture factor: one texel column per 35 ns column at 2x and two at 4x,
+/// and `texture_scale` texel rows per canvas row, so the nearest draw at
+/// whole surface pixels per native pixel shows every one of them.
+#[test]
+fn present_copy_replicates_a_native_glass_exactly_at_even_texture_scales() {
+    let rows = present_height();
+    let width = 2 * FB_WIDTH;
+    let src: Vec<u32> = (0..width * rows)
+        .map(|i| 0xFF00_0000 | (((i / width) as u32) << 12) | (i % width) as u32)
+        .collect();
+    for scale in [2, 4] {
+        let mut frame = vec![0u8; texture_width(scale) * texture_height(scale) * 4];
+        copy_present_frame(&src, rows, width, &mut frame, scale, rows);
+        let stride = texture_width(scale);
+        let per_column = stride / width;
+        for ty in 0..rows * scale {
+            for tx in 0..stride {
+                let at = (ty * stride + tx) * 4;
+                let px = u32::from_le_bytes(frame[at..at + 4].try_into().unwrap());
+                assert_eq!(
+                    px,
+                    src[(ty / scale) * width + tx / per_column],
+                    "scale {scale} texel ({tx}, {ty})"
+                );
+            }
+        }
+    }
+}
+
 /// The autocrop latch grows immediately (content must never be cut),
 /// holds through border-only frames, and shrinks only after the smaller
 /// envelope has held steady for its stability window.
@@ -14016,6 +14276,7 @@ fn display_src_layout_refits_the_multiple_against_the_rect() {
         rect,
         par: (1, 1),
         horizontal_repeat: 1,
+        native_pitch: None,
     };
     let game = (38, 69, 640, 400);
     // A 200-line lo-res game (400 woven rows, 640 canvas px wide) on a
@@ -14324,6 +14585,7 @@ fn per_axis_layout_draws_the_rect_at_its_factors() {
         rect: (38, 71, 640, 400),
         par: ntsc,
         horizontal_repeat: 1,
+        native_pitch: None,
     };
     let layout = super::display_src_layout((1920, 1036), true, src, None);
     assert_eq!(layout.factors, Some((2, 5)));

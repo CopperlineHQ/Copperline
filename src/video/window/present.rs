@@ -20,6 +20,7 @@ struct RepeatedPresentationSettings {
     h_shift: usize,
     overscan: Overscan,
     deinterlace: bool,
+    native_rows: Option<usize>,
 }
 
 #[derive(Clone, Copy)]
@@ -31,6 +32,7 @@ struct RepeatedPresentationMetadata {
     content_rect: Option<bitplane::ContentRect>,
     placement: FieldPlacement,
     horizontal_repeat: usize,
+    native: Option<NativeGlassFrame>,
 }
 
 /// Exact previous-frame detector owned by the render worker. The bitplane
@@ -98,6 +100,7 @@ pub(super) fn render_job_to_presentation(
     job: RenderJob,
     fb: &mut [u32],
     deinterlacer: &mut Deinterlacer,
+    native_glass: &mut NativeGlassBuilder,
     repeated_frame_cache: &mut RepeatedPresentationCache,
 ) -> RenderWorkerResult {
     let RenderJob {
@@ -107,7 +110,9 @@ pub(super) fn render_job_to_presentation(
         overscan,
         deinterlace,
         phosphor,
+        native_rows,
         mut presentation_fb,
+        mut native_fb,
     } = job;
     deinterlacer.set_deinterlace(deinterlace);
     deinterlacer.set_phosphor(phosphor);
@@ -115,6 +120,7 @@ pub(super) fn render_job_to_presentation(
         h_shift,
         overscan,
         deinterlace,
+        native_rows,
     };
     if let Some(metadata) = repeated_frame_cache.can_reuse(&input, settings, phosphor) {
         return RenderWorkerResult {
@@ -130,6 +136,8 @@ pub(super) fn render_job_to_presentation(
             content_rect: metadata.content_rect,
             placement: metadata.placement,
             horizontal_repeat: metadata.horizontal_repeat,
+            native_fb,
+            native: metadata.native,
             input,
         };
     }
@@ -144,6 +152,30 @@ pub(super) fn render_job_to_presentation(
     let canvas_scale = input.canvas_scale();
     let canvas_width = FB_WIDTH * canvas_scale;
     let visible_start_vpos = input.visible_start_vpos();
+    let base = input.render_base();
+    // The native glass reads the field before the post-process pass
+    // resamples it in place.
+    let native = native_glass.build(
+        fb,
+        FieldPlacement::for_field(
+            geometry,
+            canvas_scale,
+            fb.len() / canvas_width,
+            input.presentation_h_window(),
+            input.presentation_v_window(),
+            visible_start_vpos,
+            h_shift,
+        ),
+        NativeGlassRequest {
+            canvas_rows: native_rows,
+            lace: base.bplcon0 & 0x0004 != 0,
+            long_field: base.long_field,
+            deinterlace,
+            phosphor,
+        },
+        render_result.content_rect,
+        &mut native_fb,
+    );
     let placement = post_process_rendered_field(
         fb,
         geometry,
@@ -154,7 +186,6 @@ pub(super) fn render_job_to_presentation(
         h_shift,
         overscan,
     );
-    let base = input.render_base();
     let (present_rows, present_width) = deinterlacer.present_field_into(
         fb,
         placement.rows,
@@ -179,6 +210,7 @@ pub(super) fn render_job_to_presentation(
         } else {
             1
         },
+        native,
     };
     repeated_frame_cache.note_rendered(&input, &mut render_result, settings, phosphor, metadata);
     RenderWorkerResult {
@@ -194,7 +226,118 @@ pub(super) fn render_job_to_presentation(
         content_rect,
         placement,
         horizontal_repeat: metadata.horizontal_repeat,
+        native_fb,
+        native,
         input,
+    }
+}
+
+/// A frame's native glass (`FieldPlacement::native_glass`) as the window
+/// presents it: the buffer's dimensions, the placement that built it, and
+/// the content envelope followed onto it. The pixels travel beside it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct NativeGlassFrame {
+    pub(super) rows: usize,
+    pub(super) width: usize,
+    pub(super) placement: FieldPlacement,
+    pub(super) content_rect: Option<bitplane::ContentRect>,
+}
+
+impl NativeGlassFrame {
+    /// The glass's rect on the window canvas, `(x, y, w, h)` in canvas
+    /// pixels: hi-res columns, and the buffer's rows one to one (the
+    /// buffer is the canvas's height).
+    pub(super) fn canvas_glass_rect(&self) -> Option<(usize, usize, usize, usize)> {
+        let pitch = self.placement.canvas_scale();
+        let (x, y, w, h) = self.placement.native_glass_rect(self.rows)?;
+        Some((x / pitch, y, w / pitch, h))
+    }
+
+    /// The shape the integer window draws this glass's pixels at: one
+    /// that has the glass fill the picture shape the pixel aspect gives
+    /// the resampled canvas (4:3 for the tv aspect, the square canvas's
+    /// own shape for the square one).
+    pub(super) fn par(&self) -> (u32, u32) {
+        let target_rows = crate::video::capture_height();
+        self.placement
+            .native_glass_par(self.rows, (FB_WIDTH, target_rows))
+            .unwrap_or((1, 1))
+    }
+}
+
+/// How a frame's native glass is asked for: the window canvas's rows
+/// (`None` when the window draws no native glass) and the field's scan
+/// and deinterlacer settings.
+#[derive(Clone, Copy)]
+pub(super) struct NativeGlassRequest {
+    pub(super) canvas_rows: Option<usize>,
+    pub(super) lace: bool,
+    pub(super) long_field: bool,
+    pub(super) deinterlace: bool,
+    pub(super) phosphor: f32,
+}
+
+/// Builds a programmable field's native glass for the integer window,
+/// beside the resampled presentation buffer that captures keep using: the
+/// placed field and the deinterlacer that presents it. That deinterlacer
+/// is the glass's own, since it weaves the field's native columns, and
+/// its history drops whenever a frame goes without a native glass.
+#[derive(Default)]
+pub(super) struct NativeGlassBuilder {
+    field: Vec<u32>,
+    deinterlacer: Option<Deinterlacer>,
+}
+
+impl NativeGlassBuilder {
+    /// Present the native glass of the field in `fb` (before the
+    /// post-process pass resamples it), whose placement the post-process
+    /// pass would take is `placement`, into `out`. `None` -- and `out`
+    /// untouched -- when no native glass is asked for, the scan is
+    /// standard, or the glass does not fit the canvas.
+    pub(super) fn build(
+        &mut self,
+        fb: &[u32],
+        placement: FieldPlacement,
+        request: NativeGlassRequest,
+        content: Option<bitplane::ContentRect>,
+        out: &mut Vec<u32>,
+    ) -> Option<NativeGlassFrame> {
+        let Some(native) = request
+            .canvas_rows
+            .and_then(|rows| placement.native_glass(rows, request.lace))
+        else {
+            self.reset();
+            return None;
+        };
+        place_native_glass(fb, &native, &mut self.field);
+        let deinterlacer = self.deinterlacer.get_or_insert_with(|| {
+            Deinterlacer::with_settings(request.deinterlace, request.phosphor)
+        });
+        deinterlacer.set_deinterlace(request.deinterlace);
+        deinterlacer.set_phosphor(request.phosphor);
+        let (rows, width) = deinterlacer.present_field_into(
+            &self.field,
+            native.rows,
+            FB_WIDTH * native.canvas_scale(),
+            request.lace,
+            request.long_field,
+            false,
+            out,
+        );
+        Some(NativeGlassFrame {
+            rows,
+            width,
+            placement: native,
+            content_rect: content.and_then(|rect| native.content_rect(rect, rows)),
+        })
+    }
+
+    /// Drop the deinterlacer's history: the next native glass starts a
+    /// fresh stream.
+    pub(super) fn reset(&mut self) {
+        if let Some(deinterlacer) = self.deinterlacer.as_mut() {
+            deinterlacer.reset_history();
+        }
     }
 }
 
@@ -597,7 +740,39 @@ pub(super) fn plan_present_scaling(
         surface,
         (FB_WIDTH as u32, window_present_height() as u32),
     );
-    cap_texture_scale(plan, crate::video::hidpi_texture())
+    align_texture_scale(
+        cap_texture_scale(plan, crate::video::hidpi_texture()),
+        native_glass_pitch(),
+    )
+}
+
+/// Native columns per canvas column of the glass the integer window
+/// draws natively (`App::wanted_native_glass_pitch`): 2 for a 35 ns
+/// canvas, 1 when it draws none. Main thread only, like the display
+/// modes; the atomic only satisfies `static` safety.
+static NATIVE_GLASS_PITCH: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
+
+pub(super) fn native_glass_pitch() -> usize {
+    NATIVE_GLASS_PITCH.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub(super) fn set_native_glass_pitch(pitch: usize) {
+    NATIVE_GLASS_PITCH.store(pitch.max(1), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Keep the texture factor a whole multiple of `pitch`, the native
+/// columns per canvas column of a natively drawn glass: the present copy
+/// then gives every native column a whole number of texels, which a
+/// nearest draw at a whole number of surface pixels per native column
+/// reproduces exactly. A 35 ns glass at an odd factor would fold its
+/// columns unevenly (or drop every other one at 1x), so its factor rounds
+/// up to the next even one -- past `hidpi_texture`'s cap too, since that
+/// canvas's own resolution is two texels per hi-res column.
+pub(super) fn align_texture_scale(plan: PresentPlan, pitch: usize) -> PresentPlan {
+    PresentPlan {
+        texture_scale: plan.texture_scale.next_multiple_of(pitch.max(1)),
+        ..plan
+    }
 }
 
 /// Apply `[display] hidpi_texture`: off keeps the backing texture at
@@ -657,9 +832,16 @@ pub(super) struct DisplaySrc {
     /// `(width, height)` of one canvas pixel in surface units: `(1, 1)`
     /// when the canvas already has the picture's shape (the tv canvas,
     /// or the square canvas under the square aspect), the glass ratio
-    /// ([`glass_par`]) for the square canvas under the tv aspect.
+    /// ([`glass_par`]) for the square canvas under the tv aspect, and a
+    /// native pixel's shape for a natively placed glass (`native_pitch`).
     pub(super) par: (u32, u32),
     pub(super) horizontal_repeat: usize,
+    /// Native columns per canvas column when the rect shows a
+    /// programmable scan's natively placed glass (`NativeGlassFrame`),
+    /// whose canvas rows are each a line of their own: the fit is then
+    /// taken in native pixels (`native_glass_fit`), and `par` is a native
+    /// pixel's shape. `None` for any other source.
+    pub(super) native_pitch: Option<usize>,
 }
 
 /// The shape of one square-canvas pixel on the 4:3 glass, as a ratio
@@ -832,6 +1014,7 @@ pub(super) fn debug_present_layout(
             rect: (0, 0, FB_WIDTH, present_height()),
             par: (1, 1),
             horizontal_repeat: 1,
+            native_pitch: None,
         });
     let mut layout = display_src_layout((width.max(1), height.max(1)), integer, src, None);
     layout.display_dst.0 += x;
@@ -862,7 +1045,10 @@ pub(super) fn display_src_layout(
     let SubRectFit {
         factors,
         dst: display_dst,
-    } = sub_rect_fit_native(avail, integer, src.rect, src.par, src.horizontal_repeat);
+    } = match src.native_pitch {
+        Some(pitch) => native_glass_fit(avail, integer, src.rect, src.par, pitch),
+        None => sub_rect_fit_native(avail, integer, src.rect, src.par, src.horizontal_repeat),
+    };
     PresentLayout {
         src_canvas: src.rect,
         display_dst,
@@ -1324,6 +1510,7 @@ pub(super) fn ui_canvas_layout(
             rect: (0, 0, canvas.0, canvas.1),
             par: (1, 1),
             horizontal_repeat: 1,
+            native_pitch: None,
         },
         None,
     );

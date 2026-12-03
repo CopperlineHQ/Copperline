@@ -48,6 +48,17 @@ for the earlier release notes.
   keep full warp while you click and type. While it is on, the first time
   warp slows for your input after you switch it on, a message on screen says
   so; before, warp seemed to stop working for no reason on a click (#1011).
+- Integer scaling is pixel-exact for 31 kHz programmable screen modes
+  (DblNTSC, DblPAL, Productivity and the like). They used to be stretched
+  onto the display canvas first and only then scaled by a whole number, so
+  their pixels came out uneven. The window now draws the mode's picture
+  area at its own pixels, a whole number of display pixels per Amiga pixel
+  and per line, chosen per axis to keep the 4:3 shape: a DblNTSC 640x400
+  screen draws every pixel as a 2x2 block on a 1080p display and as 3x4 on
+  4K. A mode taller or wider than the canvas, a monitor bezel, or an open
+  menu or panel brings back the stretched picture. Screenshots, frame
+  dumps and recordings are unchanged (docs/guide/configuration.md,
+  "Scaling").
 
 ### Changed
 
@@ -65,6 +76,19 @@ for the earlier release notes.
   cores and the Homebrew formula are built as before.
 
 ### Fixed
+
+- 31 kHz programmable screen modes such as DblNTSC and DblPAL fill the
+  display at a sensible shape instead of a tall, narrow strip. A DblNTSC
+  640x400 screen (the AmigaVision launcher's mode) came out taller than it
+  was wide. Copperline presented these modes from one sync pulse to the
+  next, which put the mode's whole horizontal blanking interval on screen
+  beside the picture: about a fifth of the width, against a few rows top
+  and bottom. A mode that programs a blank around its sync pulse now shows
+  its unblanked area, the part of the scan the mode itself marks visible
+  and that a monitor is adjusted to fill, so the same screen fills about
+  four fifths of the width and nine tenths of the height. Modes that
+  program a sync pulse but no blank around it keep the previous
+  presentation.
 
 - The ALARM demo 1824 Overture runs on the default A500 (512K chip and
   512K slow RAM) instead of crashing with a Guru (`#00000004`) in its

@@ -347,6 +347,7 @@ impl App {
     pub(super) fn apply_bezel_style(&mut self, style: BezelStyle) -> bool {
         let was_canvas_sized = self.window_is_canvas_sized();
         let canvas_before = window_present_height();
+        let native_before = self.native_glass_rows();
         let previous = (self.bezel, self.bezel_last);
         self.bezel = style;
         if style.is_on() {
@@ -361,7 +362,25 @@ impl App {
             self.replan_main_texture();
             return false;
         }
+        self.refresh_native_glass(native_before);
         true
+    }
+
+    /// Present the current frame again when what render jobs ask of the
+    /// native glass (`native_glass_rows`, which was `before`) changed --
+    /// integer scaling or the bezel toggled -- while a programmable scan
+    /// is showing, as an overscan change does: a paused machine would
+    /// otherwise keep showing the other kind of picture until its next
+    /// frame.
+    pub(super) fn refresh_native_glass(&mut self, before: Option<usize>) {
+        if self.native_glass_rows() == before
+            || !self.present_programmable
+            || self.rtg_present_dims.is_some()
+        {
+            return;
+        }
+        self.reset_render_pipeline();
+        self.render_emulated_frame_if_needed();
     }
 
     /// Cmd/Alt+P: toggle the performance overlay for the rest of the run
@@ -603,6 +622,7 @@ impl App {
         }
         let was_canvas_sized = self.window_is_canvas_sized();
         let canvas_before = window_present_height();
+        let native_before = self.native_glass_rows();
         let previous = crate::video::display_scaling();
         crate::video::set_display_scaling(scaling);
         if window_present_height() != canvas_before {
@@ -629,6 +649,7 @@ impl App {
                 }
             }
         }
+        self.refresh_native_glass(native_before);
         self.show_osd(format!("Scaling: {}", scaling.label()));
         self.request_redraw();
     }
@@ -645,10 +666,12 @@ impl App {
     /// frame it cannot draw: the bezel frames the whole glass with a fixed
     /// opening (and keeps the tv canvas, so there is no per-axis draw to
     /// make), and RTG board frames present their own geometry. A
-    /// programmable (multisync) scan crops like a standard one -- its
-    /// envelope arrives mapped through the scan's own sync-anchored
-    /// window -- but takes the uniform multiple rather than the per-axis
-    /// glass shape. The CRT presets compose: the pass re-draws whatever
+    /// programmable (multisync) scan's resampled glass crops like a
+    /// standard one -- its envelope arrives mapped through the scan's own
+    /// glass window -- but takes the uniform multiple rather than the
+    /// per-axis glass shape; under integer scaling its natively placed
+    /// glass (`native_canvas_src`) is shown instead whenever the window
+    /// can draw it. The CRT presets compose: the pass re-draws whatever
     /// rect the layout shows.
     ///
     /// While a mode is on, the layout never falls back to the classic
@@ -661,7 +684,116 @@ impl App {
     /// bottom-anchored band and the letterbox's centred bar every time a
     /// menu opens.
     pub(super) fn display_canvas_src(&self) -> Option<DisplaySrc> {
+        if let Some(native) = self.native_display() {
+            return Some(self.native_canvas_src(native, crate::video::autocrop()));
+        }
         self.display_canvas_src_for(per_axis_scaling_requested(), crate::video::autocrop())
+    }
+
+    /// The window canvas's rows when render jobs should build the native
+    /// glass of a programmable scan: under integer scaling, unless a bezel
+    /// frames the glass (its fixed opening shows the resampled glass on
+    /// the tv canvas).
+    pub(super) fn native_glass_rows(&self) -> Option<usize> {
+        self.native_glass_rows_for(integer_scaling_requested())
+    }
+
+    /// [`Self::native_glass_rows`] for the given scaling request, pure of
+    /// that live global.
+    pub(super) fn native_glass_rows_for(&self, integer: bool) -> Option<usize> {
+        (integer && !self.bezel.is_on()).then(present_height)
+    }
+
+    /// The native glass the window draws this redraw in place of the
+    /// resampled presentation buffer, if any: the presented frame's,
+    /// under integer scaling with no bezel, RTG board or overlay in the
+    /// way. An open menu, panel or file drag draws over the whole canvas
+    /// in canvas pixels, so it brings back the resampled glass, whose
+    /// canvas pixels are square, instead of stretching the overlay to the
+    /// glass's pixel shape. The texture must also hold whole texels per
+    /// native column (`native_glass_pitch`), or the copy would fold a
+    /// 35 ns canvas's columns.
+    pub(super) fn native_display(&self) -> Option<NativeGlassFrame> {
+        self.native_display_for(integer_scaling_requested())
+    }
+
+    /// [`Self::native_display`] for the given scaling request, pure of
+    /// that live global.
+    pub(super) fn native_display_for(&self, integer: bool) -> Option<NativeGlassFrame> {
+        let native = self.present_native?;
+        let texture_holds_it = self
+            .render
+            .as_ref()
+            .is_none_or(|r| r.texture_scale % native.placement.canvas_scale() == 0);
+        (texture_holds_it
+            && native.rows == present_height()
+            && self.native_glass_rows_for(integer).is_some()
+            && self.rtg_present_dims.is_none()
+            && !self.ui.active()
+            && !self.drop_hover)
+            .then_some(native)
+    }
+
+    /// The canvas pitch the main texture has to hold whole texels of: the
+    /// presented native glass's, while the window would draw it, so the
+    /// texture plan keeps that whole through an overlay opening over it
+    /// (1 when there is none).
+    pub(super) fn wanted_native_glass_pitch(&self) -> usize {
+        self.present_native
+            .filter(|_| self.native_glass_rows().is_some() && self.rtg_present_dims.is_none())
+            .map_or(1, |native| native.placement.canvas_scale())
+    }
+
+    /// Re-plan the main texture when the native glass's pitch it has to
+    /// hold changed: a 35 ns glass needs an even texture factor.
+    pub(super) fn sync_native_glass_pitch(&mut self) {
+        let pitch = self.wanted_native_glass_pitch();
+        if pitch == native_glass_pitch() {
+            return;
+        }
+        set_native_glass_pitch(pitch);
+        if let Some(r) = self.render.as_mut() {
+            if !r.minimized {
+                let size = r.window.inner_size();
+                if let Err(e) = sync_main_present_scaling(r, (size.width, size.height)) {
+                    warn!("resize texture buffer for the native glass failed: {e}");
+                }
+            }
+        }
+        self.main_presentation_dirty = true;
+    }
+
+    /// The display source for a natively placed glass: its rect on the
+    /// canvas -- or, under autocrop, the content envelope's, which the
+    /// native placement maps one to one -- at the native pixel shape,
+    /// fitted in native units (`native_glass_fit`).
+    pub(super) fn native_canvas_src(&self, native: NativeGlassFrame, autocrop: bool) -> DisplaySrc {
+        let glass = native
+            .canvas_glass_rect()
+            .unwrap_or((0, 0, FB_WIDTH, present_height()));
+        let rect = if autocrop {
+            self.native_content_rect
+                .and_then(|content| {
+                    canvas_content_rect(
+                        content,
+                        native.rows,
+                        native.width,
+                        self.overscan,
+                        self.present_tv_centre,
+                        None,
+                        present_height(),
+                    )
+                })
+                .unwrap_or(glass)
+        } else {
+            glass
+        };
+        DisplaySrc {
+            rect,
+            par: native.par(),
+            horizontal_repeat: 1,
+            native_pitch: Some(native.placement.canvas_scale()),
+        }
     }
 
     /// [`Self::display_canvas_src`] for the given mode requests, pure of
@@ -677,10 +809,12 @@ impl App {
         if !per_axis && !autocrop {
             return None;
         }
-        // A programmable scan's glass is the whole canvas, with no woven
-        // pairs for a per-line factor to step by half a row: it keeps
-        // the uniform multiple of the square canvas, so only the tv
-        // canvas of a standard scan asks for the glass shape.
+        // A programmable scan's resampled glass is the whole canvas, with
+        // no woven pairs for a per-line factor to step by half a row: it
+        // keeps the uniform multiple of the square canvas, so only the tv
+        // canvas of a standard scan asks for the glass shape. (Its native
+        // glass, which integer scaling draws when it can, has a fit of
+        // its own: `native_canvas_src`.)
         let native_crop = self.overscan == Overscan::Smart && autocrop;
         let mut par = if (per_axis || native_crop)
             && !self.present_programmable
@@ -707,6 +841,7 @@ impl App {
                 rect: full,
                 par,
                 horizontal_repeat: 1,
+                native_pitch: None,
             });
         }
         // What the per-axis draw shows with nothing tighter to show: the
@@ -741,6 +876,7 @@ impl App {
             } else {
                 1
             },
+            native_pitch: None,
         })
     }
 
@@ -849,6 +985,10 @@ impl App {
         self.note_present_fb_changed();
         self.present_rows = rows;
         self.present_width = width;
+        // The main deinterlacer carries no native glass: a frame painted
+        // straight into it (the powered-off test screen) must not leave
+        // the last emulated frame's glass drawn over it.
+        self.present_native = None;
     }
 
     /// A different scan geometry is a different coordinate space for the
@@ -875,6 +1015,96 @@ impl App {
         }
     }
 
+    /// Build the native glass of the field in `self.fb` -- rendered from
+    /// the bus's last frame, not post-processed yet -- into `out`, when the
+    /// window draws one (`native_glass_rows`); `None` otherwise. The
+    /// synchronous counterpart of the render worker's build.
+    pub(super) fn build_native_glass(
+        &mut self,
+        h_shift: usize,
+        content: Option<bitplane::ContentRect>,
+        out: &mut Vec<u32>,
+    ) -> Option<NativeGlassFrame> {
+        let canvas_rows = self.native_glass_rows();
+        let bus = self.emu.bus();
+        let geometry = bus.frame_geometry();
+        let canvas_scale = bus.frame_canvas_scale();
+        let base = bus.frame_render_base();
+        let placement = FieldPlacement::for_field(
+            geometry,
+            canvas_scale,
+            self.fb.len() / (FB_WIDTH * canvas_scale),
+            bus.frame_presentation_h_window(),
+            bus.frame_presentation_v_window(),
+            bus.frame_visible_start_vpos(),
+            h_shift,
+        );
+        let request = NativeGlassRequest {
+            canvas_rows,
+            lace: base.bplcon0 & 0x0004 != 0,
+            long_field: base.long_field,
+            deinterlace: self.deinterlace,
+            phosphor: self.phosphor,
+        };
+        self.native_glass
+            .build(&self.fb, placement, request, content, out)
+    }
+
+    /// Advance the native glass's autocrop smoothing with a rendered
+    /// frame's glass, starting it over when the glass moved or came or
+    /// went (its buffer is a different coordinate space then), like
+    /// `reset_autocrop_latch_across_scan_change` does for the
+    /// presentation buffer.
+    pub(super) fn smooth_native_content_rect(&mut self, native: Option<NativeGlassFrame>) {
+        let glass = |n: NativeGlassFrame| (n.rows, n.width, n.placement.native_glass_rect(n.rows));
+        if native.map(glass) != self.present_native.map(glass) {
+            self.native_autocrop_latch.reset();
+        }
+        let smoothed = match native {
+            Some(native) => self.native_autocrop_latch.resolve(native.content_rect),
+            None => None,
+        };
+        if smoothed != self.native_content_rect {
+            self.native_content_rect = smoothed;
+            self.main_presentation_dirty = true;
+        }
+    }
+
+    /// Whether a rendered frame's native glass (`native`, pixels in `fb`)
+    /// shows exactly what the presented one does.
+    pub(super) fn native_glass_unchanged(
+        &self,
+        native: Option<NativeGlassFrame>,
+        fb: &[u32],
+    ) -> bool {
+        match (self.present_native, native) {
+            (None, None) => true,
+            (Some(current), Some(next)) => {
+                current.placement == next.placement
+                    && presentation_pixels_equal(
+                        &self.native_fb,
+                        current.rows,
+                        current.width,
+                        fb,
+                        next.rows,
+                        next.width,
+                    )
+            }
+            _ => false,
+        }
+    }
+
+    /// Present a rendered frame's native glass (`native`, pixels in `fb`),
+    /// recycling whichever buffer is spare.
+    pub(super) fn take_native_glass(&mut self, native: Option<NativeGlassFrame>, fb: Vec<u32>) {
+        if native.is_some() {
+            self.native_recycle_fb = std::mem::replace(&mut self.native_fb, fb);
+        } else {
+            self.native_recycle_fb = fb;
+        }
+        self.present_native = native;
+    }
+
     pub(super) fn reset_render_pipeline(&mut self) {
         // Every caller is a timeline discontinuity (cold reset, ROM or
         // state load, a new machine): the GIF clip ring cannot span one,
@@ -890,6 +1120,9 @@ impl App {
         self.refresh_tv_centre();
         self.autocrop_latch.reset();
         self.present_content_rect = None;
+        self.native_autocrop_latch.reset();
+        self.native_content_rect = None;
+        self.native_glass.reset();
         self.last_main_redraw_state = None;
         self.main_presentation_dirty = true;
         let _ = self.collect_threaded_render_results(false);
@@ -904,6 +1137,9 @@ impl App {
         if result.generation != self.render_generation {
             if self.render_recycle_fb.is_empty() {
                 self.render_recycle_fb = result.presentation_fb;
+            }
+            if self.native_recycle_fb.is_empty() {
+                self.native_recycle_fb = result.native_fb;
             }
             return false;
         }
@@ -938,9 +1174,11 @@ impl App {
             self.present_content_rect = smoothed;
             self.main_presentation_dirty = true;
         }
+        self.smooth_native_content_rect(result.native);
 
         if result.reused_previous {
             self.render_recycle_fb = result.presentation_fb;
+            self.native_recycle_fb = result.native_fb;
             self.last_rendered_emulated_frame = Some(result.emulated_frame);
             return true;
         }
@@ -959,9 +1197,11 @@ impl App {
                 &result.presentation_fb,
                 result.present_rows,
                 result.present_width,
-            );
+            )
+            && self.native_glass_unchanged(result.native, &result.native_fb);
         if unchanged {
             self.render_recycle_fb = result.presentation_fb;
+            self.native_recycle_fb = result.native_fb;
             self.last_rendered_emulated_frame = Some(result.emulated_frame);
             return true;
         }
@@ -969,6 +1209,7 @@ impl App {
         self.main_presentation_dirty = true;
         let old = std::mem::replace(&mut self.present_fb, result.presentation_fb);
         self.render_recycle_fb = old;
+        self.take_native_glass(result.native, result.native_fb);
         self.note_present_fb_changed();
         self.present_rows = result.present_rows;
         self.present_width = result.present_width;
@@ -1046,7 +1287,9 @@ impl App {
             overscan: self.overscan,
             deinterlace: self.deinterlace,
             phosphor: self.phosphor,
+            native_rows: self.native_glass_rows(),
             presentation_fb: std::mem::take(&mut self.render_recycle_fb),
+            native_fb: std::mem::take(&mut self.native_recycle_fb),
         };
         let send_result = self
             .render_worker
@@ -1067,6 +1310,7 @@ impl App {
             Err(job) => {
                 warn!("render worker stopped; falling back to synchronous rendering");
                 self.render_recycle_fb = job.presentation_fb;
+                self.native_recycle_fb = job.native_fb;
                 self.render_recycle_input = Some(job.input);
                 self.render_worker = None;
                 self.discard_missing_recording_frames();
@@ -1183,6 +1427,8 @@ impl App {
         };
         let geometry = self.emu.bus().frame_geometry();
         let canvas_scale = self.emu.bus().frame_canvas_scale();
+        let mut next_native_fb = std::mem::take(&mut self.native_recycle_fb);
+        let native = self.build_native_glass(h_shift, field_content, &mut next_native_fb);
         let placement = post_process_rendered_field(
             &mut self.fb,
             geometry,
@@ -1241,6 +1487,7 @@ impl App {
             self.present_content_rect = smoothed;
             self.main_presentation_dirty = true;
         }
+        self.smooth_native_content_rect(native);
         let next_tv_aperture_rows = self
             .presentation_latch
             .resolve_tv_aperture(standard_tv_aperture_frame(geometry, rows, &base));
@@ -1254,13 +1501,16 @@ impl App {
                 &next_present_fb,
                 rows,
                 width,
-            );
+            )
+            && self.native_glass_unchanged(native, &next_native_fb);
         if unchanged {
             self.render_recycle_fb = next_present_fb;
+            self.native_recycle_fb = next_native_fb;
         } else {
             self.main_presentation_dirty = true;
             let old = std::mem::replace(&mut self.present_fb, next_present_fb);
             self.render_recycle_fb = old;
+            self.take_native_glass(native, next_native_fb);
             self.note_present_fb_changed();
             self.present_rows = rows;
             self.present_width = width;

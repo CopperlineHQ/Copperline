@@ -1208,6 +1208,10 @@ impl App {
         bitplane::render_display_only(self.emu.bus(), &mut self.fb);
         let geometry = self.emu.bus().frame_geometry();
         let canvas_scale = self.emu.bus().frame_canvas_scale();
+        // The integer window's native glass shows the isolated layers too.
+        let mut next_native_fb = std::mem::take(&mut self.native_recycle_fb);
+        let native = self.build_native_glass(h_shift, None, &mut next_native_fb);
+        self.take_native_glass(native, next_native_fb);
         let field_rows = post_process_rendered_field(
             &mut self.fb,
             geometry,
