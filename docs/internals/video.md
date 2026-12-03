@@ -1381,7 +1381,8 @@ immediately, while a smaller envelope must hold for
 which prevents zoom pumping during transitions. Opening menus or panels
 expands the display quad to the full display area so overlays remain
 visible. CRT presets render over the cropped area. Programmable multisync
-modes (e.g. DblPAL) are cropped through their glass windows.
+modes (e.g. DblPAL) are cropped through their glass windows, natively
+placed under integer scaling.
 Autocrop is suspended when a monitor bezel is drawn or an RTG board owns
 the display; scheduled captures keep the full aperture.
 
@@ -1421,8 +1422,38 @@ and vertical integer multipliers independently: the tallest fit whose pixel
 shape stays within 10% of the shape a standard scan has on the 4:3 glass
 (`glass_par`: about 1.078 for PAL, 0.854 for NTSC). On a 1080p display,
 200-line NTSC content scales to a 4:5 pixel aspect (1280x1000). Monitor
-bezels retain the resampled TV canvas, while RTG and programmable modes
-scale uniformly.
+bezels retain the resampled TV canvas, while RTG modes scale uniformly.
+
+A programmable scan's glass is resampled onto the canvas width
+(`ColumnMap`), which no whole-number draw can make exact, so integer
+scaling draws a native copy of it instead. The render job asks for one
+(`RenderJob::native_rows`, the canvas rows) whenever integer scaling is on
+without a bezel. Before `post_process_rendered_field` resamples the field
+in place, the worker takes `FieldPlacement::native_glass` of the field's
+placement: the same glass columns and rows at one buffer column per field
+column (at the frame's canvas pitch) and one row per placed row, centred on
+a canvas-shaped buffer from a whole hi-res column, with columns outside the
+captured line clamped to its edge columns like the resample's taps.
+`place_native_glass` builds it and a deinterlacer of its own
+(`NativeGlassBuilder`) weaves a laced glass, so the resampled presentation
+buffer, which captures use, is byte for byte what it is without the
+request. A glass wider or taller than the canvas has no native placement.
+
+The window draws the native buffer (`App::native_display`) through the
+ordinary CPU, worker and GPU copies, which replicate it exactly when the
+texture factor is a whole multiple of the canvas pitch:
+`align_texture_scale` keeps the factor even while a 35 ns glass is drawn
+(1x becomes 2x, 3x becomes 4x, past `hidpi_texture`'s cap too).
+`native_glass_fit` takes the per-axis fit in native pixels, treating each
+canvas row as a line of its own, at the shape that has the glass fill the
+aspect's picture (`native_glass_par`: 4:3, or the square canvas's 716:570),
+and reports factors in canvas terms. Autocrop smooths the native content
+envelope with a latch of its own (`native_autocrop_latch`), and the light
+pen and `canvas_to_field_pixel` trace through the native placement. An
+open menu, panel or file drag draws in square canvas pixels over the whole
+canvas, so it shows the resampled glass while it is open, and the native
+copy returns with it closed. Toggling integer scaling or the bezel
+re-presents the current frame so a paused machine switches too.
 
 Every redraw first re-syncs the surface to the host window's current size
 (`resync_surface_size`), rather than trusting the Resized event to have

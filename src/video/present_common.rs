@@ -241,6 +241,7 @@ pub fn post_process_rendered_field(
             }
             place_presentation_v_window(fb, canvas_width, field_rows, rows);
         }
+        PlacementMap::Native { .. } => unreachable!("for_field never places a glass natively"),
     }
     placement
 }
@@ -271,6 +272,19 @@ enum PlacementMap {
         columns: ColumnMap,
         rows: VerticalPlacement,
     },
+    /// A programmable scan's glass at native pixels, centred on the
+    /// window canvas ([`FieldPlacement::native_glass`]): field columns
+    /// `x0..x0 + w` one to one at buffer columns `pad..pad + w`, the glass
+    /// rows where `rows` places them moved `top` rows further down, and
+    /// black around both. Glass columns outside the captured line read
+    /// its edge columns, as the resample's do.
+    Native {
+        x0: i32,
+        w: usize,
+        pad: usize,
+        rows: VerticalPlacement,
+        top: usize,
+    },
 }
 
 /// The horizontal resample a programmable scan's line takes onto the
@@ -296,6 +310,21 @@ impl ColumnMap {
             }
             Self::Linear { src_num, src_den } => {
                 screenshot::stretch_rows_x_source(x, width, src_num, src_den)
+            }
+        }
+    }
+
+    /// The field columns the resample spreads across the glass, as
+    /// `(first, count)` in this `width`-column row's own columns: the
+    /// window itself, or the span of the line the time-linear map reaches
+    /// before the glass ends.
+    fn glass(self, width: usize) -> (i32, usize) {
+        match self {
+            Self::Identity => (0, width),
+            Self::Window { src_x0, src_w } => (src_x0, src_w as usize),
+            Self::Linear { src_num, src_den } => {
+                let (num, den) = (u64::from(src_num), u64::from(src_den.max(1)));
+                (0, ((width as u64 * num + den / 2) / den) as usize)
             }
         }
     }
@@ -374,6 +403,102 @@ impl FieldPlacement {
         }
     }
 
+    /// The canvas pitch the field was rendered at: 1, or 2 for a 35 ns
+    /// canvas, whose native columns are half a hi-res column each.
+    pub fn canvas_scale(&self) -> usize {
+        self.canvas_scale
+    }
+
+    /// Whether this places a programmable scan's glass at native pixels
+    /// ([`Self::native_glass`]).
+    pub fn is_native(&self) -> bool {
+        matches!(self.map, PlacementMap::Native { .. })
+    }
+
+    /// This programmable placement's glass at native pixels instead of
+    /// resampled: the same field columns and rows the resample spreads
+    /// across the glass, one buffer column per field column and one row
+    /// per placed row, centred on a canvas of `canvas_rows` presented
+    /// rows (field rows before the deinterlacer: half as many for a
+    /// `lace` scan, which it weaves back to `canvas_rows`). The integer
+    /// window draws this, so every native pixel lands on a whole block of
+    /// surface pixels. The glass starts on a whole hi-res column, so a
+    /// 35 ns canvas's columns pair up into the window canvas's own.
+    ///
+    /// `None` for a standard scan, or when the glass is wider or taller
+    /// than the canvas: there is no native placement then, and the
+    /// resampled glass presents instead.
+    pub fn native_glass(&self, canvas_rows: usize, lace: bool) -> Option<Self> {
+        let PlacementMap::Programmable { columns, rows } = self.map else {
+            return None;
+        };
+        let width = FB_WIDTH * self.canvas_scale;
+        let field_rows = canvas_rows / if lace { 2 } else { 1 };
+        let (x0, w) = columns.glass(width);
+        if w == 0 || w > width || rows.rows == 0 || rows.rows > field_rows {
+            return None;
+        }
+        let span = w.next_multiple_of(self.canvas_scale);
+        let pad = (width - span) / (2 * self.canvas_scale) * self.canvas_scale;
+        Some(Self {
+            rows: field_rows,
+            canvas_scale: self.canvas_scale,
+            map: PlacementMap::Native {
+                x0,
+                w,
+                pad,
+                rows,
+                top: (field_rows - rows.rows) / 2,
+            },
+        })
+    }
+
+    /// Where a native placement put the glass on the `present_rows`-row
+    /// buffer the deinterlacer built from it, `(x, y, w, h)` in buffer
+    /// pixels, with the glass's own field-column width rounded up to whole
+    /// hi-res columns (the extra column, if any, is black). `None` for any
+    /// other placement.
+    pub fn native_glass_rect(&self, present_rows: usize) -> Option<(usize, usize, usize, usize)> {
+        let PlacementMap::Native {
+            w, pad, rows, top, ..
+        } = self.map
+        else {
+            return None;
+        };
+        let row_scale = if present_rows >= 2 * self.rows { 2 } else { 1 };
+        Some((
+            pad,
+            row_scale * top,
+            w.next_multiple_of(self.canvas_scale),
+            row_scale * rows.rows,
+        ))
+    }
+
+    /// The shape of one pixel of the `present_rows`-row buffer a native
+    /// placement built, `(width, height)` in lowest terms, when its glass
+    /// fills a `target` picture (`(width, height)` in any units): the
+    /// pixel aspect the integer window draws a natively placed glass at.
+    /// The glass is the field columns and rows the resample would spread
+    /// across the whole canvas, so drawing it at this shape gives the
+    /// picture the shape the resampled canvas has: 4:3 for the tv aspect.
+    /// `None` for any other placement.
+    pub fn native_glass_par(
+        &self,
+        present_rows: usize,
+        target: (usize, usize),
+    ) -> Option<(u32, u32)> {
+        let PlacementMap::Native { w, rows, .. } = self.map else {
+            return None;
+        };
+        let row_scale = if present_rows >= 2 * self.rows { 2 } else { 1 };
+        let (w, h) = (
+            target.0 as u64 * (row_scale * rows.rows).max(1) as u64,
+            target.1 as u64 * w.max(1) as u64,
+        );
+        let g = gcd(w, h);
+        Some(((w / g) as u32, (h / g) as u32))
+    }
+
     /// Follow a content envelope the renderer stated in field canvas
     /// space (`x` in hi-res-pitch pixels, `y` in rendered field rows)
     /// through this placement and onto the `present_rows`-row buffer the
@@ -411,14 +536,22 @@ impl FieldPlacement {
                 });
                 let first = shown.next()?;
                 let last = shown.next_back().unwrap_or(first);
-                let kept = rows.skip_top..rows.skip_top + rows.content_rows;
-                let y0 = rect.y0.max(kept.start);
-                let y1 = rect.y1.min(kept.end);
-                if y1 <= y0 {
-                    return None;
-                }
-                let placed = |y: usize| y - rows.skip_top + rows.pad_top;
-                (first, last + 1, placed(y0), placed(y1))
+                let (y0, y1) = rows.placed_span(rect.y0, rect.y1, 0)?;
+                (first, last + 1, y0, y1)
+            }
+            PlacementMap::Native {
+                x0: glass_x0,
+                w,
+                pad,
+                rows,
+                top,
+            } => {
+                let mut shown = (pad..pad + w)
+                    .filter(|&x| (x0..x1).contains(&native_source_column(glass_x0, pad, x, width)));
+                let first = shown.next()?;
+                let last = shown.next_back().unwrap_or(first);
+                let (y0, y1) = rows.placed_span(rect.y0, rect.y1, top)?;
+                (first, last + 1, y0, y1)
             }
         };
         // The deinterlacer wove or line-doubled the placed rows onto the
@@ -457,6 +590,9 @@ impl FieldPlacement {
                 let (src_x, _) = columns.source(x, width);
                 Some(src_x.min(width - 1) as i32)
             }
+            PlacementMap::Native { x0, w, pad, .. } => (pad..pad + w)
+                .contains(&x)
+                .then(|| native_source_column(x0, pad, x, width) as i32),
         }
     }
 
@@ -475,11 +611,59 @@ impl FieldPlacement {
             PlacementMap::Standard { y_offset, .. } => {
                 placed_y.checked_sub(y_offset).map(|fy| fy as i32)
             }
-            PlacementMap::Programmable { rows, .. } => {
-                let fy = placed_y.checked_sub(rows.pad_top)?;
-                (fy < rows.content_rows).then_some((fy + rows.skip_top) as i32)
-            }
+            PlacementMap::Programmable { rows, .. } => rows.field_row(placed_y, 0),
+            PlacementMap::Native { rows, top, .. } => rows.field_row(placed_y, top),
         }
+    }
+}
+
+/// The field column a natively placed glass shows at buffer column `x`
+/// (inside the glass, `pad..`): one to one from `glass_x0`, clamped to the
+/// `width`-column line's edge columns like the resample's taps.
+fn native_source_column(glass_x0: i32, pad: usize, x: usize, width: usize) -> usize {
+    (i64::from(glass_x0) + (x - pad) as i64).clamp(0, width as i64 - 1) as usize
+}
+
+/// Build the buffer a native placement ([`FieldPlacement::native_glass`])
+/// describes from the rendered `field` (rows of `FB_WIDTH *
+/// canvas_scale` pixels, before [`post_process_rendered_field`] resamples
+/// it): `placement.rows` rows of the glass's field pixels one to one,
+/// black around them, cleared into `out`. The deinterlacer then presents
+/// it like any placed field.
+pub fn place_native_glass(field: &[u32], placement: &FieldPlacement, out: &mut Vec<u32>) {
+    let width = FB_WIDTH * placement.canvas_scale;
+    let PlacementMap::Native {
+        x0,
+        w,
+        pad,
+        rows,
+        top,
+    } = placement.map
+    else {
+        debug_assert!(false, "place_native_glass needs a native placement");
+        return;
+    };
+    let black = rgba(0, 0, 0);
+    out.clear();
+    out.resize(width * placement.rows, black);
+    // The glass columns that fall inside the captured line copy straight
+    // across; the rest read the line's edge columns.
+    let first = (-i64::from(x0)).clamp(0, w as i64) as usize;
+    let last = (width as i64 - i64::from(x0)).clamp(first as i64, w as i64) as usize;
+    for row in 0..rows.content_rows {
+        let src_y = rows.skip_top + row;
+        if (src_y + 1) * width > field.len() {
+            break;
+        }
+        let src = &field[src_y * width..(src_y + 1) * width];
+        let dst_y = top + rows.pad_top + row;
+        let dst = &mut out[dst_y * width + pad..dst_y * width + pad + w];
+        dst[..first].fill(src[0]);
+        if last > first {
+            let start = (i64::from(x0) + first as i64) as usize;
+            dst[first..last].copy_from_slice(&src[start..start + (last - first)]);
+        }
+        dst[last..].fill(src[width - 1]);
     }
 }
 
@@ -744,6 +928,24 @@ pub struct VerticalPlacement {
     pub pad_top: usize,
     pub content_rows: usize,
     pub rows: usize,
+}
+
+impl VerticalPlacement {
+    /// The placed rows field rows `y0..y1` land on, moved `offset` rows
+    /// further down, or `None` when none of them is kept.
+    fn placed_span(&self, y0: usize, y1: usize, offset: usize) -> Option<(usize, usize)> {
+        let y0 = y0.max(self.skip_top);
+        let y1 = y1.min(self.skip_top + self.content_rows);
+        let placed = |y: usize| y - self.skip_top + self.pad_top + offset;
+        (y1 > y0).then(|| (placed(y0), placed(y1)))
+    }
+
+    /// The field row placed row `placed_y` shows, with the placement moved
+    /// `offset` rows down; `None` for a padding row.
+    fn field_row(&self, placed_y: usize, offset: usize) -> Option<i32> {
+        let fy = placed_y.checked_sub(self.pad_top + offset)?;
+        (fy < self.content_rows).then_some((fy + self.skip_top) as i32)
+    }
 }
 
 pub fn presentation_v_window_placement(
@@ -1451,6 +1653,43 @@ pub fn sub_rect_fit_native(
         None => smooth_fit_rect(avail, (w, h), par),
     };
     SubRectFit { factors, dst }
+}
+
+/// The fit of a natively placed programmable glass
+/// ([`FieldPlacement::native_glass`]): `rect` in window-canvas pixels
+/// (hi-res columns, and one canvas row per presented row, not the woven
+/// pairs of a standard field), each canvas column `pitch` native columns
+/// (2 on a 35 ns canvas), drawn at the native pixel shape `par`
+/// ([`FieldPlacement::native_glass_par`]). Under `integer` it is the
+/// per-axis fit ([`per_axis_fit`]) taken in native units, so every native
+/// column and every row lands on a whole number of surface pixels; the
+/// factors come back in the canvas's own terms, `(pitch * columns, 2 *
+/// rows)`. Not even one pixel per native pixel fitting, or a smooth
+/// request, gives the smooth fit of the rect at that shape.
+pub fn native_glass_fit(
+    avail: (u32, u32),
+    integer: bool,
+    rect: (usize, usize, usize, usize),
+    par: (u32, u32),
+    pitch: usize,
+) -> SubRectFit {
+    let (w, h) = (rect.2.max(1) * pitch.max(1), rect.3.max(1));
+    // Every presented row is its own line, so per_axis_fit sees each one
+    // as a line of two half-rows and steps the height by whole rows; the
+    // half-row's pixel shape is the native one with half the height.
+    let fit = integer
+        .then(|| per_axis_fit(avail, (w, 2 * h), (2 * par.0, par.1)))
+        .flatten();
+    match fit {
+        Some((columns, rows)) => SubRectFit {
+            factors: Some((pitch.max(1) * columns, 2 * rows)),
+            dst: per_axis_rect(avail, (w, 2 * h), (columns, rows)),
+        },
+        None => SubRectFit {
+            factors: None,
+            dst: smooth_fit_rect(avail, (w, h), par),
+        },
+    }
 }
 
 /// Whether a rendered envelope can be presented in two-column native pixel
@@ -2262,6 +2501,158 @@ mod tests {
                 y0: 10,
                 y1: 40
             })
+        );
+    }
+
+    /// A 35 ns programmable field (a 640-pixel super-hires screen on a
+    /// 31 kHz line) whose glass window starts left of the capture and
+    /// whose vertical glass pads blank rows above the captured ones.
+    fn native_fixture() -> (FrameGeometry, FieldPlacement, Vec<u32>) {
+        let geometry = FrameGeometry {
+            programmable: true,
+            visible_start_vpos: 20,
+            visible_lines: 50,
+            line_cck: 114,
+            frame_lines: 80,
+            lace: false,
+        };
+        let width = 2 * FB_WIDTH;
+        // Every field pixel names its own column and row.
+        let field: Vec<u32> = (0..width * 60)
+            .map(|i| 0xFF00_0000 | (((i / width) as u32) << 12) | (i % width) as u32)
+            .collect();
+        // A window from 4 hi-res columns left of the capture, 300 wide,
+        // and a 56-row glass whose captured rows start 3 rows down.
+        let placement = FieldPlacement::for_field(
+            geometry,
+            2,
+            60,
+            Some((-4, 300)),
+            Some((3, 56)),
+            geometry.visible_start_vpos,
+            0,
+        );
+        (geometry, placement, field)
+    }
+
+    /// The native glass is the resample's glass window at one buffer
+    /// column per field column and one row per placed row, centred on the
+    /// canvas with black around it; columns of the window left of the
+    /// capture read the line's edge column, as the resample's taps do.
+    #[test]
+    fn native_glass_places_the_glass_one_to_one_and_centred() {
+        let (_, placement, field) = native_fixture();
+        let width = 2 * FB_WIDTH;
+        let native = placement.native_glass(80, false).expect("the glass fits");
+        assert!(native.is_native() && !placement.is_native());
+        assert_eq!(native.rows, 80);
+        // 600 native columns centred on 1432 from a whole hi-res column;
+        // the 56 glass rows centred on 80.
+        assert_eq!(native.native_glass_rect(80), Some((416, 12, 600, 56)));
+
+        let mut out = Vec::new();
+        place_native_glass(&field, &native, &mut out);
+        assert_eq!(out.len(), width * 80);
+        let black = rgba(0, 0, 0);
+        for y in 0..80 {
+            for x in 0..width {
+                let px = out[y * width + x];
+                // Captured rows 0..50 land below the glass's 3 blank rows.
+                let expected = if (15..65).contains(&y) && (416..1016).contains(&x) {
+                    let src_x = (x as i64 - 416 - 8).clamp(0, width as i64 - 1) as usize;
+                    field[(y - 15) * width + src_x]
+                } else {
+                    black
+                };
+                assert_eq!(px, expected, "({x}, {y})");
+            }
+        }
+        // Each buffer pixel traces back to the field pixel it shows, and
+        // the black around the glass (or its blank rows) to none.
+        assert_eq!(native.field_point(416 + 8 + 10, 15 + 5, 80), Some((10, 5)));
+        assert_eq!(native.field_point(416, 20, 80), Some((0, 5)));
+        assert_eq!(native.field_point(415, 20, 80), None);
+        assert_eq!(native.field_point(500, 13, 80), None);
+        // Content columns 100..200 (hi-res pitch: field 200..400) and rows
+        // 10..20 land one to one.
+        let content = bitplane::ContentRect {
+            x0: 100,
+            x1: 200,
+            y0: 10,
+            y1: 20,
+        };
+        assert_eq!(
+            native.content_rect(content, 80),
+            Some(bitplane::ContentRect {
+                x0: 416 + 208,
+                x1: 416 + 408,
+                y0: 25,
+                y1: 35,
+            })
+        );
+        // The pixel shape that has the 600 x 56 glass fill a 4:3 picture.
+        let par = native.native_glass_par(80, (4, 3)).unwrap();
+        assert_eq!(u64::from(par.0) * 3 * 600, u64::from(par.1) * 4 * 56);
+    }
+
+    /// A laced glass is placed on half the canvas's rows, which the
+    /// deinterlacer weaves back to the canvas; a glass the canvas cannot
+    /// hold, or a standard scan, has no native placement at all.
+    #[test]
+    fn native_glass_needs_a_programmable_glass_the_canvas_holds() {
+        let (geometry, placement, _) = native_fixture();
+        // 56 glass rows fit 112 woven rows, not 80.
+        assert_eq!(placement.native_glass(80, true), None);
+        let laced = placement.native_glass(112, true).expect("fits woven");
+        assert_eq!(laced.rows, 56);
+        assert_eq!(laced.native_glass_rect(112), Some((416, 0, 600, 112)));
+        // Wider than the 35 ns canvas.
+        let wide = FieldPlacement::for_field(
+            geometry,
+            2,
+            60,
+            Some((0, 800)),
+            None,
+            geometry.visible_start_vpos,
+            0,
+        );
+        assert_eq!(wide.native_glass(80, false), None);
+        // With no programmed sync the glass is the span of the line the
+        // time-linear map reaches: 1432 * 114 / 227, an odd 719 columns,
+        // whose canvas rect rounds up to whole hi-res columns from an
+        // even start.
+        let linear =
+            FieldPlacement::for_field(geometry, 2, 60, None, None, geometry.visible_start_vpos, 0)
+                .native_glass(80, false)
+                .unwrap();
+        assert_eq!(linear.native_glass_rect(80), Some((356, 15, 720, 50)));
+        let standard = FieldPlacement::standard(50, 0x2C, 0);
+        assert_eq!(standard.native_glass(570, false), None);
+    }
+
+    /// The native fit gives every native column and every row a whole
+    /// number of surface pixels: a DblNTSC glass (784 native columns, two
+    /// per hi-res column, by 480 rows) at its 4:3 shape lands at 2 x 2
+    /// on a 1080p desktop -- the nearest whole shape to its 0.82 when no
+    /// whole shape is within tolerance -- and at 3 x 4 on 4K.
+    #[test]
+    fn native_glass_fit_draws_whole_pixels_per_native_pixel() {
+        let rect = (162, 45, 392, 480);
+        let par = (716 * 480, 537 * 784);
+        let fit = native_glass_fit((1920, 1050), true, rect, par, 2);
+        assert_eq!(fit.factors, Some((4, 4)));
+        assert_eq!(fit.dst, (176, 45, 1568, 960));
+        let fit = native_glass_fit((3840, 2100), true, rect, par, 2);
+        assert_eq!(fit.factors, Some((6, 8)));
+        assert_eq!(fit.dst, (744, 90, 2352, 1920));
+        // Too small for one surface pixel per native pixel, or asked to
+        // fit smoothly: the smooth fit at the glass's shape.
+        let fit = native_glass_fit((700, 400), true, rect, par, 2);
+        assert_eq!(fit.factors, None);
+        assert_eq!(fit.dst, smooth_fit_rect((700, 400), (784, 480), par));
+        assert_eq!(
+            native_glass_fit((1920, 1050), false, rect, par, 2).factors,
+            None
         );
     }
 

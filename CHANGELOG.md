@@ -48,6 +48,17 @@ for the earlier release notes.
   keep full warp while you click and type. While it is on, the first time
   warp slows for your input after you switch it on, a message on screen says
   so; before, warp seemed to stop working for no reason on a click (#1011).
+- Integer scaling is pixel-exact for 31 kHz programmable screen modes
+  (DblNTSC, DblPAL, Productivity and the like). They used to be stretched
+  onto the display canvas first and only then scaled by a whole number, so
+  their pixels came out uneven. The window now draws the mode's picture
+  area at its own pixels, a whole number of display pixels per Amiga pixel
+  and per line, chosen per axis to keep the 4:3 shape: a DblNTSC 640x400
+  screen draws every pixel as a 2x2 block on a 1080p display and as 3x4 on
+  4K. A mode taller or wider than the canvas, a monitor bezel, or an open
+  menu or panel brings back the stretched picture. Screenshots, frame
+  dumps and recordings are unchanged (docs/guide/configuration.md,
+  "Scaling").
 
 ### Changed
 

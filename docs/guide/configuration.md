@@ -1487,9 +1487,23 @@ with `"integer"` keeps the multiples uniform and square, for side-by-side
 pixel comparisons. Switching integer scaling on in TV mode resizes the
 window to the unresampled canvas; interactive screenshots follow it, while
 scheduled captures keep the configured aspect geometry. Monitor bezels (`bezel`) use the resampled TV canvas under
-both scaling modes. Programmable (ECS/AGA VARBEAMEN) and RTG displays scale
-by uniform integer multiples. The menu's *Video Settings -> Scaling* item
-switches modes at runtime.
+both scaling modes. The menu's *Video Settings -> Scaling* item switches
+modes at runtime.
+
+Programmable (ECS/AGA VARBEAMEN) displays, such as the 31 kHz DblNTSC,
+DblPAL and Productivity modes, are drawn at their own pixels under integer
+scaling. Smooth scaling stretches the mode's picture area (the part of the
+scan the mode leaves unblanked) across the whole display; integer scaling
+instead draws that area with one block of display pixels per Amiga pixel
+and per line, a whole number on each axis, picked as above to keep the
+area close to the aspect's shape (4:3 under the TV aspect). A DblNTSC
+640x400 screen, whose picture area is 784 super-hires pixels by 456 lines
+with its borders, draws at 2x2 blocks on a 1080p display (1568x912) and
+3x4 on 4K. A picture area wider or taller than the canvas (more than 570
+lines, say) is stretched onto it and scaled by a uniform whole number
+instead, as is everything while a bezel is drawn or a menu, panel or file
+drag is open over the display. Screenshots, frame dumps and recordings
+keep the stretched picture whichever way the window draws it.
 
 `autocrop` (default off) crops the window display to the active raster
 window the hardware programs rather than showing the entire TV aperture.

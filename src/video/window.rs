@@ -1367,6 +1367,22 @@ pub struct App {
     /// buffer at their native height, so neither the CRT pass nor its
     /// two-rows-per-line count applies to them.
     present_programmable: bool,
+    /// The presented frame's glass at native pixels, which the integer
+    /// window draws in place of the resampled presentation buffer
+    /// (`App::native_display`); `None` when the frame has none. Its pixels
+    /// are `native_fb`'s. Captures keep presenting `present_fb`.
+    present_native: Option<NativeGlassFrame>,
+    native_fb: Vec<u32>,
+    /// The native glass's smoothed content envelope, in its buffer's
+    /// space, and the latch smoothing it: the autocrop counterpart of
+    /// `present_content_rect` for the native glass.
+    native_content_rect: Option<bitplane::ContentRect>,
+    native_autocrop_latch: AutocropLatch,
+    /// The spare native-glass buffer the next render job builds into.
+    native_recycle_fb: Vec<u32>,
+    /// The synchronous render path's native-glass builder (the render
+    /// worker keeps its own).
+    native_glass: NativeGlassBuilder,
     /// Current board pixels, shared with GPU and recording jobs.
     rtg_fb: RtgPixels,
     /// Native (width, height) of the RTG frame in `rtg_fb` when the last
@@ -2907,7 +2923,12 @@ struct RenderJob {
     /// with a different config.
     deinterlace: bool,
     phosphor: f32,
+    /// The window canvas's rows when the window draws a programmable
+    /// scan's glass at native pixels (integer scaling): the worker then
+    /// builds that glass into `native_fb` beside the presentation buffer.
+    native_rows: Option<usize>,
     presentation_fb: Vec<u32>,
+    native_fb: Vec<u32>,
 }
 
 struct RenderWorkerResult {
@@ -2934,6 +2955,12 @@ struct RenderWorkerResult {
     /// scan, the glass window of a programmable one), for the
     /// autocrop presentation; `None` for a border-only frame.
     content_rect: Option<bitplane::ContentRect>,
+    /// The frame's native glass, built into `native_fb` when the job asked
+    /// for one and the scan has one; otherwise `native_fb` is the job's
+    /// recycle buffer, untouched (and on a reused frame it is that either
+    /// way, `native` repeating the previous frame's).
+    native_fb: Vec<u32>,
+    native: Option<NativeGlassFrame>,
     /// The job's frame snapshot, handed back for buffer reuse.
     input: bitplane::RenderInput,
 }
@@ -2974,6 +3001,7 @@ impl RenderWorker {
             .spawn(move || {
                 let mut fb = vec![0u32; MAX_CANVAS_PIXELS];
                 let mut deinterlacer = Deinterlacer::new();
+                let mut native_glass = NativeGlassBuilder::default();
                 let mut repeated_frame_cache = RepeatedPresentationCache::default();
                 let mut last_generation = None;
                 while let Ok(job) = job_rx.recv() {
@@ -2982,6 +3010,7 @@ impl RenderWorker {
                     // previous stream may weave or glow into this frame.
                     if last_generation != Some(job.generation) {
                         deinterlacer.reset_history();
+                        native_glass.reset();
                         repeated_frame_cache.clear();
                         last_generation = Some(job.generation);
                     }
@@ -2989,6 +3018,7 @@ impl RenderWorker {
                         job,
                         &mut fb,
                         &mut deinterlacer,
+                        &mut native_glass,
                         &mut repeated_frame_cache,
                     );
                     if result_tx.send(result).is_err() {
@@ -3359,6 +3389,12 @@ impl App {
             last_diag_layout: None,
             autocrop_latch: AutocropLatch::default(),
             present_programmable: false,
+            present_native: None,
+            native_fb: Vec::new(),
+            native_content_rect: None,
+            native_autocrop_latch: AutocropLatch::default(),
+            native_recycle_fb: Vec::new(),
+            native_glass: NativeGlassBuilder::default(),
             render: None,
             debugger_ui: None,
             egui_overlay: None,
@@ -3818,6 +3854,19 @@ impl App {
     /// placement. `None` over chrome, pads, or before a frame has been
     /// presented.
     fn canvas_to_field_pixel(&self, x: usize, y: usize) -> Option<(i32, i32)> {
+        if let Some(native) = self.native_display() {
+            let (sx, sy) = canvas_source_point(
+                x,
+                y,
+                native.rows,
+                native.width,
+                self.overscan,
+                self.present_tv_centre,
+                None,
+                present_height(),
+            )?;
+            return native.placement.field_point(sx, sy, native.rows);
+        }
         let placement = self.present_placement?;
         let (sx, sy) = canvas_source_point(
             x,
@@ -6239,6 +6288,9 @@ impl ApplicationHandler for App {
                 if self.render.as_ref().is_some_and(|r| r.minimized) {
                     return;
                 }
+                // A native glass arriving or leaving can change the texture
+                // factor it needs; re-plan before anything is laid out.
+                self.sync_native_glass_pitch();
                 let mut screenshot_message = None;
                 let inspector_actions = self.prepare_debug_workspace();
                 let debug_layout = self.debug_layout_active && !self.ui.active();
@@ -6250,6 +6302,14 @@ impl ApplicationHandler for App {
                 // pixels this frame actually shows.
                 let display_src = self.display_canvas_src();
                 let window_aperture_rows = self.window_tv_aperture_rows();
+                // The picture the display copy draws: the native glass when
+                // the integer window draws one, else the presentation
+                // buffer, which is never a TV-aperture crop of a glass.
+                let native_display = self.native_display();
+                let (picture_rows, picture_width, picture_aperture_rows) = match native_display {
+                    Some(native) => (native.rows, native.width, None),
+                    None => (self.present_rows, self.present_width, window_aperture_rows),
+                };
                 if let (Some(phys), Some(r)) = (self.last_cursor_phys, self.render.as_ref()) {
                     self.cursor_pos = main_cursor_position(
                         r,
@@ -6397,9 +6457,15 @@ impl ApplicationHandler for App {
                         && guest_overlay.is_empty()
                         && !self.perf_overlay
                         && !self.drop_hover
-                        && self.present_width > 0
-                        && self.present_rows > 0
-                        && self.present_fb.len() >= self.present_rows * self.present_width;
+                        && picture_width > 0
+                        && picture_rows > 0
+                        && if native_display.is_some() {
+                            &self.native_fb
+                        } else {
+                            &self.present_fb
+                        }
+                        .len()
+                            >= picture_rows * picture_width;
                     let picture_on_gpu = separate_picture
                         && !crt_active
                         && !bezel_active
@@ -6468,9 +6534,13 @@ impl ApplicationHandler for App {
                             frame[..rows * stride].fill(0);
                         } else {
                             copy_window_present_frame(
-                                &self.present_fb,
-                                self.present_rows,
-                                self.present_width,
+                                if native_display.is_some() {
+                                    &self.native_fb
+                                } else {
+                                    &self.present_fb
+                                },
+                                picture_rows,
+                                picture_width,
                                 frame,
                                 texture_scale,
                                 self.overscan,
@@ -6479,7 +6549,7 @@ impl ApplicationHandler for App {
                                 // frame fills the buffer on its own terms, so
                                 // applying it here would show a sub-rect of the
                                 // board's screen.
-                                window_aperture_rows.filter(|_| self.rtg_present_dims.is_none()),
+                                picture_aperture_rows.filter(|_| self.rtg_present_dims.is_none()),
                                 // A drawn bezel shows the tube aperture. Keyed to
                                 // the style alone, not bezel_active: an open
                                 // overlay suspends the bezel *pass*, and the
@@ -6814,12 +6884,12 @@ impl ApplicationHandler for App {
                         let picture = (picture_on_gpu || worker_copy).then(|| {
                             if picture_on_gpu {
                                 let map = picture_map(
-                                    self.present_rows,
-                                    self.present_width,
+                                    picture_rows,
+                                    picture_width,
                                     texture_scale,
                                     self.overscan,
                                     self.present_tv_centre,
-                                    window_aperture_rows,
+                                    picture_aperture_rows,
                                     self.bezel.is_on(),
                                 );
                                 if let Some(display) = draws.first_mut() {
@@ -6831,23 +6901,26 @@ impl ApplicationHandler for App {
                                 _ => std::mem::take(&mut self.picture_scratch),
                             };
                             fb.clear();
-                            fb.extend_from_slice(
-                                &self.present_fb[..self.present_rows * self.present_width],
-                            );
+                            let picture_fb = if native_display.is_some() {
+                                &self.native_fb
+                            } else {
+                                &self.present_fb
+                            };
+                            fb.extend_from_slice(&picture_fb[..picture_rows * picture_width]);
                             PictureFrame {
                                 copy: worker_copy.then(|| DisplayCopy {
                                     scale: texture_scale,
                                     display_rows: present_height(),
                                     overscan: self.overscan,
                                     centre: self.present_tv_centre,
-                                    aperture: window_aperture_rows,
+                                    aperture: picture_aperture_rows,
                                     tube: self.bezel.is_on(),
                                     tint: self.tint_lut.clone(),
                                     badge: recording.then_some((corner, overlay_anchor)),
                                 }),
                                 fb,
-                                width: self.present_width as u32,
-                                rows: self.present_rows as u32,
+                                width: picture_width as u32,
+                                rows: picture_rows as u32,
                             }
                         });
                         let mut job = PresentJob {
