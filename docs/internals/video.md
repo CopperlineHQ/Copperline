@@ -279,7 +279,15 @@ The horizontal display-window flip-flop keeps the 9-bit Denise counter
 model. Lines without a mid-line DIW write solve its exact comparator
 transition ticks directly; a changed line replays all 454 ticks. A randomized
 equivalence test compares both paths across counter starts, wrap behaviour,
-window bounds and carried flip-flop state.
+window bounds and carried flip-flop state. Vertical sync sets the
+flip-flop, and the lines above the framebuffer run it through the frame's
+own register history: each DIWSTRT/DIWSTOP/DIWHIGH write there is replayed
+at its beam position, from the register state the frame started with. A
+stop that matches on those lines before the Copper moves both edges out of
+the counter's reach leaves the window closed for the frame; replaying the
+lines on the values they end with would carry the vertical-sync set state
+into the display instead (`timing-test/sprprobe-diwvblank.asm`,
+vAmiga-verified on OCS, ECS and A500+).
 
 The flip-flop's carried state also decides where the playfield painter
 starts. A row that enters the framebuffer with the flip-flop open --
@@ -310,13 +318,16 @@ and a sprite on a line with no BPL1DAT load is not shown. The vAmigaTS
 generations (A500 with OCS Denise, A500+, A1200): the sprite bar's left
 edge holds at the first data pixel while DIWSTRT sweeps left of it, and
 the knee moves with DDFSTRT. The renderer's sprite clip uses the same
-per-line gate column and flip-flop runs as the border repaint above. The
-bus-side live collision detector still opens the gate of a DMA line at
-DIWSTRT and clips sprites to the register-derived DIWSTRT..DIWSTOP range
-rather than the flip-flop -- remaining gaps. Horizontal DIW clipping applies to sprites unless AGA
-border sprites are enabled by BPLCON3.BRDSPRT; if BPLCON3.BRDRBLNK is
-asserted, the border-sprite bypass is suppressed along with the blanked
-border.
+per-line gate column and flip-flop runs as the border repaint above.
+Collisions do not follow the flip-flop yet. The bus-side live collision
+detector still opens the gate of a DMA line at DIWSTRT and clips sprites
+to the register-derived DIWSTRT..DIWSTOP range, and the renderer's own
+collision accumulation keeps that range clip so that CLXDAT reads the same
+whichever path presented the frame: a sprite shown left of DIWSTRT under a
+carried-open window does not collide -- remaining gaps. Horizontal DIW
+clipping applies to sprites unless AGA border sprites are enabled by
+BPLCON3.BRDSPRT; if BPLCON3.BRDRBLNK is asserted, the border-sprite bypass
+is suppressed along with the blanked border.
 
 Lisa's fine DIWHIGH bits place an edge between low-resolution counter
 positions. The flip-flop still switches on the low-resolution match; the
@@ -330,7 +341,11 @@ off on such rows). The 35 ns step (H0) is half a column. Where the frame
 is rendered at 35 ns per column (a programmable-scan super-hires frame)
 the open run covers the whole column and the closed half is restored to
 border after compositing; on the 70 ns canvas the step is below the
-output pitch and is dropped.
+output pitch and is dropped. Sprites are gated per 35 ns sample against
+the same closed halves, so a sprite straddling the edge shows only its
+open sample. That covers rows the border repaint skips, outside the
+vertical window, where a manual BPL1DAT write still opens the sprite
+gate.
 
 BPLCON0 is itself split across two of those timelines. The plane count and
 the resolution bits gate the fetch/serializer side and stay in the generic

@@ -932,7 +932,15 @@ shows over the white playfield while DIWSTOP H $1E8, past the counter's
 $1C7 wrap, holds the window open across lines, and turns to red border
 from the line where the Copper writes a reachable DIWSTOP H $1C1; a
 second bar inside the window stays throughout. Issue #1037;
-vAmiga-verified on OCS and ECS), and
+vAmiga-verified on OCS and ECS),
+`sprprobe-diwvblank` (the horizontal DIW flip-flop enters the display in
+the state the lines above it leave: each frame starts with a reachable
+DIWSTRT H $C8 / DIWSTOP H $1C1, so the flip-flop clears at the end of
+every line, and at v=$10 the Copper moves both edges out of the counter's
+reach (H $01 / $1E8). The window stays closed, playfield and both sprite
+bars red border, until a DIWSTRT H $C8 write at v=$90 reopens it and the
+unreachable stop carries it open from the next line. vAmiga-verified on
+OCS, ECS and A500+), and
 `sprprobe-dpfpri` (dual-playfield sprite priority: four sprite bars, one
 per pair, cross a playfield whose 4-px columns cycle background / PF1-only
 / PF2-only / both-opaque while the Copper steps BPLCON2 through seven

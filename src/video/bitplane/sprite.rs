@@ -204,6 +204,36 @@ impl SpriteDisplayGate<'_> {
             self.display_enable_x(y),
         )
     }
+
+    /// [`Self::open_at`] for each 35 ns half of column x. A Lisa DIWHIGH
+    /// H0 edge falls inside a column; on a 35 ns canvas the half on the
+    /// closed side of it shows no sprite sample, on every row, whether
+    /// bitplane DMA or a manual BPL1DAT write opened the line.
+    pub(super) fn open_halves(&self, control: ControlState, y: usize, x: usize) -> [bool; 2] {
+        if !self.open_at(control, y, x) {
+            return [false; 2];
+        }
+        let closed_halves = &self.h_window_rows[y].closed_halves;
+        if control.border_sprite_enabled() || closed_halves.is_empty() {
+            return [true; 2];
+        }
+        [
+            !closed_halves.contains(&(x * 2)),
+            !closed_halves.contains(&(x * 2 + 1)),
+        ]
+    }
+
+    /// Whether the collision detector sees a normal sprite pixel at
+    /// framebuffer (x, y). This keeps the DIWSTRT..DIWSTOP register range
+    /// that the bus-side live detector clips to
+    /// (`live_sprite_pixel_inside_display_window` in bus.rs), so CLXDAT
+    /// reads the same whichever path presents the frame.
+    // TODO: Model the horizontal window flip-flop in the live collision
+    // detector and gate collisions with it here too: a sprite shown left of
+    // DIWSTRT under a carried-open window does not yet collide.
+    pub(super) fn collision_open_at(&self, control: ControlState, y: usize, x: usize) -> bool {
+        sprite_pixel_inside_register_window(control, x, self.display_enable_x(y))
+    }
 }
 
 // Scaffolding for the renderer's sprite unit-test helpers. Sprite DMA is now
@@ -1325,26 +1355,34 @@ pub(super) fn render_attached_sprite_pair_lines(
             let even_right = sprite_line_samplers_subpixel_bits_at(&even_beam_lines, x * 2 + 1);
             let odd_left = sprite_line_samplers_subpixel_bits_at(&odd_beam_lines, x * 2);
             let odd_right = sprite_line_samplers_subpixel_bits_at(&odd_beam_lines, x * 2 + 1);
-            let left_idx = even_left | (odd_left << 2);
-            let right_idx = even_right | (odd_right << 2);
-            if left_idx == 0 && right_idx == 0 {
+            if even_left | even_right | odd_left | odd_right == 0 {
                 continue;
             }
             let control = control_at_x(base_controls[y], &control_segments[y], x_usize);
-            if !display_gate.open_at(control, y, x_usize) {
-                continue;
-            }
             let fb_idx = y * FB_WIDTH + x_usize;
-            clxdat |= generated_sprite_pair_collision_bits(
-                even_sprite,
-                fb_idx,
-                control.clxcon,
-                even_left != 0 || even_right != 0,
-                odd_left != 0 || odd_right != 0,
-                sprite_group_mask,
-                collision_pixels,
-                playfield_mask,
-            );
+            if display_gate.collision_open_at(control, y, x_usize) {
+                clxdat |= generated_sprite_pair_collision_bits(
+                    even_sprite,
+                    fb_idx,
+                    control.clxcon,
+                    even_left != 0 || even_right != 0,
+                    odd_left != 0 || odd_right != 0,
+                    sprite_group_mask,
+                    collision_pixels,
+                    playfield_mask,
+                );
+            }
+            let [left_open, right_open] = display_gate.open_halves(control, y, x_usize);
+            let left_idx = if left_open {
+                even_left | (odd_left << 2)
+            } else {
+                0
+            };
+            let right_idx = if right_open {
+                even_right | (odd_right << 2)
+            } else {
+                0
+            };
             let subpixel_masks = sprite_subpixels.playfield_masks[fb_idx];
             let left_visible =
                 left_idx != 0 && sprite_has_priority(even_sprite, subpixel_masks[0], control);
@@ -1604,17 +1642,19 @@ pub(super) fn draw_sprite_line(
         let x = x as usize;
         let fb_idx = y * FB_WIDTH + x;
         let control = control_at_x(base_controls[y], &control_segments[y], x);
-        if !display_gate.open_at(control, y, x) {
-            continue;
+        if display_gate.collision_open_at(control, y, x) {
+            clxdat |= generated_sprite_collision_bits(
+                sprite,
+                fb_idx,
+                control.clxcon,
+                sprite_group_mask,
+                collision_pixels,
+                playfield_mask,
+            );
         }
-        clxdat |= generated_sprite_collision_bits(
-            sprite,
-            fb_idx,
-            control.clxcon,
-            sprite_group_mask,
-            collision_pixels,
-            playfield_mask,
-        );
+        let [left_open, right_open] = display_gate.open_halves(control, y, x);
+        let left_idx = if left_open { left_idx } else { 0 };
+        let right_idx = if right_open { right_idx } else { 0 };
         let subpixel_masks = sprite_subpixels.playfield_masks[fb_idx];
         let left_visible = left_idx != 0 && sprite_has_priority(sprite, subpixel_masks[0], control);
         let right_visible =
@@ -1876,6 +1916,24 @@ pub(super) fn bus_display_enable_x_for_y(
             (x as i32 - shift).max(0) as usize
         }
     })
+}
+
+/// The pre-flip-flop sprite clip: the line's BPL1DAT gate and the
+/// DIWSTRT..DIWSTOP register range. Only the collision detector uses it
+/// (see [`SpriteDisplayGate::collision_open_at`]).
+fn sprite_pixel_inside_register_window(
+    control: ControlState,
+    x: usize,
+    display_enable_x: Option<usize>,
+) -> bool {
+    if control.border_sprite_enabled() {
+        return true;
+    }
+    if display_enable_x.is_none_or(|enable_x| x < enable_x) {
+        return false;
+    }
+    let (x_start, x_stop) = control.display_window_x();
+    x >= x_start && x < x_stop
 }
 
 pub(super) fn sprite_pixel_inside_display_window(

@@ -346,6 +346,58 @@ fn fine_window_scan_solver_matches_counter_replay() {
 }
 
 #[test]
+fn window_flop_enters_the_framebuffer_in_the_state_the_lines_above_leave() {
+    // At v=$10, above the framebuffer, the Copper moves both window edges
+    // out of the counter's reach: start $01 and stop $1E8 never match on a
+    // line past the OCS free-running lines 0-8. Whatever state the
+    // flip-flop holds at that write it keeps for the frame.
+    let rewrite = |hpos, offset, value| BeamRegisterWrite {
+        vpos: 0x10,
+        hpos,
+        offset,
+        value,
+        source: BeamWriteSource::Copper,
+    };
+    let events = [rewrite(0x08, 0x08E, 0x2C01), rewrite(0x0A, 0x090, 0x2CE8)];
+    let row0 = |frame_start_diwstop: u16| {
+        let start = ControlState {
+            diwstrt: 0x2C81,
+            diwstop: frame_start_diwstop,
+            ..ControlState::default()
+        };
+        let mut end = start;
+        for event in &events {
+            apply_diw_write(
+                &mut end.diwstrt,
+                &mut end.diwstop,
+                &mut end.diwhigh,
+                event.offset,
+                event.value,
+            );
+        }
+        let mut rows = Vec::new();
+        compute_h_window_rows_into(
+            &mut rows,
+            &[end],
+            &[Vec::new()],
+            PAL_VISIBLE_LINE0,
+            Some(PreVisibleWindow {
+                start,
+                events: &events,
+            }),
+        );
+        rows.remove(0)
+    };
+    // The frame starts with a reachable $1C1 stop, so every line up to the
+    // write ends with the flip-flop cleared: the window stays closed, even
+    // though vertical sync set it and the final values never clear it.
+    assert!(row0(0x2CC1).open_runs().is_empty());
+    // The frame starts with the unreachable $1D1 stop: the flip-flop set at
+    // vertical sync is never cleared, and the window stays open.
+    assert_eq!(row0(0x2CD1).open_runs(), &[(0, FB_WIDTH)]);
+}
+
+#[test]
 fn fine_window_edge_restores_border_on_the_closed_half_column() {
     let control = fine_window_control(AgnusRevision::AgaAlice, 0);
     let mut palette = Palette::from_ocs([0; 32]);
@@ -5972,6 +6024,147 @@ fn sprite_left_of_diwstrt_shows_while_window_flop_never_closes() {
 }
 
 #[test]
+fn sprite_collisions_left_of_diwstrt_keep_the_register_window_clip() {
+    // SPR0 and SPR2 overlap left of DIWSTRT (column 128) under DIWSTOP
+    // $1D1, which never matches: the window flip-flop carries open and
+    // SPR0 shows there. Collisions keep the DIWSTRT..DIWSTOP clip of the
+    // bus-side live detector, so CLXDAT does not depend on which path
+    // presented the frame; inside that range the same pair collides.
+    let row = 10;
+    let render = |hstart: i32| {
+        let mut state = RenderState {
+            dmacon: DMACON_DMAEN | DMACON_SPREN,
+            diwstrt: ((PAL_VISIBLE_LINE0 as u16) << 8) | (DIW_HSTART_FB0 as u16 + 64),
+            diwstop: (((PAL_VISIBLE_LINE0 + 128) as u16) << 8) | 0x00D1,
+            ..blank_state()
+        };
+        state.palette.write_ocs(17, 0x0F00);
+        state.palette.write_ocs(21, 0x00F0);
+        let base_palettes = [state.palette; FB_HEIGHT];
+        let palette_segments = vec![Vec::new(); FB_HEIGHT];
+        let base_controls = [ControlState::from_render_state(&state); FB_HEIGHT];
+        let control_segments = vec![Vec::new(); FB_HEIGHT];
+        let playfield_mask = vec![0u8; FB_PIXELS];
+        let mut collision_pixels = vec![CollisionPixel::default(); FB_PIXELS];
+        let mut fb = vec![rgb12_to_rgba8(0); FB_PIXELS];
+        let sprite = |sprite| CapturedSpriteLine {
+            sprite,
+            hstart,
+            hsub_70ns: false,
+            hsub_35ns: false,
+            beam_y: PAL_VISIBLE_LINE0 + row as i32,
+            data: 0x8000,
+            datb: 0,
+            attached: false,
+            data_ext: [0; 3],
+            datb_ext: [0; 3],
+            width_words: 1,
+        };
+        let clxdat = render_sprites(
+            &state,
+            &[0; 64],
+            &mut fb,
+            SpriteClip {
+                x_start: 0,
+                x_stop: FB_WIDTH,
+                y_start: 0,
+                y_stop: FB_HEIGHT,
+            },
+            &base_palettes,
+            &palette_segments,
+            &base_controls,
+            &control_segments,
+            &playfield_mask,
+            &mut collision_pixels,
+            [false; 8],
+            &[sprite(0), sprite(2)],
+            true,
+        );
+        let column = ((hstart - SPRITE_HSTART_FB0) * 2) as usize;
+        (fb[row * FB_WIDTH + column], clxdat)
+    };
+
+    let (pixel, clxdat) = render(SPRITE_HSTART_FB0);
+    assert_eq!(pixel, rgb12_to_rgba8(0x0F00));
+    assert_eq!(clxdat & 0x0200, 0);
+    let (pixel, clxdat) = render(SPRITE_HSTART_FB0 + 70);
+    assert_eq!(pixel, rgb12_to_rgba8(0x0F00));
+    assert_eq!(clxdat & 0x0200, 0x0200);
+}
+
+#[test]
+fn sprite_samples_on_the_closed_half_of_a_fine_window_edge_are_border() {
+    // Lisa's DIWHIGH H0 bits put each window edge one 35 ns sample inside
+    // its column: the window opens on the second half of column 62 and
+    // closes after the first half of column 702. On a 35 ns canvas a
+    // sprite pixel straddling either edge shows only the open sample. The
+    // row's display gate is open from the line start, as a manual BPL1DAT
+    // write leaves it on a line outside the vertical window.
+    let row = 10;
+    let border = rgb12_to_rgba8(0);
+    let red = rgb12_to_rgba8(0x0F00);
+    let mut state = RenderState {
+        agnus_revision: AgnusRevision::AgaAlice,
+        dmacon: DMACON_DMAEN | DMACON_SPREN,
+        diwstrt: 0x2C81,
+        diwstop: 0x2CC1,
+        diwhigh: DiwHigh::ecs_explicit(0x2000 | 0x0808),
+        ..blank_state()
+    };
+    state.palette.write_ocs(17, 0x0F00);
+    state.palette.write_ocs(21, 0x0F00);
+    let base_palettes = [state.palette; FB_HEIGHT];
+    let palette_segments = vec![Vec::new(); FB_HEIGHT];
+    let base_controls = [ControlState::from_render_state(&state); FB_HEIGHT];
+    let control_segments = vec![Vec::new(); FB_HEIGHT];
+    let playfield_mask = vec![0u8; FB_PIXELS];
+    let mut collision_pixels = vec![CollisionPixel::default(); FB_PIXELS];
+    let sprite = |sprite, column: i32, data| CapturedSpriteLine {
+        sprite,
+        hstart: SPRITE_HSTART_FB0 + column / 2,
+        hsub_70ns: false,
+        hsub_35ns: false,
+        beam_y: PAL_VISIBLE_LINE0 + row as i32,
+        data,
+        datb: 0,
+        attached: false,
+        data_ext: [0; 3],
+        datb_ext: [0; 3],
+        width_words: 1,
+    };
+    let fb = with_35ns_canvas(|| {
+        let mut fb = vec![border; FB_PIXELS * 2];
+        render_sprites(
+            &state,
+            &[0; 64],
+            &mut fb,
+            SpriteClip {
+                x_start: 0,
+                x_stop: FB_WIDTH,
+                y_start: 0,
+                y_stop: FB_HEIGHT,
+            },
+            &base_palettes,
+            &palette_segments,
+            &base_controls,
+            &control_segments,
+            &playfield_mask,
+            &mut collision_pixels,
+            [false; 8],
+            &[sprite(0, 62, 0x8000), sprite(2, 700, 0xC000)],
+            true,
+        );
+        fb
+    });
+    let line = &fb[row * FB_WIDTH * 2..(row + 1) * FB_WIDTH * 2];
+    // SPR0 covers columns 62-63: column 62's first sample is closed.
+    assert_eq!(&line[122..128], &[border, border, border, red, red, red]);
+    // SPR2 covers columns 700-703: column 702's second sample is closed,
+    // and so is column 703.
+    assert_eq!(&line[1402..1408], &[red, red, red, border, border, border]);
+}
+
+#[test]
 fn beam_timed_bplcon3_brdsprt_latches_until_ecsena_enables_effect() {
     // Window from column 160 to the standard $1C1 stop, so the sprite at
     // columns 16..48 is in the border (a stop past the counter's $1C7 wrap
@@ -10028,10 +10221,6 @@ fn sprite_collisions_use_beam_timed_clxcon_control() {
     let mut state = blank_state();
     state.dmacon = DMACON_DMAEN | DMACON_SPREN;
     state.clxcon = 0;
-    // The display window opens at column 0 (a row with a mid-line control
-    // write runs the window comparators, so it must be programmed).
-    state.diwstrt = ((PAL_VISIBLE_LINE0 as u16) << 8) | DIW_HSTART_FB0 as u16;
-    state.diwstop = (((PAL_VISIBLE_LINE0 + 128) as u16) << 8) | 0x00C1;
     state.palette.write_ocs(17, 0x0F00);
     let ram = vec![0; 64];
     let base_palettes = [state.palette; FB_HEIGHT];

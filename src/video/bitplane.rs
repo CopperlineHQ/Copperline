@@ -861,11 +861,69 @@ fn scan_h_window_line(
     recorder.finish();
 }
 
+/// The register history the horizontal window flip-flop runs through on
+/// the beam lines above the framebuffer.
+#[derive(Clone, Copy)]
+struct PreVisibleWindow<'a> {
+    /// Register state at the start of the frame.
+    start: ControlState,
+    /// The frame's register writes in beam order. The DIWSTRT, DIWSTOP and
+    /// DIWHIGH writes among them on lines above the framebuffer are
+    /// replayed at their beam positions.
+    events: &'a [BeamRegisterWrite],
+}
+
+/// Run the window flip-flop over the beam lines above the framebuffer,
+/// applying each DIWSTRT/DIWSTOP/DIWHIGH write there at its beam position.
+/// A stop that matches before the Copper moves both edges out of the
+/// counter's reach leaves the flip-flop closed for the frame; replaying
+/// the lines on the final values alone would carry the vertical-sync set
+/// state through instead.
+fn scan_pre_visible_h_window_lines(
+    flop: &mut bool,
+    is_ecs: bool,
+    pre_visible: PreVisibleWindow<'_>,
+    visible_line0: i32,
+) {
+    let mut control = pre_visible.start;
+    let mut writes = pre_visible
+        .events
+        .iter()
+        .filter(|event| matches!(event.offset & 0x01FE, 0x08E | 0x090 | 0x1E4))
+        .peekable();
+    let mut segments = Vec::new();
+    for beam_line in 0..visible_line0.max(0) {
+        let line_start = control;
+        segments.clear();
+        while let Some(event) = writes.next_if(|event| event.vpos as i32 <= beam_line) {
+            apply_diw_write(
+                &mut control.diwstrt,
+                &mut control.diwstop,
+                &mut control.diwhigh,
+                event.offset & 0x01FE,
+                event.value,
+            );
+            // The register-domain x a write on a framebuffer row gets.
+            let x = beam_to_framebuffer_x_unclamped(event.hpos).clamp(0, FB_WIDTH as i32);
+            segments.push(ControlSegment {
+                x: x as usize,
+                control,
+            });
+        }
+        scan_h_window_line(flop, beam_line, is_ecs, line_start, &segments, None);
+    }
+}
+
+/// Each framebuffer row's horizontal window from the comparator model.
+/// `pre_visible` carries the frame's register history above the
+/// framebuffer; without it (unit fixtures) those lines run on row 0's
+/// values, which already include every write made there.
 fn compute_h_window_rows_into(
     out: &mut Vec<HWindowRow>,
     base_controls: &[ControlState],
     control_segments: &[Vec<ControlSegment>],
     visible_line0: i32,
+    pre_visible: Option<PreVisibleWindow<'_>>,
 ) {
     let rows = base_controls.len();
     out.resize_with(rows, HWindowRow::default);
@@ -878,12 +936,17 @@ fn compute_h_window_rows_into(
     }
     let is_ecs = base_controls[0].agnus_revision.is_ecs();
     // Vertical sync leaves the flip-flop set (vAmiga vsyncHandler). The
-    // pre-visible lines then run with the frame-start values: register
-    // writes before the visible window are already folded into row 0's
-    // base control.
+    // lines above the framebuffer then carry it to row 0.
     let mut flop = true;
-    for beam_line in 0..visible_line0.max(0) {
-        scan_h_window_line(&mut flop, beam_line, is_ecs, base_controls[0], &[], None);
+    match pre_visible {
+        Some(pre_visible) => {
+            scan_pre_visible_h_window_lines(&mut flop, is_ecs, pre_visible, visible_line0);
+        }
+        None => {
+            for beam_line in 0..visible_line0.max(0) {
+                scan_h_window_line(&mut flop, beam_line, is_ecs, base_controls[0], &[], None);
+            }
+        }
     }
     for y in 0..rows {
         let beam_line = visible_line0 + y as i32;
@@ -912,7 +975,13 @@ fn compute_h_window_rows(
     visible_line0: i32,
 ) -> Vec<HWindowRow> {
     let mut rows = Vec::new();
-    compute_h_window_rows_into(&mut rows, base_controls, control_segments, visible_line0);
+    compute_h_window_rows_into(
+        &mut rows,
+        base_controls,
+        control_segments,
+        visible_line0,
+        None,
+    );
     rows
 }
 
@@ -4097,6 +4166,33 @@ impl<'a> TimedChipRam<'a> {
     }
 }
 
+/// A DIWSTRT, DIWSTOP or DIWHIGH write. Writing DIWSTRT/DIWSTOP re-arms the
+/// OCS-implicit high bits: an ECS DIWHIGH value only applies until the next
+/// DIWSTRT/DIWSTOP write (the Agnus side clears its diwhigh_written flag
+/// here for the same reason). Without this, a stale DIWHIGH (e.g. $00FF,
+/// pushing V-start off-screen) keeps the display window empty even after
+/// the window is reprogrammed.
+fn apply_diw_write(
+    diwstrt: &mut u16,
+    diwstop: &mut u16,
+    diwhigh: &mut DiwHigh,
+    off: u16,
+    val: u16,
+) {
+    match off {
+        0x08E => {
+            *diwstrt = val;
+            *diwhigh = DiwHigh::ocs_implicit();
+        }
+        0x090 => {
+            *diwstop = val;
+            *diwhigh = DiwHigh::ocs_implicit();
+        }
+        0x1E4 => *diwhigh = DiwHigh::ecs_explicit(val),
+        _ => {}
+    }
+}
+
 fn apply_move(state: &mut RenderState, off: u16, val: u16) {
     match off {
         0x100 => state.bplcon0 = val,
@@ -4113,20 +4209,13 @@ fn apply_move(state: &mut RenderState, off: u16, val: u16) {
             state.clxcon2 = 0;
         }
         0x10E => state.clxcon2 = val & 0x0FFF,
-        // Writing DIWSTRT/DIWSTOP re-arms the OCS-implicit high bits: an ECS
-        // DIWHIGH value only applies until the next DIWSTRT/DIWSTOP write (the
-        // Agnus side clears its diwhigh_written flag here for the same reason).
-        // Without this, a stale DIWHIGH (e.g. $00FF, pushing V-start off-screen)
-        // keeps the display window empty even after the window is reprogrammed.
-        0x08E => {
-            state.diwstrt = val;
-            state.diwhigh = DiwHigh::ocs_implicit();
-        }
-        0x090 => {
-            state.diwstop = val;
-            state.diwhigh = DiwHigh::ocs_implicit();
-        }
-        0x1E4 => state.diwhigh = DiwHigh::ecs_explicit(val),
+        0x08E | 0x090 | 0x1E4 => apply_diw_write(
+            &mut state.diwstrt,
+            &mut state.diwstop,
+            &mut state.diwhigh,
+            off,
+            val,
+        ),
         0x092 => state.ddfstrt = val,
         0x094 => state.ddfstop = val,
         0x096 => {
@@ -5882,6 +5971,10 @@ fn render_from_input_with_scratch(
         &base_controls,
         &control_segments,
         visible_line0,
+        Some(PreVisibleWindow {
+            start: frame_start_control,
+            events: render_events,
+        }),
     );
     fill_background_with_visible_line0(
         fb,
