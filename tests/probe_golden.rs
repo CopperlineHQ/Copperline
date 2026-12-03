@@ -920,6 +920,11 @@ probe_tests! {
     // line; a write past HSTART cannot recall it (the Hybris panel
     // stray-dash regression class, issue #278). vAmiga-verified.
     golden_sprprobe_disarm => probe("sprprobe-disarm", "sprprobe-disarm.bin", 16.0);
+    // Sprites answer to the horizontal DIW flip-flop, not the DIWSTRT..
+    // DIWSTOP range: under an unreachable DIWSTOP the window carries open
+    // and a sprite left of DIWSTRT shows; once DIWSTOP closes it each line,
+    // the same sprite is border (issue #1037). vAmiga-verified.
+    golden_sprprobe_diwcarry => probe("sprprobe-diwcarry", "sprprobe-diwcarry.bin", 16.0);
     // The vertical display window is a set/reset flop: DIWSTOP rewrites
     // behind a closed flop never re-open it, a set/reset tie resets, and
     // an unreachable DIWSTOP holds the window open only to the frame's

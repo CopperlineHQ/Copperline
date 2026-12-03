@@ -925,7 +925,14 @@ fetched line vanishes -- including when a later same-line SPRxPOS write
 repositions it -- while a CTL write past HSTART leaves the bar intact; the
 interventions write the channel's own control words, so the disarm is the
 only variable. The Hybris status-panel stray-dash class, issue #278;
-vAmiga-verified byte-for-byte), and
+vAmiga-verified byte-for-byte),
+`sprprobe-diwcarry` (sprites clip by the horizontal DIW flip-flop, not
+the DIWSTRT..DIWSTOP range: a manual sprite bar left of DIWSTRT H $C8
+shows over the white playfield while DIWSTOP H $1E8, past the counter's
+$1C7 wrap, holds the window open across lines, and turns to red border
+from the line where the Copper writes a reachable DIWSTOP H $1C1; a
+second bar inside the window stays throughout. Issue #1037;
+vAmiga-verified on OCS and ECS), and
 `sprprobe-dpfpri` (dual-playfield sprite priority: four sprite bars, one
 per pair, cross a playfield whose 4-px columns cycle background / PF1-only
 / PF2-only / both-opaque while the Copper steps BPLCON2 through seven

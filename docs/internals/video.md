@@ -297,19 +297,23 @@ state, not the comparator alone: a row that enters open, closes at a
 reachable HSTOP left of HSTART, and reopens at the anchor still reveals
 the carried-in run's data, with only the closed gap masked as border.
 Rows that enter the framebuffer closed keep the DIWSTRT anchor as the
-paint start, so ordinary windows clip exactly as before. (Sprites still
-clip by the register-derived window rather than the flip-flop -- a
-remaining gap.) Sprites answer to the same two-part gate as the playfield:
-the horizontal DIW window AND the line's first BPL1DAT load, so a sprite
+paint start, so ordinary windows clip exactly as before. Sprites follow
+the same flip-flop: on a row that entered open, a sprite left of the
+DIWSTRT position shows, and only the flip-flop's closed intervals hide it
+(`timing-test/sprprobe-diwcarry.asm`, vAmiga-verified; Noodle Box's
+sprite text at H $85 under DIWSTRT $2CC1 / DIWSTOP $2CD1, issue #1037).
+Sprites answer to the same two-part gate as the playfield:
+the horizontal DIW flip-flop AND the line's first BPL1DAT load, so a sprite
 between DIWSTRT and the first fetched word of a late-DDF line stays hidden
 and a sprite on a line with no BPL1DAT load is not shown. The vAmigaTS
 `Denise/Sprites/clip/diwclip1..8` photos show it on all three Denise
 generations (A500 with OCS Denise, A500+, A1200): the sprite bar's left
 edge holds at the first data pixel while DIWSTRT sweeps left of it, and
 the knee moves with DDFSTRT. The renderer's sprite clip uses the same
-per-line gate column as the border repaint above. The bus-side live
-collision detector still opens the gate of a DMA line at DIWSTRT -- a
-remaining gap. Horizontal DIW clipping applies to sprites unless AGA
+per-line gate column and flip-flop runs as the border repaint above. The
+bus-side live collision detector still opens the gate of a DMA line at
+DIWSTRT and clips sprites to the register-derived DIWSTRT..DIWSTOP range
+rather than the flip-flop -- remaining gaps. Horizontal DIW clipping applies to sprites unless AGA
 border sprites are enabled by BPLCON3.BRDSPRT; if BPLCON3.BRDRBLNK is
 asserted, the border-sprite bypass is suppressed along with the blanked
 border.

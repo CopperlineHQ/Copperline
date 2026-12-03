@@ -3444,7 +3444,14 @@ fn aga_shres_sprite_priority_and_underlay_are_resolved_per_35ns_half() {
             &palette_segments,
             &base_controls,
             &control_segments,
-            &sprite_display_enabled_from_line_start(),
+            SpriteDisplayGate {
+                display_enable_x_by_y: &sprite_display_enabled_from_line_start(),
+                h_window_rows: &compute_h_window_rows(
+                    &base_controls,
+                    &control_segments,
+                    PAL_VISIBLE_LINE0,
+                ),
+            },
             &playfield_mask,
             &mut sprite_subpixels,
             &mut collision_pixels,
@@ -3652,10 +3659,14 @@ fn aga_sprite_colour_bank_switches_one_35ns_sample_into_its_column() {
     // sprite colour lookup one 35 ns sample after the framebuffer column it
     // is placed at, so the left half of that column still shows the old
     // bank. A sprite two lo-res pixels wide straddles a switch at column 6.
+    // The display window opens at column 0 (a row with a mid-line control
+    // write runs the window comparators, so it must be programmed).
     let mut state = RenderState {
         agnus_revision: AgnusRevision::AgaAlice,
         dmacon: DMACON_DMAEN | DMACON_SPREN,
         bplcon4: 0x0011,
+        diwstrt: ((PAL_VISIBLE_LINE0 as u16) << 8) | DIW_HSTART_FB0 as u16,
+        diwstop: (((PAL_VISIBLE_LINE0 + 128) as u16) << 8) | 0x00C1,
         ..blank_state()
     };
     state.palette.write_ocs(17, 0x0F00);
@@ -5891,14 +5902,86 @@ fn bplcon3_brdsprt_requires_ecsena_for_border_sprites() {
     assert_eq!(fb[1], rgb12_to_rgba8(0));
 }
 
+/// Denise clips normal sprites with the horizontal window flip-flop, not
+/// with the DIWSTRT..DIWSTOP span. An OCS/ECS DIWSTOP whose horizontal
+/// stop ($1D1) lies past the comparator counter's last position never
+/// closes the flip-flop, so it stays open across the line wrap and every
+/// following line shows sprites left of DIWSTRT, as it shows the playfield
+/// there (issue #1037: a demo's sprite text at H $85 under DIWSTRT $2CC1,
+/// DIWSTOP $2CD1). The same sprite under a DIWSTOP that matches stays
+/// clipped at DIWSTRT.
+#[test]
+fn sprite_left_of_diwstrt_shows_while_window_flop_never_closes() {
+    let row = 10;
+    let render = |diwstop_h: u16| {
+        let mut state = RenderState {
+            dmacon: DMACON_DMAEN | DMACON_SPREN,
+            diwstrt: ((PAL_VISIBLE_LINE0 as u16) << 8) | (DIW_HSTART_FB0 as u16 + 64),
+            diwstop: (((PAL_VISIBLE_LINE0 + 128) as u16) << 8) | diwstop_h,
+            ..blank_state()
+        };
+        state.palette.write_ocs(17, 0x0F00);
+        let base_palettes = [state.palette; FB_HEIGHT];
+        let palette_segments = vec![Vec::new(); FB_HEIGHT];
+        let base_controls = [ControlState::from_render_state(&state); FB_HEIGHT];
+        let control_segments = vec![Vec::new(); FB_HEIGHT];
+        let playfield_mask = vec![0u8; FB_PIXELS];
+        let mut collision_pixels = vec![CollisionPixel::default(); FB_PIXELS];
+        let mut fb = vec![rgb12_to_rgba8(0); FB_PIXELS];
+        let captured = [CapturedSpriteLine {
+            sprite: 0,
+            hstart: SPRITE_HSTART_FB0,
+            hsub_70ns: false,
+            hsub_35ns: false,
+            beam_y: PAL_VISIBLE_LINE0 + row as i32,
+            data: 0x8000,
+            datb: 0,
+            attached: false,
+            data_ext: [0; 3],
+            datb_ext: [0; 3],
+            width_words: 1,
+        }];
+        render_sprites(
+            &state,
+            &[0; 64],
+            &mut fb,
+            SpriteClip {
+                x_start: 0,
+                x_stop: FB_WIDTH,
+                y_start: 0,
+                y_stop: FB_HEIGHT,
+            },
+            &base_palettes,
+            &palette_segments,
+            &base_controls,
+            &control_segments,
+            &playfield_mask,
+            &mut collision_pixels,
+            [false; 8],
+            &captured,
+            true,
+        );
+        fb[row * FB_WIDTH]
+    };
+
+    // $D1 is horizontal stop $1D1: never reached, the window stays open.
+    assert_eq!(render(0xD1), rgb12_to_rgba8(0x0F00));
+    // $C1 is horizontal stop $1C1: the window closes each line and reopens
+    // at DIWSTRT, right of the sprite.
+    assert_eq!(render(0xC1), rgb12_to_rgba8(0));
+}
+
 #[test]
 fn beam_timed_bplcon3_brdsprt_latches_until_ecsena_enables_effect() {
+    // Window from column 160 to the standard $1C1 stop, so the sprite at
+    // columns 16..48 is in the border (a stop past the counter's $1C7 wrap
+    // would hold the window open across lines instead).
     let mut state = RenderState {
         dmacon: DMACON_DMAEN | DMACON_SPREN,
         bplcon0: 0,
         bplcon3: 0,
         diwstrt: ((PAL_VISIBLE_LINE0 as u16) << 8) | (DIW_HSTART_FB0 as u16 + 80),
-        diwstop: (((PAL_VISIBLE_LINE0 + 128) as u16) << 8) | (DIW_HSTART_FB0 as u16 + 120),
+        diwstop: (((PAL_VISIBLE_LINE0 + 128) as u16) << 8) | 0x00C1,
         ..blank_state()
     };
     state.palette.write_ocs(17, 0x0F00);
@@ -5977,9 +6060,16 @@ fn beam_timed_bplcon3_brdsprt_latches_until_ecsena_enables_effect() {
 
 #[test]
 fn sprites_use_beam_timed_display_window_control() {
+    // A DIWSTRT write that reaches the window comparator before the counter
+    // matches the old start moves where the flip-flop opens, for sprites as
+    // for the playfield. Control segments sit in the register domain,
+    // BITPLANE_CONTROL_PIPELINE_FB columns ahead of the comparators (see
+    // diw_segment_effect_tick), so this write takes effect at column 4:
+    // ahead of the old start (column 8), which then never matches, and
+    // behind the new one (column 16), where the window opens.
     let mut state = blank_state();
     state.dmacon = DMACON_DMAEN | DMACON_SPREN;
-    state.diwstrt = ((PAL_VISIBLE_LINE0 as u16) << 8) | DIW_HSTART_FB0 as u16;
+    state.diwstrt = ((PAL_VISIBLE_LINE0 as u16) << 8) | (DIW_HSTART_FB0 as u16 + 4);
     state.diwstop = (((PAL_VISIBLE_LINE0 + 1) as u16) << 8) | 0x00C1;
     state.palette.write_ocs(17, 0x0F00);
     let ram = vec![0; 64];
@@ -5989,9 +6079,9 @@ fn sprites_use_beam_timed_display_window_control() {
     let base_controls = [base_control; FB_HEIGHT];
     let mut control_segments = vec![Vec::new(); FB_HEIGHT];
     let mut later_control = base_control;
-    later_control.diwstrt = ((PAL_VISIBLE_LINE0 as u16) << 8) | (DIW_HSTART_FB0 as u16 + 2);
+    later_control.diwstrt = ((PAL_VISIBLE_LINE0 as u16) << 8) | (DIW_HSTART_FB0 as u16 + 8);
     control_segments[0].push(ControlSegment {
-        x: 2,
+        x: BITPLANE_CONTROL_PIPELINE_FB,
         control: later_control,
     });
     let playfield_mask = vec![0u8; FB_PIXELS];
@@ -6003,7 +6093,7 @@ fn sprites_use_beam_timed_display_window_control() {
         hsub_70ns: false,
         hsub_35ns: false,
         beam_y: PAL_VISIBLE_LINE0,
-        data: 0xC000,
+        data: 0xFFFF,
         datb: 0,
         attached: false,
         data_ext: [0; 3],
@@ -6032,10 +6122,12 @@ fn sprites_use_beam_timed_display_window_control() {
         true,
     );
 
-    assert_eq!(fb[0], rgb12_to_rgba8(0x0F00));
-    assert_eq!(fb[1], rgb12_to_rgba8(0x0F00));
-    assert_eq!(fb[2], rgb12_to_rgba8(0));
-    assert_eq!(fb[3], rgb12_to_rgba8(0));
+    // The old start's columns stay border; the window opens at column 16.
+    assert_eq!(fb[7], rgb12_to_rgba8(0));
+    assert_eq!(fb[8], rgb12_to_rgba8(0));
+    assert_eq!(fb[15], rgb12_to_rgba8(0));
+    assert_eq!(fb[16], rgb12_to_rgba8(0x0F00));
+    assert_eq!(fb[31], rgb12_to_rgba8(0x0F00));
 }
 
 #[test]
@@ -9936,6 +10028,10 @@ fn sprite_collisions_use_beam_timed_clxcon_control() {
     let mut state = blank_state();
     state.dmacon = DMACON_DMAEN | DMACON_SPREN;
     state.clxcon = 0;
+    // The display window opens at column 0 (a row with a mid-line control
+    // write runs the window comparators, so it must be programmed).
+    state.diwstrt = ((PAL_VISIBLE_LINE0 as u16) << 8) | DIW_HSTART_FB0 as u16;
+    state.diwstop = (((PAL_VISIBLE_LINE0 + 128) as u16) << 8) | 0x00C1;
     state.palette.write_ocs(17, 0x0F00);
     let ram = vec![0; 64];
     let base_palettes = [state.palette; FB_HEIGHT];

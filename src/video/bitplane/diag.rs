@@ -433,7 +433,7 @@ pub(super) fn maybe_log_sprite_pixel_samples(
     palette_segments: &[Vec<PaletteSegment>],
     base_controls: &[ControlState],
     control_segments: &[Vec<ControlSegment>],
-    sprite_display_enable_x_by_y: &[Option<usize>],
+    display_gate: SpriteDisplayGate<'_>,
     playfield_mask: &[u8],
     visible_line0: i32,
 ) {
@@ -472,7 +472,7 @@ pub(super) fn maybe_log_sprite_pixel_samples(
         let fb_idx = y * FB_WIDTH + x;
         let pf_mask = playfield_mask[fb_idx];
         let final_rgb = rgba8_to_rgb24(fb[fb_idx]);
-        let display_enable_x = sprite_display_enable_x_for_y(sprite_display_enable_x_by_y, y);
+        let display_enable_x = display_gate.display_enable_x(y);
         for pair in 0..4 {
             let even_sprite = pair * 2;
             let odd_sprite = even_sprite + 1;
@@ -502,13 +502,7 @@ pub(super) fn maybe_log_sprite_pixel_samples(
                 }
                 let color_idx = sprite_color_entry(control, even_sprite, idx, true);
                 let priority = sprite_has_priority(even_sprite, pf_mask, control);
-                let display = sprite_pixel_inside_display_window(
-                    control,
-                    y,
-                    x,
-                    visible_line0,
-                    display_enable_x,
-                );
+                let display = display_gate.open_at(control, y, x);
                 log::info!(
                     "sprite-pixel y={} x={} pair{} att idx={:#04X} color={} rgb={:#08X} final={:#08X} pf_mask={:#04X} priority={} display={} enable_x={:?} DIW={:#06X}/{:#06X} BPLCON2={:#06X} BPLCON3={:#06X} BPLCON4={:#06X}",
                     spec.beam_y,
@@ -543,13 +537,7 @@ pub(super) fn maybe_log_sprite_pixel_samples(
                     }
                     let color_idx = sprite_color_entry(control, sprite, idx, false);
                     let priority = sprite_has_priority(sprite, pf_mask, control);
-                    let display = sprite_pixel_inside_display_window(
-                        control,
-                        y,
-                        x,
-                        visible_line0,
-                        display_enable_x,
-                    );
+                    let display = display_gate.open_at(control, y, x);
                     log::info!(
                         "sprite-pixel y={} x={} s{} idx={:#04X} color={} rgb={:#08X} final={:#08X} pf_mask={:#04X} priority={} display={} enable_x={:?} DIW={:#06X}/{:#06X} BPLCON2={:#06X} BPLCON3={:#06X} BPLCON4={:#06X}",
                         spec.beam_y,

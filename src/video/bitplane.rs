@@ -6466,6 +6466,10 @@ fn render_from_input_with_scratch(
         visible_line0,
         rows,
     );
+    let sprite_display_gate = SpriteDisplayGate {
+        display_enable_x_by_y: &display_gate_x_by_line,
+        h_window_rows: &h_window_rows,
+    };
     let sprite_started = render_timing_start();
     let mut sprite_group_mask = std::mem::take(&mut scratch.sprite_group_mask);
     let mut sprite_lines = std::mem::take(&mut scratch.sprite_lines);
@@ -6484,7 +6488,7 @@ fn render_from_input_with_scratch(
         &palette_segments,
         &base_controls,
         &control_segments,
-        &display_gate_x_by_line,
+        sprite_display_gate,
         &playfield_mask,
         &mut sprite_subpixels,
         &mut collision_pixels,
@@ -6517,7 +6521,7 @@ fn render_from_input_with_scratch(
         &palette_segments,
         &base_controls,
         &control_segments,
-        &display_gate_x_by_line,
+        sprite_display_gate,
         &playfield_mask,
         visible_line0,
     );
