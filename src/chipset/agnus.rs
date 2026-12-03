@@ -234,6 +234,21 @@ impl VideoStandard {
     }
 }
 
+/// Whether a blank window wholly covers a sync pulse. The blank asserts
+/// at its first position and clears at its second, wrapping through the
+/// line (or frame) origin when the first is not below the second; the
+/// pulse is a plain `strt < stop` interval in the same units. A mode's
+/// retrace blank encloses its sync pulse (the porches either side), which
+/// is what tells it from a blank placed anywhere else on the scan.
+pub(crate) fn blank_window_encloses(blank: (u32, u32), sync: (u32, u32)) -> bool {
+    let ((strt, stop), (sync_strt, sync_stop)) = (blank, sync);
+    if strt < stop {
+        strt <= sync_strt && sync_stop <= stop
+    } else {
+        sync_strt >= strt || sync_stop <= stop
+    }
+}
+
 /// Overlap of two horizontal windows on a line of `line_cck` colour
 /// clocks. Each window asserts at its first position and clears at its
 /// second, wrapping through the line origin when the first is not below
@@ -1170,13 +1185,28 @@ impl Agnus {
     /// fixed-geometry (non-VARBEAMEN) frames.
     pub fn programmable_visible_window(&self) -> Option<(u32, u32)> {
         let frame_lines = self.programmable_frame_lines()?;
-        let Some((vbstrt, vbstop)) = self.programmable_vertical_blank() else {
-            return Some((0, frame_lines));
-        };
+        Some(
+            self.programmable_unblanked_window()
+                .unwrap_or((0, frame_lines)),
+        )
+    }
+
+    /// The part of [`Self::programmable_visible_window`] a programmed
+    /// vertical blank defines: (VBSTOP, lines to VBSTRT), or None when the
+    /// frame is not VARBEAMEN, VARVBEN is off, the window is degenerate,
+    /// or the blank never clears inside the frame (then the whole frame
+    /// is visible rather than none of it).
+    pub fn programmable_unblanked_window(&self) -> Option<(u32, u32)> {
+        self.programmable_unblanked_window_for(self.programmable_frame_lines()?)
+    }
+
+    /// [`Self::programmable_unblanked_window`] for a field of
+    /// `frame_lines` lines under the programmed blank, so the two fields
+    /// of an interlaced scan can be compared whichever one is current.
+    pub fn programmable_unblanked_window_for(&self, frame_lines: u32) -> Option<(u32, u32)> {
+        let (vbstrt, vbstop) = self.programmable_vertical_blank()?;
         if vbstop >= frame_lines {
-            // Blank never clears inside the frame; treat as no usable
-            // programmable blank rather than an empty display.
-            return Some((0, frame_lines));
+            return None;
         }
         let lines = if vbstrt > vbstop {
             vbstrt - vbstop
@@ -1885,6 +1915,25 @@ mod tests {
         assert_eq!(overlap((200, 20), (210, 10), 227), Some((210, 10)));
         // Two pieces: the longer one is reported.
         assert_eq!(overlap((200, 100), (90, 205), 227), Some((90, 100)));
+    }
+
+    #[test]
+    fn blank_window_encloses_follows_wraps_through_the_origin() {
+        use super::blank_window_encloses as encloses;
+
+        // The AmigaOS DblNTSC retrace blank and its sync pulse.
+        assert!(encloses((1, 33), (11, 21)));
+        assert!(encloses((1, 33), (1, 33)));
+        assert!(!encloses((1, 33), (0, 21)));
+        assert!(!encloses((1, 33), (11, 34)));
+        // A blank wrapping through the origin covers a pulse on either side.
+        assert!(encloses((478, 22), (7, 14)));
+        assert!(encloses((120, 10), (122, 125)));
+        assert!(!encloses((120, 10), (5, 15)));
+        // A pulse spanning the unblanked middle is not covered.
+        assert!(!encloses((120, 10), (5, 125)));
+        // A slit elsewhere on the line.
+        assert!(!encloses((771, 773), (88, 168)));
     }
 
     #[test]

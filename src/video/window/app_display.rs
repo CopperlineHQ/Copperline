@@ -646,8 +646,8 @@ impl App {
     /// opening (and keeps the tv canvas, so there is no per-axis draw to
     /// make), and RTG board frames present their own geometry. A
     /// programmable (multisync) scan crops like a standard one -- its
-    /// envelope arrives mapped through the scan's own sync-anchored
-    /// window -- but takes the uniform multiple rather than the per-axis
+    /// envelope arrives mapped through the scan's own glass window --
+    /// but takes the uniform multiple rather than the per-axis
     /// glass shape. The CRT presets compose: the pass re-draws whatever
     /// rect the layout shows.
     ///
