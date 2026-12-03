@@ -1131,11 +1131,11 @@ pub struct Bus {
     /// vs ECS/AGA VARBEAMEN programmable scan); see `FrameGeometry`.
     current_frame_geometry: FrameGeometry,
     last_frame_geometry: FrameGeometry,
-    /// Sync-anchored presentation window latched at the frame wrap with the
+    /// Presentation glass window latched at the frame wrap with the
     /// geometry, so the presented frame never mixes its latched geometry
-    /// with sync registers rewritten after the wrap. A pure presentation
-    /// cache: never serialized (restored None and recomputed after a state
-    /// load, like `FrameGeometry::frame_lines`).
+    /// with blank or sync registers rewritten after the wrap. A pure
+    /// presentation cache: never serialized (restored None and recomputed
+    /// after a state load, like `FrameGeometry::frame_lines`).
     #[serde(skip)]
     current_frame_presentation_h_window: Option<(i32, u32)>,
     #[serde(skip)]
@@ -9367,12 +9367,17 @@ impl Bus {
     /// Display geometry of the frame the renderer is about to draw
     /// (the completed frame once one exists, like `frame_render_base`).
     /// The horizontal glass window for presenting a programmable scan, as
-    /// (source x, width) in framebuffer pixels: a multisync monitor
-    /// anchors its visible raster at the horizontal sync pulse, showing
-    /// the line from the sync trailing edge to the next pulse. The
-    /// captured aperture starts 31 colour clocks into the line (fb x = 0
-    /// sits at Denise tick 62), so the sync-anchored window's origin can
-    /// be negative. None on standard frames or when the mode leaves sync
+    /// (source x, width) in framebuffer pixels: the part of the line a
+    /// multisync monitor shows across its glass. When the picture takes a
+    /// programmed horizontal blank around the programmed sync pulse, that
+    /// is the unblanked span, HBSTOP to the next HBSTRT: the mode's own
+    /// statement of its active line, which is what a monitor is adjusted
+    /// to fill (the porches, sync and retrace all lie inside the blank).
+    /// Without one the monitor's raster is anchored at the sync pulse
+    /// instead, showing the line from the sync trailing edge to the next
+    /// pulse. The captured aperture starts 31 colour clocks into the line
+    /// (fb x = 0 sits at Denise tick 62), so the window's origin can be
+    /// negative. None on standard frames or when the mode leaves sync
     /// unprogrammed (the presentation then falls back to the time-linear
     /// whole-line map).
     pub fn frame_presentation_h_window(&self) -> Option<(i32, u32)> {
@@ -9383,16 +9388,45 @@ impl Bus {
         }
     }
 
-    /// Compute the window from the live Agnus sync latches and the
+    /// Compute the window from the live blank and sync latches and the
     /// just-latched frame geometry; called at the frame wrap (and after a
     /// state load) so presentation always sees a consistent snapshot.
     pub(crate) fn compute_presentation_h_window(&self) -> Option<(i32, u32)> {
         const CAPTURE_APERTURE_START_CCK: i32 = 31;
+        // 35 ns ticks per colour clock, and per framebuffer pixel.
+        const TICKS_PER_CCK: u32 = 8;
+        const TICKS_PER_PIXEL: i32 = 2;
         let geometry = self.current_frame_geometry;
         if !geometry.programmable {
             return None;
         }
         let (hsstrt, hsstop) = self.agnus.programmable_hsync_window()?;
+        let line_ticks = geometry.line_cck * TICKS_PER_CCK;
+        // Only a blank that encloses the sync pulse is the retrace
+        // interval; one elsewhere on the line is a slit in the picture,
+        // and the monitor stays anchored at the sync.
+        if let Some((hbstrt, hbstop)) = self.display_horizontal_blank().filter(|&blank| {
+            blank.0 < line_ticks
+                && blank.1 < line_ticks
+                && crate::chipset::agnus::blank_window_encloses(
+                    blank,
+                    (hsstrt * TICKS_PER_CCK, hsstop * TICKS_PER_CCK),
+                )
+        }) {
+            // The blank asserts at HBSTRT and clears at HBSTOP, wrapping
+            // through the line start when it starts after it stops.
+            let unblanked = if hbstrt > hbstop {
+                hbstrt - hbstop
+            } else {
+                line_ticks - (hbstop - hbstrt)
+            };
+            let width = unblanked as i32 / TICKS_PER_PIXEL;
+            if width > 0 {
+                let src_x0 = (hbstop as i32 - CAPTURE_APERTURE_START_CCK * TICKS_PER_CCK as i32)
+                    .div_euclid(TICKS_PER_PIXEL);
+                return Some((src_x0, width as u32));
+            }
+        }
         let sync_len = hsstop - hsstrt;
         let visible_cck = geometry.line_cck.saturating_sub(sync_len).max(1);
         let src_x0 = (hsstop as i32 - CAPTURE_APERTURE_START_CCK) * 4;
@@ -9400,14 +9434,18 @@ impl Bus {
     }
 
     /// The vertical glass window for presenting a programmable scan, as
-    /// (captured rows above the glass top negated, glass rows): a multisync
-    /// monitor locks its vertical deflection to the programmed sync pulse,
-    /// so the glass covers the frame from the sync trailing edge to the
-    /// next pulse and the picture sits where the mode's own porches place
-    /// it. The offset is the captured window's first line relative to
-    /// VSSTOP. None on standard frames or when the mode leaves vertical
-    /// sync unprogrammed (the presentation then keeps stretching the
-    /// captured rows over the full glass height).
+    /// (captured rows above the glass top negated, glass rows): the lines a
+    /// multisync monitor shows down its glass. Under a programmed vertical
+    /// blank (VARVBEN) around the programmed sync pulse the captured field
+    /// is already the unblanked window, VBSTOP to VBSTRT, and that is the
+    /// glass, like the horizontal unblanked span. Without one the
+    /// monitor's vertical deflection is locked to the sync pulse, so the
+    /// glass covers the frame from the sync trailing edge to the next pulse
+    /// and the picture sits where the mode's own porches place it; the
+    /// offset is then the captured window's first line relative to VSSTOP.
+    /// None on standard frames or when the mode leaves vertical sync
+    /// unprogrammed (the presentation then keeps stretching the captured
+    /// rows over the full glass height).
     pub fn frame_presentation_v_window(&self) -> Option<(i32, u32)> {
         if self.last_frame_render_base.is_some() {
             self.last_frame_presentation_v_window
@@ -9423,15 +9461,33 @@ impl Bus {
         if !geometry.programmable {
             return None;
         }
-        let (vsstrt, vsstop) = self.agnus.programmable_vsync_window()?;
-        let sync_len = vsstop - vsstrt;
         // The long field of an interlaced programmable scan runs one line
-        // past the short one. Both fields are given the short field's
-        // glass, so they present the same rows and weave; the line the
-        // long field adds is its last, where the vertical blank already is.
+        // past the short one. Both fields of a laced scan are given the
+        // same glass, so they present the same rows and weave.
         let field_lines = geometry
             .frame_lines
             .saturating_sub(u32::from(geometry.lace && self.agnus.lof));
+        let (vsstrt, vsstop) = self.agnus.programmable_vsync_window()?;
+        // Under a blank that encloses the sync pulse, as for the horizontal
+        // glass, the captured field is the glass. An unblanked window that
+        // wraps through the frame top (VBSTRT before VBSTOP) takes in the
+        // long field's extra last line: the glass takes the long field's
+        // rows, and the short field, a line shorter, leaves its last glass
+        // row blank.
+        let long_field_lines = field_lines + u32::from(geometry.lace);
+        if let Some((_, lines)) = self
+            .agnus
+            .programmable_vertical_blank()
+            .filter(|&blank| crate::chipset::agnus::blank_window_encloses(blank, (vsstrt, vsstop)))
+            .and_then(|_| self.agnus.programmable_unblanked_window())
+            .and_then(|_| {
+                self.agnus
+                    .programmable_unblanked_window_for(long_field_lines)
+            })
+        {
+            return Some((0, lines));
+        }
+        let sync_len = vsstop - vsstrt;
         let glass_lines = field_lines.saturating_sub(sync_len).max(1);
         let offset = geometry.visible_start_vpos as i32 - vsstop as i32;
         Some((offset, glass_lines))

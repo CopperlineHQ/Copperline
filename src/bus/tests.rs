@@ -20,14 +20,14 @@ use super::{
     PortDevice, RenderRegisterSnapshot, SpriteControlRegisterWrite,
     BLITTER_SLOWDOWN_CPU_MISS_LIMIT, BLTCON0_USE_A, BLTCON0_USE_B, BLTCON0_USE_C, BLTCON0_USE_D,
     BLTCON1_DOFF, BLTCON1_LINE, BPLCON0_ECSENA, BPLCON3_BRDRBLNK, BPLCON3_BRDSPRT,
-    BPLCON3_SPRES_HIRES, BPLCON3_SPRES_SHRES, BUS_EVENT_BLIT_FINAL_D, BUS_EVENT_CIAA_IRQ,
-    BUS_EVENT_COPPER_WAKE, BUS_EVENT_DDFSTRT, BUS_EVENT_INTREQ, BUS_EVENT_LOF, BUS_EVENT_LOL,
-    BUS_EVENT_SPECIAL, BUS_EVENT_VB, BUS_EVENT_VDIW, BUS_EVENT_VS, BUS_RECORD_BLITTER,
-    BUS_RECORD_COPPER, BUS_RECORD_CPU, BUS_RECORD_DISK, BUS_RECORD_SPRITE, CPU_WAIT_PC_CAP,
-    DENISE_HPOS_LAG_CCK, DMACON_BLTEN, DMACON_BLTPRI, DMACON_BPLEN, DMACON_SPREN, IRQ_SOURCE_BITS,
-    PAL_SPRITE_DMA_FIRST_ACTIVE_VPOS, RENDER_COPPER_WAIT_HPOS_FB0, RENDER_DIW_HSTART_FB0,
-    RENDER_MIN_OVERSCAN_START_VPOS, RENDER_VISIBLE_LINES, RENDER_VISIBLE_START_VPOS,
-    SPRITE_DMA_SLOT1_HPOS, SPRITE_OUTPUT_DELAY_LORES,
+    BPLCON3_EXTBLKEN, BPLCON3_SPRES_HIRES, BPLCON3_SPRES_SHRES, BUS_EVENT_BLIT_FINAL_D,
+    BUS_EVENT_CIAA_IRQ, BUS_EVENT_COPPER_WAKE, BUS_EVENT_DDFSTRT, BUS_EVENT_INTREQ, BUS_EVENT_LOF,
+    BUS_EVENT_LOL, BUS_EVENT_SPECIAL, BUS_EVENT_VB, BUS_EVENT_VDIW, BUS_EVENT_VS,
+    BUS_RECORD_BLITTER, BUS_RECORD_COPPER, BUS_RECORD_CPU, BUS_RECORD_DISK, BUS_RECORD_SPRITE,
+    CPU_WAIT_PC_CAP, DENISE_HPOS_LAG_CCK, DMACON_BLTEN, DMACON_BLTPRI, DMACON_BPLEN, DMACON_SPREN,
+    IRQ_SOURCE_BITS, PAL_SPRITE_DMA_FIRST_ACTIVE_VPOS, RENDER_COPPER_WAIT_HPOS_FB0,
+    RENDER_DIW_HSTART_FB0, RENDER_MIN_OVERSCAN_START_VPOS, RENDER_VISIBLE_LINES,
+    RENDER_VISIBLE_START_VPOS, SPRITE_DMA_SLOT1_HPOS, SPRITE_OUTPUT_DELAY_LORES,
 };
 use crate::audio::AudioSink;
 use crate::chipset::agnus::{
@@ -9323,26 +9323,35 @@ fn frame_geometry_latches_programmable_scan_at_frame_wrap() {
     assert_eq!(geometry.frame_lines, 626);
 }
 
-/// The long field of an interlaced programmable scan is one line longer
-/// than the short one. Both fields must still present the same number of
-/// glass rows, or the deinterlacer would see two different scans and stop
-/// weaving them into one picture.
-#[test]
-fn laced_programmable_fields_present_the_same_glass_rows() {
+/// One field of [`laced_dblpal_glass`]: its long-frame latch, line count,
+/// captured rows and presentation glass.
+#[derive(Debug)]
+struct LacedField {
+    long: bool,
+    frame_lines: u32,
+    rows: usize,
+    glass: Option<(i32, u32)>,
+}
+
+/// Run four fields of the AmigaOS DblPAL constellation, interlaced, with
+/// the given programmed vertical blank (VARVBEN when `vblank` is Some).
+fn laced_dblpal_glass(vblank: Option<(u16, u16)>) -> Vec<LacedField> {
     use crate::chipset::agnus::{BEAMCON0_PAL, BEAMCON0_VARBEAMEN, BEAMCON0_VARVBEN};
     const BEAMCON0_VARVSYEN: u16 = 1 << 9;
 
     let mut bus = empty_bus();
     bus.set_chipset_revisions(AgnusRevision::AgaAlice, DeniseRevision::AgaLisa);
-    // The AmigaOS DblPAL constellation, interlaced.
     bus.agnus.write_htotal(0x81);
     bus.agnus.write_vtotal(0x23D);
     bus.agnus.write_vsstrt(0x07);
     bus.agnus.write_vsstop(0x0E);
-    bus.agnus.write_vbstrt(0x23E);
-    bus.agnus.write_vbstop(0x16);
-    bus.agnus
-        .write_beamcon0(BEAMCON0_PAL | BEAMCON0_VARBEAMEN | BEAMCON0_VARVBEN | BEAMCON0_VARVSYEN);
+    let mut beamcon0 = BEAMCON0_PAL | BEAMCON0_VARBEAMEN | BEAMCON0_VARVSYEN;
+    if let Some((vbstrt, vbstop)) = vblank {
+        bus.agnus.write_vbstrt(vbstrt);
+        bus.agnus.write_vbstop(vbstop);
+        beamcon0 |= BEAMCON0_VARVBEN;
+    }
+    bus.agnus.write_beamcon0(beamcon0);
     bus.denise.bplcon0 = 0x0004; // LACE
 
     let mut seen = Vec::new();
@@ -9350,20 +9359,125 @@ fn laced_programmable_fields_present_the_same_glass_rows() {
         bus.begin_new_beam_frame();
         let geometry = bus.current_frame_geometry;
         assert!(geometry.programmable && geometry.lace);
-        seen.push((
-            bus.agnus.lof,
-            geometry.frame_lines,
-            bus.current_frame_presentation_v_window,
-        ));
+        seen.push(LacedField {
+            long: bus.agnus.lof,
+            frame_lines: geometry.frame_lines,
+            rows: geometry.visible_lines,
+            glass: bus.current_frame_presentation_v_window,
+        });
     }
-    let long: Vec<_> = seen.iter().filter(|field| field.0).collect();
-    let short: Vec<_> = seen.iter().filter(|field| !field.0).collect();
-    assert_eq!((long.len(), short.len()), (2, 2), "{seen:?}");
-    assert!(long.iter().all(|field| field.1 == 0x23F), "{seen:?}");
-    assert!(short.iter().all(|field| field.1 == 0x23E), "{seen:?}");
-    // 574 lines less the seven of vertical sync, for both fields.
-    let glass = Some((0x16 - 0x0E, 0x23E - 7));
-    assert!(seen.iter().all(|field| field.2 == glass), "{seen:?}");
+    let long = seen.iter().filter(|field| field.long).count();
+    assert_eq!(long, 2, "{seen:?}");
+    assert!(
+        seen.iter()
+            .all(|field| field.frame_lines == if field.long { 0x23F } else { 0x23E }),
+        "{seen:?}"
+    );
+    seen
+}
+
+/// The long field of an interlaced programmable scan is one line longer
+/// than the short one. Both fields must still present the same number of
+/// glass rows, or the deinterlacer would see two different scans and stop
+/// weaving them into one picture.
+#[test]
+fn laced_programmable_fields_present_the_same_glass_rows() {
+    // The AmigaOS DblPAL blank: the captured field is the unblanked window,
+    // VBSTOP $16 to VBSTRT $23E (past the short field's end), and so is the
+    // glass, on both fields.
+    let seen = laced_dblpal_glass(Some((0x23E, 0x16)));
+    assert!(
+        seen.iter().all(|field| field.rows == 0x23E - 0x16),
+        "{seen:?}"
+    );
+    assert!(
+        seen.iter()
+            .all(|field| field.glass == Some((0, 0x23E - 0x16))),
+        "{seen:?}"
+    );
+
+    // An unblanked window that wraps through the frame top (VBSTRT $02
+    // before VBSTOP $20, the blank still enclosing the sync) takes in the
+    // long field's extra last line: the glass takes the long field's rows
+    // on both fields.
+    let seen = laced_dblpal_glass(Some((0x02, 0x20)));
+    let long_rows: usize = 0x23F - 0x20 + 0x02;
+    assert!(
+        seen.iter()
+            .all(|field| field.rows == if field.long { long_rows } else { long_rows - 1 }),
+        "{seen:?}"
+    );
+    assert!(
+        seen.iter()
+            .all(|field| field.glass == Some((0, long_rows as u32))),
+        "{seen:?}"
+    );
+
+    // A blank clear of the sync pulse is not the retrace interval: the
+    // glass stays anchored at the sync, the captured field placed below it.
+    let seen = laced_dblpal_glass(Some((0x10, 0x30)));
+    assert!(
+        seen.iter()
+            .all(|field| field.glass == Some((0x30 - 0x0E, 0x23E - 7))),
+        "{seen:?}"
+    );
+
+    // No programmed blank: the sync-anchored glass, 574 lines less the
+    // seven of vertical sync, for both fields.
+    let seen = laced_dblpal_glass(None);
+    assert!(
+        seen.iter()
+            .all(|field| field.glass == Some((-0x0E, 0x23E - 7))),
+        "{seen:?}"
+    );
+}
+
+/// A programmable scan's horizontal glass is its unblanked line when the
+/// picture takes a programmed blank enclosing the sync pulse, and the
+/// sync-to-sync line otherwise. The AmigaOS DblNTSC constellation: a
+/// 130-colour-clock line, sync $0B..$15 inside blank $01..$21, so the
+/// unblanked span runs from colour clock 33 to 131 -- 98 colour clocks,
+/// 392 framebuffer pixels from x = 8 (the capture starts at colour clock
+/// 31). A 640-pixel super-hires screen fills 80 of them; the sync-anchored
+/// line would give it 80 of 120.
+#[test]
+fn programmable_glass_spans_the_unblanked_line() {
+    use crate::chipset::agnus::{BEAMCON0_BLANKEN, BEAMCON0_VARBEAMEN, BEAMCON0_VARHSYEN};
+
+    let dblntsc = |hblank: (u16, u16), extblken: bool, varhsyen: bool| {
+        let mut bus = empty_bus();
+        bus.set_chipset_revisions(AgnusRevision::AgaAlice, DeniseRevision::AgaLisa);
+        bus.agnus.write_htotal(0x81);
+        bus.agnus.write_vtotal(0x1DD);
+        bus.agnus.write_hsstrt(0x0B);
+        bus.agnus.write_hsstop(0x15);
+        bus.agnus.write_hbstrt(hblank.0);
+        bus.agnus.write_hbstop(hblank.1);
+        let sync = if varhsyen { BEAMCON0_VARHSYEN } else { 0 };
+        bus.agnus
+            .write_beamcon0(BEAMCON0_VARBEAMEN | BEAMCON0_BLANKEN | sync);
+        bus.denise.bplcon0 = BPLCON0_ECSENA;
+        bus.denise.bplcon3 = if extblken { BPLCON3_EXTBLKEN } else { 0 };
+        bus.begin_new_beam_frame();
+        bus.begin_new_beam_frame();
+        assert!(bus.current_frame_geometry.programmable);
+        assert_eq!(bus.current_frame_geometry.line_cck, 130);
+        bus.current_frame_presentation_h_window
+    };
+
+    assert_eq!(dblntsc((0x01, 0x21), true, true), Some((8, 392)));
+    // A blank that starts after it stops wraps through the line start and
+    // leaves the span between unblanked: colour clocks 24..120.
+    assert_eq!(dblntsc((0x78, 0x18), true, true), Some((-28, 384)));
+    // The sync-anchored line, less the pulse's ten colour clocks, when the
+    // picture ignores the blank (no BPLCON3.EXTBLKEN)...
+    assert_eq!(dblntsc((0x01, 0x21), false, true), Some((-40, 480)));
+    // ...or the blank is not the retrace interval around the sync pulse:
+    // a slit in the picture, or one that leaves part of the pulse clear.
+    assert_eq!(dblntsc((0x60, 0x61), true, true), Some((-40, 480)));
+    assert_eq!(dblntsc((0x78, 0x0E), true, true), Some((-40, 480)));
+    // No programmed sync: neither window, the whole line maps time-linearly.
+    assert_eq!(dblntsc((0x01, 0x21), true, false), None);
 }
 
 /// The renderer draws the frame that just completed. If the next frame

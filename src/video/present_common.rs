@@ -266,7 +266,7 @@ enum PlacementMap {
     /// left by the full-overscan recentring shift.
     Standard { y_offset: usize, h_shift: usize },
     /// A programmable scan: columns resampled onto the glass width, rows
-    /// placed inside the sync-anchored vertical window.
+    /// placed inside the vertical glass window.
     Programmable {
         columns: ColumnMap,
         rows: VerticalPlacement,
@@ -279,7 +279,8 @@ enum PlacementMap {
 enum ColumnMap {
     /// A standard-length line with no programmed sync: columns stay put.
     Identity,
-    /// [`screenshot::stretch_rows_x_window`], the sync-anchored window.
+    /// [`screenshot::stretch_rows_x_window`], the glass window (the
+    /// unblanked span, or the line between sync pulses).
     Window { src_x0: i32, src_w: u32 },
     /// [`screenshot::stretch_rows_x`], the time-linear whole-line map.
     Linear { src_num: u32, src_den: u32 },
@@ -763,7 +764,7 @@ pub fn presentation_v_window_placement(
     if glass_rows <= field_rows {
         return unplaced;
     }
-    // Rows the sync-anchored glass top cuts off the capture (offset < 0)
+    // Rows the glass top cuts off the capture (offset < 0)
     // vs. blanked glass rows above the captured window (offset > 0).
     let skip_top = (-v_offset).max(0) as usize;
     let pad_top = (v_offset).max(0) as usize;
@@ -783,11 +784,12 @@ pub fn presentation_v_window_placement(
     }
 }
 
-/// Vertical counterpart of the sync-anchored horizontal window: place the
-/// captured rows inside the glass's full vertical span (the frame minus the
-/// programmed sync pulse), bordered with blanked rows where the mode's own
-/// porches put them, and return the new row count. Without a programmed
-/// vertical sync the captured rows keep covering the whole glass height.
+/// Vertical counterpart of the horizontal glass window: place the captured
+/// rows inside the glass's vertical span (the unblanked field, or the frame
+/// minus the programmed sync pulse), bordered with blanked rows where the
+/// mode's own porches put them, and return the new row count. Without a
+/// programmed vertical sync the captured rows keep covering the whole glass
+/// height.
 pub fn apply_presentation_v_window(
     fb: &mut [u32],
     canvas_width: usize,

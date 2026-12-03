@@ -495,15 +495,26 @@ programmable line rather than free-running at the standard 15 kHz phase, so
 the DIW and sprite comparators sit later on the canvas by that origin
 difference (Linux/m68k amifb and the KS3.1 DblPAL screen both program their
 windows against the zero origin). A programmable frame is presented like a
-multisync monitor on both axes: when the mode programs its sync pulses, the
-glass shows the line from the HSYNC trailing edge to the next pulse
-(VARHSYEN) and the frame from the VSYNC trailing edge to the next pulse
-(VARVSYEN), so the picture sits where the mode's own porches place it, with
-blanked border rows above and below the programmed vertical window. Without
-a programmed horizontal sync the whole line maps onto the glass
-time-linearly (each colour clock covers 227/line_cck of a standard clock's
-width); without a programmed vertical sync the captured rows keep covering
-the full glass height.
+multisync monitor adjusted to the mode, on both axes. When the mode
+programs a sync pulse and a blank that encloses it (the retrace interval
+with its porches), the glass shows the unblanked span: HBSTOP to the next
+HBSTRT across the line, where the picture takes the horizontal blank
+(BPLCON3.EXTBLKEN), and VBSTOP to VBSTRT down the frame (VARVBEN), which is
+already the captured field. That span is the mode's own statement of its
+active video, and what a monitor's size controls (or an LCD's auto-adjust)
+fill the screen with; the sync-to-sync span would also put the blanked
+porches on the glass, and a 31 kHz mode's horizontal blank is a far larger
+share of its line than its vertical blank is of its frame, so the picture
+would come out narrow (a DblNTSC 640x400 screen filled 80 of 120 colour
+clocks across but 400 of 471 lines down). When the mode programs a sync
+pulse but no blank around it, the glass shows the line from the HSYNC
+trailing edge to the next pulse (VARHSYEN) and the frame from the VSYNC
+trailing edge to the next pulse (VARVSYEN), so the picture sits where the
+mode's own porches place it, with blanked border rows above and below the
+programmed vertical window. Without a programmed horizontal sync the whole
+line maps onto the glass time-linearly (each colour clock covers
+227/line_cck of a standard clock's width); without a programmed vertical
+sync the captured rows keep covering the full glass height.
 
 Super-hi-res output: AGA Lisa resolves every 35 ns sample through the
 full palette pipeline (the complete 8-bit index path, e.g. the 4-plane
@@ -1370,7 +1381,7 @@ immediately, while a smaller envelope must hold for
 which prevents zoom pumping during transitions. Opening menus or panels
 expands the display quad to the full display area so overlays remain
 visible. CRT presets render over the cropped area. Programmable multisync
-modes (e.g. DblPAL) are cropped using their sync-anchored windows.
+modes (e.g. DblPAL) are cropped through their glass windows.
 Autocrop is suspended when a monitor bezel is drawn or an RTG board owns
 the display; scheduled captures keep the full aperture.
 

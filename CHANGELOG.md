@@ -66,6 +66,19 @@ for the earlier release notes.
 
 ### Fixed
 
+- 31 kHz programmable screen modes such as DblNTSC and DblPAL fill the
+  display at a sensible shape instead of a tall, narrow strip. A DblNTSC
+  640x400 screen (the AmigaVision launcher's mode) came out taller than it
+  was wide. Copperline presented these modes from one sync pulse to the
+  next, which put the mode's whole horizontal blanking interval on screen
+  beside the picture: about a fifth of the width, against a few rows top
+  and bottom. A mode that programs a blank around its sync pulse now shows
+  its unblanked area, the part of the scan the mode itself marks visible
+  and that a monitor is adjusted to fill, so the same screen fills about
+  four fifths of the width and nine tenths of the height. Modes that
+  program a sync pulse but no blank around it keep the previous
+  presentation.
+
 - The ALARM demo 1824 Overture runs on the default A500 (512K chip and
   512K slow RAM) instead of crashing with a Guru (`#00000004`) in its
   vector-balls part. An ECS 8372A Agnus strapped for 512K of chip RAM

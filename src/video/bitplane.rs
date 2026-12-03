@@ -4368,7 +4368,7 @@ fn palette_event_sequences_equivalent(a: &[BeamRegisterWrite], b: &[BeamRegister
 /// end-of-frame swap, so rendering is a pure function of this bundle.
 pub struct RenderInput {
     geometry: FrameGeometry,
-    /// Sync-anchored glass window for programmable scans
+    /// Glass window for programmable scans
     /// ([`crate::bus::Bus::frame_presentation_h_window`]).
     presentation_h_window: Option<(i32, u32)>,
     /// Vertical counterpart
@@ -6610,7 +6610,7 @@ fn render_from_input_with_scratch(
     // the hi-res pitch, y in rendered rows). The tool for judging what a
     // title's crop will be from a headless run; `programmable` says which
     // window model the presentation will carry it through (a multisync
-    // scan's sync-anchored glass, else the standard centring).
+    // scan's glass window, else the standard centring).
     if crate::envcfg::flag("COPPERLINE_DIAG_AUTOCROP") {
         log::info!(
             "[DIAG_AUTOCROP] secs={:.3} programmable={} content_rect={:?}",

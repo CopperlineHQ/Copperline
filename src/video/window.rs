@@ -2931,7 +2931,7 @@ struct RenderWorkerResult {
     programmable: bool,
     /// Playfield content envelope in presentation-buffer space (x in
     /// buffer columns, y in buffer rows: the woven field of a standard
-    /// scan, the sync-anchored glass of a programmable one), for the
+    /// scan, the glass window of a programmable one), for the
     /// autocrop presentation; `None` for a border-only frame.
     content_rect: Option<bitplane::ContentRect>,
     /// The job's frame snapshot, handed back for buffer reuse.
