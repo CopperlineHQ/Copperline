@@ -235,6 +235,19 @@ for the earlier release notes.
   monitor would show it
   ([#1039](https://github.com/CopperlineHQ/Copperline/issues/1039)).
 
+- Krypton Force's 6 Days shows its credits over the world map the way the
+  demo draws it: each name in white above its role in shadow, and no
+  speckled grey band across the bottom of the screen. The screen opens its
+  display window at line 1, inside the vertical blank, leaves bitplane DMA
+  on across the frame boundary and has the Copper load the bitplane
+  pointers again on line 25. Copperline still counted the lines fetched
+  before that reload against the reloaded pointers, so the picture started
+  24 lines too far down its bitmap. The bottom of the screen then showed
+  memory past the end of the picture, and the Copper's colour change
+  partway down the screen cut through the shadowed text. A pointer write
+  now restarts the count, as it does on the real chipset
+  ([#1051](https://github.com/CopperlineHQ/Copperline/issues/1051)).
+
 ## 1.3.0 - 2026-11-28
 
 ### Added

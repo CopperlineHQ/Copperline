@@ -6560,6 +6560,74 @@ fn bitplane_dma_capture_maps_early_vertical_overscan_to_first_framebuffer_row() 
     assert_eq!(bus.display_dma_bplpt[0], 0x0102);
 }
 
+/// A display window opened in vertical blank (DIWSTRT.V = 1) with BPLEN left
+/// on across the frame wrap, the Copper dropping BPLEN and reloading the
+/// bitplane pointers on line 25, then raising BPLEN again on line 26.
+/// Regression example: the Copper list of Krypton Force's 6 Days credits
+/// screen (issue #1051). Leaves the frame-start registers in the render base
+/// and the line 25/26 writes journaled, with the beam on line 26.
+fn vblank_window_bitplane_reload_frame(bus: &mut Bus, reload: u32) {
+    bus.current_frame_visible_start_vpos = RENDER_MIN_OVERSCAN_START_VPOS;
+    bus.refresh_frame_geometry_visible_start();
+    bus.agnus.dmacon = DMACON_DMAEN | DMACON_BPLEN;
+    bus.denise.diwstrt = 0x0181;
+    bus.denise.diwstop = 0x37D1;
+    bus.denise.ddfstrt = 0x0038;
+    bus.denise.ddfstop = 0x00D0;
+    bus.denise.bplcon0 = 0x1000;
+    bus.denise.palette.write_ocs(0, 0x0000);
+    bus.denise.palette.write_ocs(1, 0x0F00);
+    bus.denise.bplpt[0] = 0x8000;
+    bus.display_dma_bplpt[0] = 0x8000;
+    bus.current_frame_render_base = bus.capture_render_snapshot();
+
+    bus.agnus.vpos = 25;
+    bus.agnus.hpos = 0x04;
+    bus.write_custom_word_from(0x096, 0x0100, BeamWriteSource::Copper);
+    bus.agnus.hpos = 0x10;
+    bus.write_custom_word_from(0x0E0, (reload >> 16) as u16, BeamWriteSource::Copper);
+    bus.agnus.hpos = 0x12;
+    bus.write_custom_word_from(0x0E2, reload as u16, BeamWriteSource::Copper);
+    bus.agnus.vpos = 26;
+    bus.agnus.hpos = 0x04;
+    bus.write_custom_word_from(0x096, 0x8100, BeamWriteSource::Copper);
+}
+
+#[test]
+fn clipped_rows_advance_bitplane_dma_only_after_vblank_pointer_reload() {
+    // BPLxPT is one live counter: the 24 DMA lines before the line-25
+    // reload fetched from the old value and are discarded by it, so the
+    // first visible line (28) starts two rows (lines 26 and 27) past the
+    // reloaded address, not 26.
+    let mut bus = empty_bus();
+    vblank_window_bitplane_reload_frame(&mut bus, 0x2000);
+    bus.agnus.vpos = RENDER_MIN_OVERSCAN_START_VPOS;
+    bus.agnus.hpos = 0;
+
+    bus.capture_current_frame_display_start();
+
+    // DDFSTRT $38..DDFSTOP $D0 lores: 20 words a row, no modulo.
+    assert_eq!(bus.display_dma_bplpt[0], 0x2000 + 2 * 40);
+}
+
+#[test]
+fn clipped_rows_render_fallback_starts_after_vblank_pointer_reload() {
+    // The renderer's own pointer replay for rows the DMA capture did not
+    // record must agree: the first visible row shows bitmap row 2.
+    let mut bus = empty_bus();
+    write_chip_word(&mut bus, 0x2000 + 2 * 40, 0xFFFF);
+    vblank_window_bitplane_reload_frame(&mut bus, 0x2000);
+
+    let mut fb = vec![0; FB_PIXELS];
+    bitplane::render(&mut bus, &mut fb);
+
+    assert_eq!(fb[STANDARD_VISIBLE_X0 + 10], rgb12_to_rgba8(0x0F00));
+    assert_eq!(
+        fb[FB_WIDTH + STANDARD_VISIBLE_X0 + 10],
+        rgb12_to_rgba8(0x0000)
+    );
+}
+
 #[test]
 fn ecs_diwstrt_current_line_write_starts_live_bitplane_dma() {
     let mut bus = empty_bus();

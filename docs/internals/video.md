@@ -634,6 +634,16 @@ Three vertical edge cases the replay honours:
   BPLCON0/DMACON writes line by line, so only lines where bitplane DMA
   was actually enabled consume a row -- the CDTV boot screen opens its
   window at line 5 but raises BPLCON0 from 0 to 6 planes at line 24.
+  BPLxPT writes replay in the same beam order, each fetching line taking
+  the writes that land before its DDF start, because a reload replaces the
+  live counter and discards the rows fetched before it. Krypton Force's
+  6 Days opens its window at line 1 with BPLEN on across the frame wrap
+  and reloads the pointers at line 25; counting the 24 vertical-blank
+  lines before the reload lifted its picture 24 rows (issue #1051). The
+  DMA capture (`Bus::advance_display_dma_for_clipped_rows`) and the
+  renderer's fallback replay share the rule. Tests:
+  `clipped_rows_advance_bitplane_dma_only_after_vblank_pointer_reload`,
+  `clipped_rows_render_fallback_starts_after_vblank_pointer_reload`.
 - DIWSTRT=0 is not a sentinel. If DIWSTOP is non-zero, the replay opens the
   display window at beam zero and clips the overscan rows/pixels that fall
   before the captured framebuffer; only DIWSTRT=DIWSTOP=0 falls back to the

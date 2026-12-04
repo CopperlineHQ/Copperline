@@ -452,6 +452,20 @@ impl Bus {
         // only at line 24; advancing every clipped row ran the pointers 19
         // rows ahead, walking off the end of the image (and into the next
         // plane's data) near the bottom of the frame.
+        //
+        // BPLxPT is one live counter, so a pointer write inside the span
+        // replaces whatever the clipped lines before it fetched. The write
+        // path has already merged every pointer write journaled so far into
+        // `display_dma_bplpt`, without the clipped lines' advance in front of
+        // it, so rebuild the counters from the frame's start: replay the
+        // writes in beam order with the per-line advance, each fetching line
+        // taking the writes that land before its DDF start (the renderer's
+        // clipped-row replay does the same). Adding the whole span's advance
+        // on top of the merged value ran a window opened in vertical blank
+        // ahead by every DMA line before the Copper's reload: a DIWSTRT.V of
+        // 1 with BPLEN left on across the frame wrap and the pointers
+        // reloaded at line 25 skipped 24 rows, lifting the picture and
+        // showing the data past its last row along the bottom of the frame.
         let base = self.current_frame_render_base;
         let mut bplcon0 = base.bplcon0;
         let mut dmacon = base.dmacon;
@@ -465,6 +479,14 @@ impl Bus {
             .filter(|w| matches!(w.offset, 0x096 | 0x100) && w.vpos < visible_start)
             .map(|w| (w.vpos, w.hpos, w.offset, w.value))
             .collect();
+        let pointer_writes: Vec<(u32, u32, u16, u16)> = self
+            .current_render_events()
+            .iter()
+            .filter(|w| matches!(w.offset & 0x01FE, 0x0E0..=0x0FE))
+            .map(|w| (w.vpos, w.hpos, w.offset & 0x01FE, w.value))
+            .collect();
+        self.display_dma_bplpt = base.bplpt;
+        let mut pointer_idx = 0;
         let mut idx = 0;
         for vpos in first_vpos..visible_start {
             while idx < writes.len()
@@ -493,16 +515,23 @@ impl Bus {
             if nplanes == 0 {
                 continue;
             }
-            if effective_ddf_window(
+            let Some((ddf_start_hpos, _)) = effective_ddf_window(
                 self.agnus.revision(),
                 bplcon0,
                 self.denise.ddfstrt,
                 self.denise.ddfstop,
                 self.harddis_for(bplcon0),
-            )
-            .is_none()
-            {
+            ) else {
                 continue;
+            };
+            while pointer_idx < pointer_writes.len()
+                && (pointer_writes[pointer_idx].0 < vpos
+                    || (pointer_writes[pointer_idx].0 == vpos
+                        && pointer_writes[pointer_idx].1 <= u32::from(ddf_start_hpos)))
+            {
+                let (_, _, offset, value) = pointer_writes[pointer_idx];
+                self.merge_display_dma_bplpt_write(offset, value);
+                pointer_idx += 1;
             }
             let words_per_row = bitplane_words_per_row(
                 self.agnus.revision(),
@@ -514,6 +543,23 @@ impl Bus {
             );
             self.advance_display_dma_ptrs(1, nplanes, words_per_row, vpos);
         }
+        for &(_, _, offset, value) in &pointer_writes[pointer_idx..] {
+            self.merge_display_dma_bplpt_write(offset, value);
+        }
+    }
+
+    /// Merge a BPLxPT half write into the live bitplane DMA counter: the
+    /// written half replaces that half of the DMA-advanced value and the
+    /// other half keeps its carry-advanced contents.
+    pub(super) fn merge_display_dma_bplpt_write(&mut self, offset: u16, value: u16) {
+        let idx = usize::from((offset - 0x0E0) / 4);
+        self.denise.bplpt[idx] = self.display_dma_bplpt[idx];
+        if offset & 2 == 0 {
+            self.denise.set_bplpt_high(idx, value);
+        } else {
+            self.denise.set_bplpt_low(idx, value);
+        }
+        self.display_dma_bplpt[idx] = self.denise.bplpt[idx];
     }
 
     pub(super) fn advance_sprite_dma_to_display_start(&mut self) {

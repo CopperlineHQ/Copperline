@@ -5692,19 +5692,21 @@ fn render_from_input_with_scratch(
         let clipped_rows = frame_start_control.clipped_display_rows_before_frame(visible_line0);
         if clipped_rows != 0 {
             let control = line_control_at_x(&base_controls, &control_segments, 0, frame_start_x);
-            replay_bitplane_pointer_events_through_beam(
-                render_events,
-                &mut next_bitplane_pointer_event,
-                visible_line0 as u32,
-                bitplane_fetch_hpos(control, 0),
-                &mut ptrs,
-            );
             // Bitplane DMA only fetched on the clipped lines where it was
             // enabled at the time: replay this frame's BPLCON0/DMACON writes
             // across the span instead of sampling the canvas-row-0 control
             // (mirrors the capture side's advance_display_dma_for_clipped_rows;
             // the CDTV boot screen opens DIW at line 5 but raises BPLCON0 to
             // 6 planes only at line 24).
+            //
+            // BPLxPT is one live counter, so a pointer write inside the span
+            // replaces whatever the clipped lines before it fetched: the
+            // writes replay in beam order with the per-line advance, each
+            // fetching line taking the writes that land before its DDF start.
+            // Replaying them all ahead of the span ran a window opened in
+            // vertical blank ahead by every DMA line before the Copper's
+            // reload (a DIWSTRT.V of 1 with BPLEN left on across the frame
+            // wrap and the pointers reloaded at line 25 skipped 24 rows).
             let mut line_control = control;
             line_control.bplcon0 = frame_start_control.bplcon0;
             line_control.dmacon = frame_start_control.dmacon;
@@ -5740,6 +5742,18 @@ fn render_from_input_with_scratch(
                 }
                 let native_w = native_frame_width_for_control(line_control);
                 let words_per_row = line_control.words_per_row(native_w);
+                let ddf_start_hpos = u32::from(effective_ddf_start_hpos(
+                    line_control.agnus_revision,
+                    line_control.hires() || line_control.shres(),
+                    line_control.ddfstrt,
+                ));
+                replay_bitplane_pointer_events_through_beam(
+                    render_events,
+                    &mut next_bitplane_pointer_event,
+                    vpos as u32,
+                    ddf_start_hpos,
+                    &mut ptrs,
+                );
                 advance_bitplane_ptrs_for_rows(
                     &mut ptrs,
                     1,
@@ -5750,6 +5764,13 @@ fn render_from_input_with_scratch(
                     ram_mask,
                 );
             }
+            replay_bitplane_pointer_events_through_beam(
+                render_events,
+                &mut next_bitplane_pointer_event,
+                visible_line0 as u32,
+                bitplane_fetch_hpos(control, 0),
+                &mut ptrs,
+            );
         }
         let mut row_words: [Vec<u16>; 8] = std::array::from_fn(|_| Vec::new());
         let mut row_pixels = Vec::new();
