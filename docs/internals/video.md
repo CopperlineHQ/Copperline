@@ -32,11 +32,17 @@ beam slot where it landed. Nothing is carried in from other frames: a
 palette written below the picture, as a Copper interrupt handler often
 does, first shows on the next frame, as it does on the monitor (test
 `palette_written_in_a_copper_interrupt_is_not_replayed_into_later_frames`).
+Writes above the first captured line fold into that row's starting palette
+in beam order, whichever chip made them. A write carried in a field's last
+few slots takes effect on the next field's first line: the bus journals it
+into the next field, which it opens
+(`cpu_palette_write_landing_past_the_field_end_shows_from_the_next_field`).
 Bitplane data is fetched via the recorded BPLxPT state in the hardware
-fetch order, shifted through beam-timed BPLCON1, decoded through EHB / HAM / HAM8 / dual-playfield rules (the
-pixel pipeline carries 24-bit colour end to end; OCS/ECS paths keep their
-exact 12-bit maths and expand by nibble), and composited with the eight
-sprites under playfield priority, while CLXDAT collisions are accumulated.
+fetch order, shifted through beam-timed BPLCON1, decoded through EHB / HAM
+/ HAM8 / dual-playfield rules (the pixel pipeline carries 24-bit colour
+end to end; OCS/ECS paths keep their exact 12-bit maths and expand by
+nibble), and composited with the eight sprites under playfield priority,
+while CLXDAT collisions are accumulated.
 Size-split child modules in `video/bitplane/` hold the fetch geometry
 (`fetch.rs`), Denise pixel output and colour decode (`output.rs`), sprite
 collection and drawing (`sprite.rs`), and the `COPPERLINE_*` diagnostic

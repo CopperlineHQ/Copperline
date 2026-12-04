@@ -1016,6 +1016,11 @@ pub struct Bus {
     current_frame_render_base: RenderRegisterSnapshot,
     last_frame_render_base: Option<RenderRegisterSnapshot>,
     current_frame_render_events: Vec<BeamRegisterWrite>,
+    /// Render writes journaled before the field wrap whose effect lands on
+    /// the next field's first line (`record_render_write`). They open the
+    /// next field's journal at the wrap instead of replaying in this one.
+    #[serde(default)]
+    next_field_render_events: Vec<BeamRegisterWrite>,
     current_frame_collision_events: Vec<BeamRegisterWrite>,
     current_frame_collision_control_events: Vec<BeamRegisterWrite>,
     current_frame_collision_bpldat_events: Vec<BeamRegisterWrite>,
@@ -3886,6 +3891,7 @@ impl Bus {
             current_frame_render_base: RenderRegisterSnapshot::default(),
             last_frame_render_base: None,
             current_frame_render_events: Vec::new(),
+            next_field_render_events: Vec::new(),
             current_frame_collision_events: Vec::new(),
             current_frame_collision_control_events: Vec::new(),
             current_frame_collision_bpldat_events: Vec::new(),
@@ -5652,6 +5658,7 @@ impl Bus {
         self.trace_intreq = 0;
         self.current_frame_render_base = RenderRegisterSnapshot::default();
         self.current_frame_render_events.clear();
+        self.next_field_render_events.clear();
         self.current_frame_collision_events.clear();
         self.current_frame_collision_control_events.clear();
         self.current_frame_collision_bpldat_events.clear();

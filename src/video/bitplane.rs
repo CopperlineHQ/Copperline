@@ -3121,51 +3121,31 @@ fn apply_render_events_and_collect_display_plan_events_with_visible_line0(
     let mut control = ControlState::from_render_state(state);
     let mut next_base_line = 0usize;
     let mut next_control_line = 0usize;
-    let cpu_palette_beam_timed = cpu_palette_writes_are_beam_timed(events, visible_line0);
-
-    if !cpu_palette_beam_timed {
-        // Lisa decodes each COLORxx write against the BPLCON3 latch standing
-        // at that write: BANK (bits 15-13) selects the block of 32 colour-table
-        // entries and LOCT (bit 9) the nibble half. A palette load that
-        // switches banks between writes therefore has to be resolved write by
-        // write, so carry BPLCON3 through the recorded (beam-ordered) events
-        // rather than resolving the whole frame against its opening value --
-        // otherwise every bank of a CPU-loaded 256-colour table collapses onto
-        // the bank that happened to be selected when the frame began. The
-        // register is a single latch, so a Copper write to it moves the
-        // decode for the CPU's next colour write just as the CPU's own does.
-        let mut bplcon3 = state.bplcon3;
-        for event in events {
-            let off = event.offset & 0x01FE;
-            if off == 0x106 {
-                bplcon3 = event.value;
-            } else if matches!(event.source, BeamWriteSource::Cpu) && matches!(off, 0x180..=0x1BE) {
-                let idx = ((off - 0x180) / 2) as usize;
-                if idx < 32 {
-                    let value = color_register_value(event.value);
-                    let (entry, loct) = palette_entry_for_write(bplcon3, control.aga(), idx);
-                    palette.write_entry(usize::from(entry), loct, value);
-                    state.palette.write_entry(usize::from(entry), loct, value);
-                }
-            }
-        }
-    }
-
     for event in events {
         let off = event.offset & 0x01FE;
-        if matches!(event.source, BeamWriteSource::Cpu)
-            && matches!(off, 0x180..=0x1BE)
-            && (event.vpos as i32) <= visible_line0
+        // A colour write that lands above the first captured line, from the
+        // CPU or the Copper, has reached the palette before that row's first
+        // pixel: it belongs to the row's starting palette, folded in beam
+        // order so a later write to an entry wins over an earlier one. (A
+        // change at the row's left edge would instead override writes made
+        // after it.) A write on that line in the horizontal-blank tail
+        // belongs to the line above it, so it folds too. Lisa decodes each
+        // write against the BPLCON3 bank and LOCT standing at the write,
+        // which the beam-ordered replay carries in `control`.
+        if matches!(off, 0x180..=0x1BE)
+            && ((event.vpos as i32) < visible_line0
+                || ((event.vpos as i32) == visible_line0
+                    && color_write_wraps_to_previous_output_line(event.hpos)))
         {
             let idx = ((off - 0x180) / 2) as usize;
             if idx < 32 {
                 let value = color_register_value(event.value);
-                let (entry, loct) = palette_entry_for_write(state.bplcon3, control.aga(), idx);
+                let (entry, loct) = palette_entry_for_write(control.bplcon3, control.aga(), idx);
                 palette.write_entry(usize::from(entry), loct, value);
                 state.palette.write_entry(usize::from(entry), loct, value);
-                // An earlier event of the same (or an earlier) beam line
-                // may already have seeded row 0's base palette; this write
-                // still precedes row 0's first pixel, so patch it in.
+                // An earlier event above the capture may already have
+                // seeded row 0's base palette; this write still precedes
+                // row 0's first pixel, so patch it in.
                 for base in &mut base_palettes[..next_base_line] {
                     base.write_entry(usize::from(entry), loct, value);
                 }
@@ -3202,13 +3182,6 @@ fn apply_render_events_and_collect_display_plan_events_with_visible_line0(
         }
         fill_base_palettes(base_palettes, &mut next_base_line, line, palette);
         fill_base_controls(base_controls, &mut next_control_line, line, control);
-
-        if matches!(event.source, BeamWriteSource::Cpu)
-            && matches!(off, 0x180..=0x1BE)
-            && !cpu_palette_beam_timed
-        {
-            continue;
-        }
 
         if let 0x180..=0x1BE = off {
             let idx = ((off - 0x180) / 2) as usize;
@@ -3401,14 +3374,6 @@ fn apply_render_events_and_collect_display_plan_events_with_visible_line0(
         base_controls.len().saturating_sub(1),
         control,
     );
-}
-
-fn cpu_palette_writes_are_beam_timed(events: &[BeamRegisterWrite], visible_line0: i32) -> bool {
-    events.iter().any(|event| {
-        matches!(event.source, BeamWriteSource::Cpu)
-            && matches!(event.offset & 0x01FE, 0x180..=0x1BE)
-            && (event.vpos as i32) > visible_line0
-    })
 }
 
 #[cfg_attr(not(test), allow(dead_code))]

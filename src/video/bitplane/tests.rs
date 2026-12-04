@@ -2627,6 +2627,75 @@ fn cpu_palette_writes_before_visible_area_update_frame_base() {
 }
 
 #[test]
+fn palette_writes_above_the_first_row_fold_into_it_in_beam_order() {
+    // Every colour write that lands above the first captured line, from the
+    // Copper or the CPU, has reached the palette before that row's first
+    // pixel. The row opens with the palette those writes leave, in beam
+    // order: a Copper write and a later CPU write to the same entry leave
+    // the CPU's colour, on row 0 as on every row below it.
+    let mut state = blank_state();
+    let mut base_palettes = [state.palette; FB_HEIGHT];
+    let mut palette_segments = vec![Vec::new(); FB_HEIGHT];
+    let mut base_controls = [ControlState::from_render_state(&state); FB_HEIGHT];
+    let mut control_segments = vec![Vec::new(); FB_HEIGHT];
+    let mut manual_bpl_segments = Vec::new();
+    let events = [
+        beam_event(0x10, COPPER_WAIT_HPOS_FB0 as u32, 0x0180, 0x0F00),
+        cpu_event(0x20, COPPER_WAIT_HPOS_FB0 as u32, 0x0180, 0x00F0),
+    ];
+
+    apply_render_events(
+        &mut state,
+        &events,
+        &mut base_palettes,
+        &mut palette_segments,
+        &mut base_controls,
+        &mut control_segments,
+        &mut manual_bpl_segments,
+    );
+
+    assert!(palette_segments.iter().all(Vec::is_empty));
+    assert_eq!(base_palettes[0][0], 0x00F0);
+    assert_eq!(base_palettes[FB_HEIGHT - 1][0], 0x00F0);
+}
+
+#[test]
+fn cpu_palette_write_on_the_first_row_changes_it_from_its_beam_slot() {
+    // A CPU COLORxx write on the first captured line lands mid-row like any
+    // other: pixels left of its slot keep the colour the row opened with.
+    let mut state = blank_state();
+    let opening = state.palette[0];
+    let mut base_palettes = [state.palette; FB_HEIGHT];
+    let mut palette_segments = vec![Vec::new(); FB_HEIGHT];
+    let mut base_controls = [ControlState::from_render_state(&state); FB_HEIGHT];
+    let mut control_segments = vec![Vec::new(); FB_HEIGHT];
+    let mut manual_bpl_segments = Vec::new();
+    let events = [cpu_event(PAL_VISIBLE_LINE0 as u32, 0x7C, 0x0180, 0x00F0)];
+
+    apply_render_events(
+        &mut state,
+        &events,
+        &mut base_palettes,
+        &mut palette_segments,
+        &mut base_controls,
+        &mut control_segments,
+        &mut manual_bpl_segments,
+    );
+
+    assert_ne!(opening, 0x00F0);
+    assert_eq!(base_palettes[0][0], opening);
+    assert_eq!(palette_segments[0].len(), 1);
+    assert_eq!(
+        palette_segments[0][0].x,
+        color_write_framebuffer_x(0x7C, false)
+    );
+    assert!(palette_segments[0][0].x > 0);
+    assert_eq!(palette_segments[0][0].entry, 0);
+    assert_eq!(palette_segments[0][0].value, 0x00F0);
+    assert_eq!(base_palettes[1][0], 0x00F0);
+}
+
+#[test]
 fn cpu_banked_palette_load_lands_each_write_in_its_bplcon3_bank() {
     // Lisa resolves a COLORxx write against the BPLCON3 latch standing at
     // that write: BANK (bits 15-13) selects the block of 32 colour-table
@@ -9663,7 +9732,9 @@ fn events_above_the_visible_area_fold_to_line_zero_start_state() {
     assert!(control_segments[0]
         .iter()
         .any(|segment| segment.control.diwstrt == 0x2C81));
-    assert_eq!(palette_segments[0][0].x, 0);
+    // The colour write is part of the palette line 0 opens with.
+    assert!(palette_segments[0].is_empty());
+    assert_eq!(base_palettes[0][0], 0x0ABC);
 }
 
 #[test]

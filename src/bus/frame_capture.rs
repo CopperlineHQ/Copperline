@@ -68,6 +68,10 @@ impl Bus {
             self.last_frame_render_events.clear();
             self.current_frame_render_events.clear();
         }
+        // Writes from the closing field's last slots that take effect on
+        // this field's first line.
+        self.current_frame_render_events
+            .append(&mut self.next_field_render_events);
         // The light pen sees this frame's beam through the geometry the
         // frame just promoted: aim it now, before the first line scans.
         self.arm_light_pen_for_frame();
@@ -1730,13 +1734,24 @@ impl Bus {
             }
         };
         let collision_match_slot = matches!(offset & 0x01fe, 0x098 | 0x10e).then_some((vpos, hpos));
+        // The beam has not wrapped since the slot: this field's journal is
+        // the one the slot belongs to. (A CPU write applied after its
+        // bus-cycle tail can arrive after the wrap, with the next field's
+        // journal already open.)
+        let journal_holds_slot = vpos <= self.agnus.vpos;
+        let mut lands_in_next_field = false;
         hpos += delay;
         let line_cck = self.agnus.current_line_cck();
         if hpos >= line_cck {
             hpos -= line_cck;
             vpos += 1;
-            if vpos >= self.agnus.current_frame_lines() {
+            // Past the field's last line the write lands on the next
+            // field's first. Once the beam has wrapped, the line count is
+            // the new field's, which an interlaced long field makes one
+            // longer than the short field the slot was in.
+            if vpos >= self.agnus.current_frame_lines() || !journal_holds_slot {
                 vpos = 0;
+                lands_in_next_field = journal_holds_slot;
             }
         }
         let event = BeamRegisterWrite {
@@ -1760,7 +1775,15 @@ impl Bus {
         } else {
             event
         };
-        self.current_frame_render_events.push(event);
+        // A write carried in the last few slots of a field takes effect on
+        // the next field's first line. Replaying it here would apply it
+        // ahead of the whole ending field (line 0 precedes its capture);
+        // hold it for the next field's journal, which it opens.
+        if lands_in_next_field {
+            self.next_field_render_events.push(event);
+        } else {
+            self.current_frame_render_events.push(event);
+        }
         if is_live_collision_relevant_custom_write(offset) {
             self.current_frame_collision_events.push(collision_event);
         }

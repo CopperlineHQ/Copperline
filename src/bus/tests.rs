@@ -5785,6 +5785,68 @@ fn palette_written_in_a_copper_interrupt_is_not_replayed_into_later_frames() {
 }
 
 #[test]
+fn cpu_palette_write_landing_past_the_field_end_shows_from_the_next_field() {
+    // A COLORxx write reaches Denise's palette output four colour clocks
+    // after the chip-bus slot that carried it. A CPU write granted three
+    // slots before the field ends is applied while the beam is still in
+    // that field, but it takes effect on the next field's first line: the
+    // ending field keeps the colour it had, and the next field opens with
+    // the new one.
+    fn solid(colour: u64) -> Vec<u32> {
+        let mut reference = empty_bus();
+        assert!(!reference.custom_write(0x180, 2, colour));
+        reference.begin_new_beam_frame();
+        reference.begin_new_beam_frame();
+        let mut fb = vec![0u32; FB_PIXELS];
+        bitplane::render_from_input(&bitplane::RenderInput::from_bus(&reference), &mut fb);
+        assert!(fb.iter().all(|&px| px == fb[0]), "reference is one colour");
+        fb
+    }
+    let (green, blue) = (0x00F0, 0x000F);
+    let mut bus = empty_bus();
+    assert!(!bus.custom_write(0x180, 2, 0x0F00));
+    bus.begin_new_beam_frame();
+
+    // Field 1: green in the vertical blank, blue from the field's last
+    // slots, the write applied after the bus cycle's tail.
+    bus.agnus.vpos = 5;
+    bus.agnus.hpos = 0x10;
+    assert!(!bus.custom_write(0x180, 2, green));
+    let last_line = bus.agnus.current_frame_lines() - 1;
+    bus.agnus.vpos = last_line;
+    let line_cck = bus.agnus.current_line_cck();
+    bus.cpu_custom_access_slot = Some((last_line, line_cck - 3));
+    bus.agnus.hpos = line_cck - 1;
+    assert!(!bus.custom_write(0x180, 2, blue));
+    bus.cpu_custom_access_slot = None;
+    bus.begin_new_beam_frame();
+
+    let mut field1 = vec![0u32; FB_PIXELS];
+    bitplane::render_from_input(&bitplane::RenderInput::from_bus(&bus), &mut field1);
+    assert!(
+        field1 == solid(green),
+        "the field that carried the write shows the colour it had"
+    );
+    let opening = bus
+        .current_frame_render_events
+        .first()
+        .expect("the held write opens the next field's journal");
+    assert_eq!(
+        (opening.vpos, opening.hpos, opening.value),
+        (0, 1, blue as u16)
+    );
+
+    // Field 2 writes no colours of its own.
+    bus.begin_new_beam_frame();
+    let mut field2 = vec![0u32; FB_PIXELS];
+    bitplane::render_from_input(&bitplane::RenderInput::from_bus(&bus), &mut field2);
+    assert!(
+        field2 == solid(blue),
+        "the next field opens with the new colour"
+    );
+}
+
+#[test]
 fn frame_chip_ram_uses_completed_frame_display_start_snapshot() {
     let mut bus = empty_bus();
 
