@@ -741,14 +741,18 @@ pub(super) fn surface_present_layout(
     rtg: Option<(u32, u32)>,
 ) -> PresentLayout {
     let plan = plan_present_scaling(integer, scale_factor, surface);
+    // The letterbox of the window's own canvas, which a smooth fit of the
+    // tv aspect gives the glass's height rather than the texture's rows
+    // (`window_canvas_height`).
+    let window_rows = window_canvas_height();
     let classic = scaler::clip_rect_for(
         surface,
-        (FB_WIDTH as u32, window_present_height() as u32),
+        (FB_WIDTH as u32, window_rows as u32),
         plan.multiple,
     );
     let src = src.filter(|src| src.rect.2 > 0 && src.rect.3 > 0);
     let rtg = rtg.filter(|&(w, h)| integer && w > 0 && h > 0);
-    if src.is_none() && rtg.is_none() {
+    if src.is_none() && rtg.is_none() && window_rows == window_present_height() {
         return PresentLayout {
             src_canvas: (0, 0, FB_WIDTH, window_present_height()),
             display_dst: classic,
@@ -764,25 +768,66 @@ pub(super) fn surface_present_layout(
     // fullscreen would be over 300 rows tall).
     let chrome_rows = window_present_height() - present_height();
     let chrome_dst = (chrome_rows > 0 && classic.3 > 0).then(|| {
-        let h =
-            ((u64::from(classic.3) * chrome_rows as u64 / window_present_height().max(1) as u64)
-                as u32)
-                .clamp(1, surface.1);
+        let h = ((u64::from(classic.3) * chrome_rows as u64 / window_rows.max(1) as u64) as u32)
+            .clamp(1, surface.1);
         (classic.0, surface.1 - h, classic.2, h)
     });
     if let Some(native) = rtg {
         return integer_rtg_present_layout((0, 0, surface.0, surface.1), native, chrome_dst);
     }
+    // With no sub-rect to show, the window's display rows differ from the
+    // texture's (a smooth RTG frame under the tv aspect): the whole
+    // display region is drawn at their shape.
+    let src = src.unwrap_or_else(whole_display_src);
+    if !integer && !crate::video::autocrop() && fills_window_glass(src) {
+        // Without autocrop a smooth draw shows the whole glass -- the
+        // square canvas under the tv aspect, its aperture or the whole
+        // display region -- which is the classic letterbox's picture, so
+        // it keeps that letterbox as the single draw it stands in for
+        // did: the picture over the chrome, centred together, the bar
+        // under the picture in a window taller than the glass. Autocrop
+        // docks the band to the bottom instead, its menu-widened view
+        // included, so opening a menu never moves the bar.
+        let chrome_h = chrome_dst.map_or(0, |(_, _, _, h)| h);
+        let picture_h = classic.3.saturating_sub(chrome_h).max(1);
+        return PresentLayout {
+            src_canvas: src.rect,
+            display_dst: (classic.0, classic.1, classic.2, picture_h),
+            filter: plan.filter(),
+            chrome_dst: chrome_dst.map(|(x, _, w, h)| (x, classic.1 + picture_h, w, h)),
+            factors: None,
+        };
+    }
     // The *requested* setting, not the classic plan's resolved multiple:
     // a surface too small for the whole canvas can still hold a whole
     // multiple of the crop (a 700-wide window around a 640-wide game),
     // and display_src_layout takes its own fit against the rect.
-    display_src_layout(
-        surface,
-        integer,
-        src.expect("a valid display source"),
-        chrome_dst,
-    )
+    display_src_layout(surface, integer, src, chrome_dst)
+}
+
+/// Whether `src` drawn at its pixel shape has the window's own picture
+/// shape, `FB_WIDTH` by `video::display_height` rows: what the classic
+/// letterbox gives the display region. Exact arithmetic: the glass draw's
+/// shapes (`glass_par`) are built to land on it exactly, and an autocrop
+/// rect generally does not.
+fn fills_window_glass(src: DisplaySrc) -> bool {
+    let (_, _, w, h) = src.rect;
+    w as u64 * u64::from(src.par.0) * crate::video::display_height() as u64
+        == h as u64 * u64::from(src.par.1) * FB_WIDTH as u64
+}
+
+/// The whole display region drawn at the shape the window gives it: its
+/// rows squeezed onto the window's display rows
+/// (`video::display_height`), unit columns.
+pub(super) fn whole_display_src() -> DisplaySrc {
+    DisplaySrc {
+        rect: (0, 0, FB_WIDTH, present_height()),
+        par: (
+            present_height() as u32,
+            crate::video::display_height() as u32,
+        ),
+        horizontal_repeat: 1,
+    }
 }
 
 /// Fit native RTG pixels against the available host display area, independently
@@ -828,11 +873,7 @@ pub(super) fn debug_present_layout(
     let (x, y, width, height) = viewport;
     let src = src
         .filter(|src| src.rect.2 > 0 && src.rect.3 > 0)
-        .unwrap_or(DisplaySrc {
-            rect: (0, 0, FB_WIDTH, present_height()),
-            par: (1, 1),
-            horizontal_repeat: 1,
-        });
+        .unwrap_or_else(whole_display_src);
     let mut layout = display_src_layout((width.max(1), height.max(1)), integer, src, None);
     layout.display_dst.0 += x;
     layout.display_dst.1 += y;
@@ -1013,13 +1054,18 @@ pub(super) fn integer_scaling_requested() -> bool {
     crate::video::display_scaling() == crate::config::DisplayScaling::Integer
 }
 
+/// Whether the emulator window draws the square canvas at the glass's
+/// pixel shape (`glass_par`): the tv aspect, under either scaling. A
+/// drawn bezel keeps the tv canvas and suspends the draw, like the other
+/// sub-rect conditions `App::display_canvas_src` checks per frame.
+pub(super) fn glass_draw_requested() -> bool {
+    crate::video::pixel_aspect() == crate::config::PixelAspect::Tv
+}
+
 /// Whether the emulator window draws with a whole-number factor per axis:
-/// integer scaling of the tv aspect, which presents the square canvas at
-/// the glass's pixel shape (`glass_par`, `per_axis_fit`). A drawn bezel
-/// keeps the tv canvas and suspends the draw, like the other sub-rect
-/// conditions `App::display_canvas_src` checks per frame.
+/// the glass draw under integer scaling (`per_axis_fit`).
 pub(super) fn per_axis_scaling_requested() -> bool {
-    integer_scaling_requested() && crate::video::pixel_aspect() == crate::config::PixelAspect::Tv
+    integer_scaling_requested() && glass_draw_requested()
 }
 
 /// Re-plan the emulator window's presentation for the given surface size

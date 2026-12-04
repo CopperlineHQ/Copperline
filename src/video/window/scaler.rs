@@ -1183,6 +1183,130 @@ mod tests {
         }
     }
 
+    /// A one-line pattern -- alternate field lines light and black, a
+    /// program's own scanline effect -- keeps every line through a smooth
+    /// fit of the tv aspect. The square canvas carries each woven row
+    /// unresampled and the sharp filter squeezes it onto the 4:3 glass in
+    /// one step, so every line spans more than a surface pixel and holds
+    /// its exact colour somewhere inside it. Resampling the 570 woven rows
+    /// onto the 537-row tv canvas first dropped 33 of them: lines one
+    /// canvas row tall, which the fractional scale then blurred towards
+    /// the neighbouring colour, beating against the full-height lines.
+    #[test]
+    fn a_smooth_tv_fit_keeps_every_line_of_a_one_line_pattern() {
+        use super::super::present::{
+            aperture_canvas_rect, copy_window_present_frame, display_src_layout, glass_par,
+            texture_height, texture_width, DisplaySrc,
+        };
+        use crate::config::{Overscan, TvCentre};
+        use crate::video::deinterlace::{OUT_HEIGHT, OUT_PIXELS};
+        use crate::video::present_common::{rgba, TV_PAL_PRESENT_HEIGHT};
+        use crate::video::{present_height, FB_WIDTH, PRESENT_HEIGHT_SQUARE};
+        let Some(gpu) = gpu() else {
+            return;
+        };
+        assert_eq!(present_height(), PRESENT_HEIGHT_SQUARE);
+        let (light, dark) = (rgba(0x66, 0xAA, 0xEE), rgba(0, 0, 0));
+        let mut src = vec![0u32; OUT_PIXELS];
+        for (row, pixels) in src.chunks_exact_mut(FB_WIDTH).enumerate() {
+            pixels.fill(if (row / 2) % 2 == 0 { light } else { dark });
+        }
+        // The size the window in issue 1038 drew it at.
+        let surface = (944u32, 707u32);
+        for (overscan, aperture, rect) in [
+            (
+                Overscan::Full,
+                None,
+                (0, 0, FB_WIDTH, PRESENT_HEIGHT_SQUARE),
+            ),
+            (
+                Overscan::Tv,
+                Some(TV_PAL_PRESENT_HEIGHT),
+                aperture_canvas_rect(TV_PAL_PRESENT_HEIGHT),
+            ),
+        ] {
+            let src_rect = DisplaySrc {
+                rect,
+                par: glass_par(overscan, aperture, OUT_HEIGHT),
+                horizontal_repeat: 1,
+            };
+            let layout = display_src_layout(surface, false, src_rect, None);
+            assert_eq!(layout.filter, ScaleFilter::SharpBilinear);
+            // The 4:3 glass, filling the window's height.
+            assert_eq!(layout.display_dst, (1, 0, 942, 707), "{overscan:?}");
+            for scale in [1, 2] {
+                let tex = (texture_width(scale) as u32, texture_height(scale) as u32);
+                let mut frame = vec![0u8; tex.0 as usize * tex.1 as usize * 4];
+                copy_window_present_frame(
+                    &src,
+                    OUT_HEIGHT,
+                    FB_WIDTH,
+                    &mut frame,
+                    scale,
+                    overscan,
+                    TvCentre::default(),
+                    aperture,
+                    false,
+                );
+                let composed: Vec<u32> = frame
+                    .chunks_exact(4)
+                    .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+                    .collect();
+                let px = render_draws(
+                    gpu.device(),
+                    gpu.queue(),
+                    &composed,
+                    tex,
+                    surface,
+                    FORMAT,
+                    &layout.draws(),
+                    None,
+                );
+                // The canvas rows of the shown rect down its centre column,
+                // as runs of one colour: every line two woven rows tall.
+                let column = FB_WIDTH / 2;
+                let canvas_row = |y: usize| composed[y * scale * tex.0 as usize + column * scale];
+                let mut runs: Vec<(usize, usize, u32)> = Vec::new();
+                for y in rect.1..rect.1 + rect.3 {
+                    match runs.last_mut() {
+                        Some(run) if run.2 == canvas_row(y) => run.1 = y + 1,
+                        _ => runs.push((y, y + 1, canvas_row(y))),
+                    }
+                }
+                let (dst_x, dst_y, dst_w, dst_h) = layout.display_dst;
+                let x = (dst_x + dst_w / 2) as usize;
+                let lines = &runs[1..runs.len() - 1];
+                assert!(
+                    lines.len() > 200,
+                    "{overscan:?} x{scale}: {} lines",
+                    lines.len()
+                );
+                for &(y0, y1, colour) in lines {
+                    assert_eq!(y1 - y0, 2, "{overscan:?} x{scale}: canvas rows {y0}..{y1}");
+                    // The surface rows whose centres fall inside the line;
+                    // at least one shows its colour, within the rounding
+                    // of a blend between two equal texels.
+                    let to_surface = |y: usize| {
+                        dst_y as f64 + (y - rect.1) as f64 * dst_h as f64 / rect.3 as f64
+                    };
+                    let (top, bottom) = (to_surface(y0), to_surface(y1));
+                    let want = colour.to_le_bytes();
+                    let held = (top.floor() as usize..bottom.ceil() as usize)
+                        .filter(|&p| (p as f64 + 0.5) > top && (p as f64 + 0.5) < bottom)
+                        .any(|p| {
+                            let got = px[p * surface.0 as usize + x];
+                            (0..3).all(|c| got[c].abs_diff(want[c]) <= 2)
+                        });
+                    assert!(
+                        held,
+                        "{overscan:?} x{scale}: line at canvas rows {y0}..{y1} \
+                         (surface {top:.1}..{bottom:.1}) never shows {want:?}"
+                    );
+                }
+            }
+        }
+    }
+
     /// The picture draw stands in for the CPU-composed texture: drawing
     /// the presentation buffer through its map gives the surface pixels
     /// that composing the texture on the CPU and drawing that gives, on

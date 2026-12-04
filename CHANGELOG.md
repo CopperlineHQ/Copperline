@@ -10,6 +10,19 @@ for the earlier release notes.
 
 ### Fixed
 
+- With Smooth scaling and the TV pixel aspect, a picture drawn with a
+  program's own scanline effect (lines alternately lit and dark) looks
+  even in the window instead of streaked with thick and faint lines. The
+  window first resampled the picture's 570 lines to 537 for its 4:3
+  shape, dropping up to 33 of them, then scaled the result to the window
+  size, which blurred the lines left one row tall. It now scales the
+  whole picture onto the 4:3 window in one step, as Integer scaling
+  already did, and the lines stay even in a window at least the
+  picture's 1x size. Menus and panels look as before: while one is open
+  the picture is drawn the old way. Screenshots and recordings are
+  unchanged
+  ([#1038](https://github.com/CopperlineHQ/Copperline/issues/1038)).
+
 - 31 kHz programmable screen modes such as DblNTSC and DblPAL fill the
   display at a sensible shape instead of a tall, narrow strip. A DblNTSC
   640x400 screen (the AmigaVision launcher's mode) came out taller than it
