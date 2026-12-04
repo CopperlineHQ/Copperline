@@ -20,7 +20,7 @@ impl App {
         // canvas, so a manual resize survives, and note the height it is
         // being measured against.
         let was_canvas_sized = self.window_is_canvas_sized();
-        let canvas_before = window_present_height();
+        let canvas_before = window_canvas_height();
         crate::video::set_mt32_panel_shown(shown);
         if self.resync_canvas_height() {
             self.follow_canvas_change(was_canvas_sized, canvas_before);
@@ -42,7 +42,7 @@ impl App {
             return;
         }
         let was_canvas_sized = self.window_is_canvas_sized();
-        let canvas_before = window_present_height();
+        let canvas_before = window_canvas_height();
         crate::video::set_csynth_panel_shown(shown);
         if self.resync_canvas_height() {
             self.follow_canvas_change(was_canvas_sized, canvas_before);
@@ -73,7 +73,7 @@ impl App {
         // canvas, so a manual resize survives, and note the height it is
         // being measured against.
         let was_canvas_sized = self.window_is_canvas_sized();
-        let canvas_before = window_present_height();
+        let canvas_before = window_canvas_height();
         crate::video::set_keyboard_panel_shown(shown);
         if self.resync_canvas_height() {
             self.follow_canvas_change(was_canvas_sized, canvas_before);

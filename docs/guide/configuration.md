@@ -1360,8 +1360,10 @@ upload (and of the CPU copy, when a menu or overlay makes the frame
 compose on the CPU) -- worth trying on a slow host that falls short of
 real time in a high-density window. Integer scaling looks the same either
 way (its whole-number blocks are point-sampled from the 1x texture); the
-smooth fit selects rows at canvas resolution instead of the finer texture
-grid, which fine interlaced detail can show. Captures are never affected.
+smooth fit samples at canvas resolution instead of the finer texture grid,
+which only shows where the canvas resamples the field (super-hires detail,
+the 4:3 canvas behind a monitor bezel, a programmable scan). Captures are
+never affected.
 
 The emulated framebuffer always carries the full overscan field Denise
 produces; `overscan` picks how much of it is presented. `"tv"` presents
@@ -1428,7 +1430,14 @@ flips the mode live ([remembered like any menu setting](ui.md#menu-settings-pers
 a separate question from what the canvas is. The default `"smooth"` fits the
 canvas to the window preserving its aspect ratio and interpolates, so the
 picture always uses the full window height (or width) whatever fraction the
-scale works out to. `"integer"` instead draws the canvas at whole-number
+scale works out to. Under the TV aspect the smooth fit draws from the
+unresampled canvas too (one host row per woven scanline), squeezing it onto
+the 4:3 picture in that one interpolation step, so every scanline reaches
+the window and a program's own one-line pattern (alternate black lines as a
+scanline effect, line-by-line dithering) stays even at any window size; the
+window keeps the size and shape of the 4:3 picture. Host menus and panels
+are drawn on the same canvas, so under the TV aspect they appear 6 to 7%
+shorter than under the square aspect. `"integer"` instead draws the canvas at whole-number
 multiples -- the largest that fits the window, measured in physical device
 pixels, and under the TV aspect a separate whole number per axis (below)
 -- centred in black borders and point-sampled: every canvas pixel becomes
@@ -1475,8 +1484,9 @@ enough for an 8:7 ratio. Odd scanline multiples stay crisp on progressive
 displays because woven line pairs are identical. `pixel_aspect = "square"`
 with `"integer"` keeps the multiples uniform and square, for side-by-side
 pixel comparisons. Switching integer scaling on in TV mode resizes the
-window to the unresampled canvas; interactive screenshots follow it, while
-scheduled captures keep the configured aspect geometry. Monitor bezels (`bezel`) use the resampled TV canvas under
+window from the 4:3 picture to the unresampled canvas; interactive
+screenshots follow it, while scheduled captures keep the configured aspect
+geometry. Monitor bezels (`bezel`) use the resampled TV canvas under
 both scaling modes. Programmable (ECS/AGA VARBEAMEN) and RTG displays scale
 by uniform integer multiples. The menu's *Video Settings -> Scaling* item
 switches modes at runtime.

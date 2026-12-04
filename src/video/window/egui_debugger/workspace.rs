@@ -121,7 +121,7 @@ impl App {
             r.debug_viewport = None;
             r.window.set_min_inner_size(Some(LogicalSize::new(
                 crate::video::FB_WIDTH as f64 / 2.0,
-                crate::video::window::window_present_height() as f64 / 2.0,
+                crate::video::window::window_canvas_height() as f64 / 2.0,
             )));
         }
         self.refresh_window_title();

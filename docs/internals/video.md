@@ -1427,14 +1427,30 @@ content on a 1080p surface). Mixed-resolution playfields, sprites or Copper
 effects that distinguish the two columns retain the finer grid. Crop edges
 must also align to pairs; they are never moved inward to gain a larger scale.
 
-Integer scaling presents from the unresampled canvas in both TV and square pixel
-modes (`video::square_canvas`). In TV mode, `per_axis_fit` chooses horizontal
+Both scaling modes present from the unresampled canvas in both TV and square
+pixel modes (`video::square_canvas`). In TV mode the scaler pass draws it at
+the shape a standard scan has on the 4:3 glass (`glass_par`: about 1.078 for
+PAL, 0.854 for NTSC). Integer scaling's `per_axis_fit` chooses horizontal
 and vertical integer multipliers independently: the tallest fit whose pixel
-shape stays within 10% of the shape a standard scan has on the 4:3 glass
-(`glass_par`: about 1.078 for PAL, 0.854 for NTSC). On a 1080p display,
-200-line NTSC content scales to a 4:5 pixel aspect (1280x1000). Monitor
-bezels retain the resampled TV canvas, while RTG and programmable modes
-scale uniformly.
+shape stays within 10% of that shape. On a 1080p display, 200-line NTSC
+content scales to a 4:5 pixel aspect (1280x1000). Monitor bezels retain the
+resampled TV canvas, while RTG and programmable modes scale uniformly.
+
+The smooth fit draws the same sub-rect (`App::display_canvas_src`) at the
+glass shape with the sharp filter, so the woven rows reach the surface in
+one resample. Resampling them onto the 537-row TV canvas first, as the
+smooth fit once did, picked whole rows (`screenshot::scaled_source_row`) and
+dropped 33 of the 570: a one-line pattern lost half a line about every
+eight lines, and the fractional scale onto the surface then beat against
+that loss. The window keeps the 4:3 picture's size, so its logical height
+(`window_canvas_height`, from `video::display_height`) is the TV canvas's
+537 rows plus chrome while the texture carries the square canvas's 570
+(`window_present_height`); the chrome band is placed from the window's
+letterbox. A smooth RTG frame under the TV aspect, which shows no sub-rect,
+draws the whole display region at the window's rows above the chrome band
+(`whole_display_src`) instead of the classic single draw. With TV overscan
+an open menu or panel widens the rect to the whole canvas, pads included,
+as it does under integer scaling.
 
 Every redraw first re-syncs the surface to the host window's current size
 (`resync_surface_size`), rather than trusting the Resized event to have
@@ -1608,7 +1624,9 @@ It does not inherit the chipset canvas's integer fit, which can restrict a
 2x. The chrome band retains its classic size and docks to the bottom, as
 with autocrop. The debugger pane fits the same native dimensions within
 its own viewport, without a chrome band. A surface too small for 1x uses
-an aspect-preserving fractional fit. Smooth RTG keeps the classic layout.
+an aspect-preserving fractional fit. Smooth RTG keeps the classic layout,
+except under the TV aspect, where the display region is drawn at the
+window's 4:3 rows above the chrome band.
 
 The native fit fills the board destination; unused host surface around
 it remains black. Opening a menu or panel leaves that fit and the native
