@@ -9468,6 +9468,179 @@ fn programmable_glass_spans_the_unblanked_line() {
     assert_eq!(dblntsc((0x01, 0x21), true, false), None);
 }
 
+/// A DblNTSC scan (HTOTAL $81, VTOTAL $1DD) with a programmed sync pulse
+/// at colour clocks $0B..$15 and a blank $01..$21 around it, the blank
+/// reaching the picture (ECSENA and EXTBLKEN), run on to the first frame
+/// latched as programmable. Its glass is the unblanked span (8, 392) when a
+/// frame's retraces run under the blank and the sync-anchored line
+/// (-40, 480) otherwise.
+fn programmable_blank_glass_bus() -> Bus {
+    use crate::chipset::agnus::{BEAMCON0_BLANKEN, BEAMCON0_VARBEAMEN, BEAMCON0_VARHSYEN};
+    let mut bus = empty_bus();
+    bus.set_chipset_revisions(AgnusRevision::AgaAlice, DeniseRevision::AgaLisa);
+    bus.agnus.write_htotal(0x81);
+    bus.agnus.write_vtotal(0x1DD);
+    bus.agnus.write_hsstrt(0x0B);
+    bus.agnus.write_hsstop(0x15);
+    bus.agnus.write_hbstrt(0x01);
+    bus.agnus.write_hbstop(0x21);
+    bus.agnus
+        .write_beamcon0(BEAMCON0_VARBEAMEN | BEAMCON0_BLANKEN | BEAMCON0_VARHSYEN);
+    bus.denise.bplcon0 = BPLCON0_ECSENA;
+    bus.denise.bplcon3 = BPLCON3_EXTBLKEN;
+    run_to_programmable_blank_glass_wrap(&mut bus);
+    assert!(bus.current_frame_geometry.programmable);
+    bus
+}
+
+const PROGRAMMABLE_BLANK_GLASS: Option<(i32, u32)> = Some((8, 392));
+const PROGRAMMABLE_SYNC_GLASS: Option<(i32, u32)> = Some((-40, 480));
+/// BPLCON3 as a Copper list selecting AGA palette bank 7 writes it: bank 7
+/// and border blank, EXTBLKEN clear.
+const BPLCON3_BANK7_BRDRBLNK: u16 = 0xE020;
+
+/// Step the beam a colour clock at a time to horizontal position `hpos`.
+fn step_programmable_blank_glass_to_hpos(bus: &mut Bus, hpos: u32) {
+    while bus.agnus.hpos != hpos {
+        bus.advance_chipset(1);
+    }
+}
+
+/// Step the beam to the next frame wrap, stopping at its first colour clock.
+fn run_to_programmable_blank_glass_wrap(bus: &mut Bus) {
+    let frames = bus.emulated_frames;
+    while bus.emulated_frames == frames {
+        bus.advance_chipset(1);
+    }
+    assert_eq!((bus.agnus.vpos, bus.agnus.hpos), (0, 0));
+}
+
+/// The picture's programmed blank counts for the glass on any line of the
+/// frame, not only at the wrap. An AGA Copper list that selects a palette
+/// bank writes the whole of BPLCON3, so a menu setting colour 255 on each
+/// text line clears EXTBLKEN from there to the end of the frame. The lines
+/// above still retraced under the blank, so the DblNTSC glass stays the
+/// unblanked span; a whole frame without the blank brings back the
+/// sync-anchored line.
+#[test]
+fn programmable_glass_keeps_a_blank_cleared_partway_down_the_frame() {
+    let mut bus = programmable_blank_glass_bus();
+    run_to_programmable_blank_glass_wrap(&mut bus);
+    assert_eq!(bus.frame_presentation_h_window(), PROGRAMMABLE_BLANK_GLASS);
+
+    bus.advance_chipset(20 * 130);
+    bus.denise.bplcon3 = BPLCON3_BANK7_BRDRBLNK;
+    run_to_programmable_blank_glass_wrap(&mut bus);
+    assert_eq!(bus.frame_presentation_h_window(), PROGRAMMABLE_BLANK_GLASS);
+
+    run_to_programmable_blank_glass_wrap(&mut bus);
+    assert_eq!(bus.frame_presentation_h_window(), PROGRAMMABLE_SYNC_GLASS);
+}
+
+/// Each completed field presents the glass its own retraces set, not the
+/// one the field before it left: fields that alternate between taking the
+/// blank and not present the unblanked span and the sync-anchored line in
+/// step with them.
+#[test]
+fn programmable_glass_belongs_to_the_field_that_took_the_blank() {
+    let mut bus = programmable_blank_glass_bus();
+    for blanked in [true, false, true, false] {
+        bus.denise.bplcon3 = if blanked {
+            BPLCON3_EXTBLKEN
+        } else {
+            BPLCON3_BANK7_BRDRBLNK
+        };
+        run_to_programmable_blank_glass_wrap(&mut bus);
+        let expected = if blanked {
+            PROGRAMMABLE_BLANK_GLASS
+        } else {
+            PROGRAMMABLE_SYNC_GLASS
+        };
+        assert_eq!(bus.frame_presentation_h_window(), expected);
+    }
+}
+
+/// The glass samples the blank where the retrace runs, at the programmed
+/// sync pulse, not where the line counter rolls over. EXTBLKEN set late in
+/// each line and cleared again as the next begins never covers a retrace;
+/// set as each line begins and cleared past the sync it covers every one.
+#[test]
+fn programmable_glass_samples_the_blank_at_the_retrace() {
+    let mut bus = programmable_blank_glass_bus();
+    bus.denise.bplcon3 = BPLCON3_BANK7_BRDRBLNK;
+    run_to_programmable_blank_glass_wrap(&mut bus);
+
+    for _ in 0..2 {
+        let frames = bus.emulated_frames;
+        while bus.emulated_frames == frames {
+            step_programmable_blank_glass_to_hpos(&mut bus, 112);
+            bus.denise.bplcon3 = BPLCON3_EXTBLKEN;
+            step_programmable_blank_glass_to_hpos(&mut bus, 0);
+            bus.denise.bplcon3 = BPLCON3_BANK7_BRDRBLNK;
+        }
+        assert_eq!(bus.frame_presentation_h_window(), PROGRAMMABLE_SYNC_GLASS);
+    }
+
+    for _ in 0..2 {
+        let frames = bus.emulated_frames;
+        while bus.emulated_frames == frames {
+            bus.denise.bplcon3 = BPLCON3_EXTBLKEN;
+            step_programmable_blank_glass_to_hpos(&mut bus, 40);
+            bus.denise.bplcon3 = BPLCON3_BANK7_BRDRBLNK;
+            step_programmable_blank_glass_to_hpos(&mut bus, 0);
+        }
+        assert_eq!(bus.frame_presentation_h_window(), PROGRAMMABLE_BLANK_GLASS);
+    }
+}
+
+/// A blank programmed away from the sync pulse later in the frame is a
+/// slit in the picture: it neither replaces the retrace blank the frame's
+/// earlier lines took nor, as the live blank, hides that one.
+#[test]
+fn programmable_glass_keeps_the_retrace_blank_over_a_later_slit() {
+    let mut bus = programmable_blank_glass_bus();
+    run_to_programmable_blank_glass_wrap(&mut bus);
+    bus.advance_chipset(20 * 130);
+    bus.agnus.write_hbstrt(0x60);
+    bus.agnus.write_hbstop(0x68);
+    bus.advance_chipset(20 * 130);
+    assert_eq!(
+        bus.compute_presentation_h_window(),
+        PROGRAMMABLE_BLANK_GLASS
+    );
+    run_to_programmable_blank_glass_wrap(&mut bus);
+    assert_eq!(bus.frame_presentation_h_window(), PROGRAMMABLE_BLANK_GLASS);
+
+    run_to_programmable_blank_glass_wrap(&mut bus);
+    assert_eq!(bus.frame_presentation_h_window(), PROGRAMMABLE_SYNC_GLASS);
+}
+
+/// The glass's blank history is emulated state, so a state taken at the
+/// wrap rebuilds the window the uninterrupted run holds for the field
+/// starting there, and the field after the load presents the blank its
+/// first lines took although EXTBLKEN is clear at every wrap.
+#[test]
+fn programmable_glass_rebuilds_at_a_state_load_on_the_wrap() {
+    let mut bus = programmable_blank_glass_bus();
+    for _ in 0..2 {
+        bus.denise.bplcon3 = BPLCON3_EXTBLKEN;
+        bus.advance_chipset(20 * 130);
+        bus.denise.bplcon3 = BPLCON3_BANK7_BRDRBLNK;
+        run_to_programmable_blank_glass_wrap(&mut bus);
+        assert_eq!(bus.frame_presentation_h_window(), PROGRAMMABLE_BLANK_GLASS);
+    }
+
+    let in_progress = bus.current_frame_presentation_h_window;
+    bus.reset_transient_video_after_state_load();
+    assert_eq!(bus.current_frame_presentation_h_window, in_progress);
+
+    bus.denise.bplcon3 = BPLCON3_EXTBLKEN;
+    bus.advance_chipset(20 * 130);
+    bus.denise.bplcon3 = BPLCON3_BANK7_BRDRBLNK;
+    run_to_programmable_blank_glass_wrap(&mut bus);
+    assert_eq!(bus.frame_presentation_h_window(), PROGRAMMABLE_BLANK_GLASS);
+}
+
 /// The renderer draws the frame that just completed. If the next frame
 /// programs a shorter VARBEAMEN scan before the host presents that
 /// completed standard frame, the standard frame's bottom border still

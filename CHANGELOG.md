@@ -32,9 +32,10 @@ for the earlier release notes.
   and bottom. A mode that programs a blank around its sync pulse now shows
   its unblanked area, the part of the scan the mode itself marks visible
   and that a monitor is adjusted to fill, so the same screen fills about
-  four fifths of the width and nine tenths of the height. Modes that
-  program a sync pulse but no blank around it keep the previous
-  presentation.
+  four fifths of the width and nine tenths of the height. This holds when
+  a program switches the blank off partway down the screen, as the
+  launcher's coloured menu text does on every line. Modes that program a
+  sync pulse but no blank around it keep the previous presentation.
 
 - The ALARM demo 1824 Overture runs on the default A500 (512K chip and
   512K slow RAM) instead of crashing with a Guru (`#00000004`) in its
