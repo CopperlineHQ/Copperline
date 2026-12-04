@@ -698,9 +698,6 @@ launcher choice and the guest benchmark in phase 5.
    - SCSI START STOP UNIT spinning a timed drive down and up, and NOT
      READY / becoming ready while it spins up.
 
-This is a new feature with new config surface, so it is based on `main`,
-not `v1` (`RELEASE.md`, "Branches").
-
 ## Open questions for the maintainer
 
 - Should `period` ever become a machine-profile default (say, the A600HD /

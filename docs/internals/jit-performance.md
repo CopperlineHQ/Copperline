@@ -30,14 +30,12 @@ assets.
 ## CI AROS performance gate
 
 The `Performance` workflow runs `AROS performance gate` on every PR and on
-pushes to `main` and `v1`, with no path filter. It compares `copperline-bench`
+pushes to `main`, with no path filter. It compares `copperline-bench`
 executables built using the same stable Rust toolchain, `--release --locked
 --no-default-features --features bench-bin`: once from the full commit SHA in
 `tools/performance/baseline.json`, and once from the candidate (the PR merge
 commit on a PR). This pins a cumulative comparison point before Bus or
 workspace refactoring. It does not move to each PR's parent automatically.
-Both branches share this one baseline, including any differences between
-`main` and `v1`; a forward merge does not select a different baseline.
 Require **AROS performance gate** in the protected branches' rules to make
 the check a mandatory merge gate; adding the workflow does not change those
 repository settings.
@@ -46,7 +44,7 @@ The baseline cache holds only the executable, keyed by its source SHA,
 the complete `rustc -Vv` output and workflow hash, runner OS/architecture
 and Ubuntu image family. Workflow changes invalidate the build recipe too.
 An exact hit skips baseline compilation; a miss builds it with the same
-command. There are no fallback keys. Only pushes to `main` or `v1` save
+command. There are no fallback keys. Only pushes to `main` save
 shared baseline caches; PRs restore them without saving merge-ref copies.
 The candidate is always built. Cache key/hit records accompany the binary
 hash and source/toolchain provenance in the performance artifact.

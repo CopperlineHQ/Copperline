@@ -10,13 +10,12 @@ condition and add a TODO for the more accurate model that should replace it.
 
 ## Which branch
 
-Open fixes for released behaviour against `v1`, the 1.x maintenance branch:
-bug fixes, documentation corrections and packaging fixes. They reach `main`
-when `v1` is merged forward. Open new features, and changes that could break
+Open every pull request against `main`, the default branch: fixes,
+features and documentation alike. Releases are tagged from `main` too
+(RELEASE.md, "Branches"). Say in the pull request when a change could break
 existing configurations, save states or scripts (removed or renamed options,
-changed defaults, format or protocol changes), against `main`, the default
-branch. If you are not sure, use `main` and say so in the pull request; it
-can be retargeted. RELEASE.md ("Branches") has the details.
+changed defaults, format or protocol changes), and record it in
+`CHANGELOG.md`.
 
 ## Assets
 

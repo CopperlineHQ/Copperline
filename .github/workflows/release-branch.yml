@@ -3,10 +3,10 @@ name: Release branch check
 # Shared by the workflows that publish copperline.dev (docs-site.yml and
 # wasm-demo.yml), so they cannot disagree about which tags go live.
 #
-# Releases are cut only from the vN maintenance branches (RELEASE.md,
-# "Branches"), so a v* tag pushed anywhere else -- a test tag on main, say --
-# must not replace what the site shows. On a tag push this reports whether
-# the tagged commit is on an origin/vN branch. Any other trigger (a manual
+# Releases are tagged only on main (RELEASE.md, "Branches"), so a v* tag
+# pushed anywhere else -- a test tag on a pull request's branch, say -- must
+# not replace what the site shows. On a tag push this reports whether the
+# tagged commit is on origin/main. Any other trigger (a manual
 # workflow_dispatch run of the caller) may publish whatever ref it runs on.
 on:
   workflow_call:
@@ -17,7 +17,7 @@ on:
 
 jobs:
   check:
-    name: Check the tag is on a release branch
+    name: Check the tag is on main
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
@@ -37,11 +37,11 @@ jobs:
             exit 0
           fi
           branches=$(git branch -r --contains "$GITHUB_SHA" --format='%(refname:short)' \
-            | grep -E '^origin/v[0-9]+$' || true)
+            | grep -E '^origin/main$' || true)
           if [ -n "$branches" ]; then
-            echo "$TAG is on release branch(es): $branches"
+            echo "$TAG is on main"
             echo "publish=true" >> "$GITHUB_OUTPUT"
           else
-            echo "::notice::$TAG is not on a vN release branch; copperline.dev is left unchanged."
+            echo "::notice::$TAG is not on main; copperline.dev is left unchanged."
             echo "publish=false" >> "$GITHUB_OUTPUT"
           fi

@@ -29,7 +29,7 @@ name: Windows
 # and is where a change that breaks the training shows up first.
 on:
   push:
-    branches: [main, v1]
+    branches: [main]
     tags: ["v*"]
     paths:
       - "src/**"

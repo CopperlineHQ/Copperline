@@ -266,11 +266,8 @@ workspace members covered by `cargo fmt --all --check`; the excluded standalone
 crates under `crates/` (`cputest-runner`, `hostsocket-plugin`, `zz9k-plugin`)
 are checked from their own directories in CI.
 
-`main` is the development line and `v1` the 1.x maintenance branch. Base bug
-fixes, documentation corrections and packaging fixes on `v1`, which is merged
-forward into `main`; base new features and compatibility-breaking changes
-(removed or renamed options, changed defaults, save-state or protocol format
-changes) on `main` (`RELEASE.md`, "Branches").
+`main` is the only long-lived branch: base every change on it, fixes and
+features alike, and releases are tagged from it (`RELEASE.md`, "Branches").
 
 User and developer documentation lives in `docs/` (MyST Markdown): usage in
 `docs/guide/`, debugger interfaces in `docs/debugger/`, architecture and

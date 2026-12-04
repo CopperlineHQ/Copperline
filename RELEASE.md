@@ -5,73 +5,22 @@ crates.io library, so the root package remains marked `publish = false`.
 
 ## Branches
 
-Copperline has two long-lived branches:
+`main` is the only long-lived branch. It is the default branch, every pull
+request targets it, and every release is tagged on it.
 
-- `main` is the default branch and the development line. New features, and
-  anything that breaks compatibility, land here for the next major release.
-  Nothing is released from `main`: when that release is ready for its first
-  beta, cut `v2` from `main` and tag the beta there.
-- `v1` is the 1.x maintenance branch, cut from `main` after 1.0.0. Fixes land
-  here, and 1.x releases are tagged from it.
+To release, follow the rest of this checklist on `main`: bump the version,
+run the checks, push the release commit, tag it, then commit the Homebrew
+update. Push the release commit to `main` before the tag: the `Browser demo`
+and `Docs site HTML` workflows publish to copperline.dev only when the
+tagged commit is already on `main`, and skip any other `v*` tag with a
+notice (the release-asset workflows still run for it). To show an earlier
+release on the site again, run those two workflows by hand (Actions tab,
+"Use workflow from") on its tag.
 
-Fixes reach `main` by merging `v1` forward, not by cherry-picking:
-
-```sh
-git checkout main
-git merge --no-ff v1
-```
-
-Merge forward after each fix lands on `v1` and after every release from it,
-so `git log main..v1` stays empty between merges and no fix is left behind.
-The exception is a fix that was made on `main` first and also affects 1.x:
-cherry-pick it onto a branch from `v1` with `git cherry-pick -x`, so the
-commit records where it came from, and open the pull request against `v1`.
-
-What may land on `v1`: bug fixes, documentation corrections, packaging fixes,
-dependency patch and security updates, and small additions that change no
-existing behaviour. What may not: anything that stops existing
-configurations, save states or scripts working the same way. That rules out
-removed or renamed configuration keys and command-line flags, changed
-defaults, save-state chunk version bumps (an additive `#[serde(default)]`
-field is fine), netplay wire protocol changes, MSRV bumps and new major or
-minor series of dependencies. Dependabot opens grouped patch updates against
-`v1`; it raises security updates against `main` only, so port those by hand
-(`cargo deny` in CI on `v1` flags the advisory).
-
-Resolving a forward merge:
-
-- `Cargo.toml` and the lockfiles: a release bump on `v1` edits the version
-  line that `main` also owns. Keep `main`'s version.
-- `crates/copperline-web/Cargo.lock`, `crates/copperline-player/Cargo.lock`
-  and `crates/copperline-libretro/Cargo.lock`: `main` deleted them when the
-  frontends joined the root workspace, which locks them in the root
-  `Cargo.lock`. A `v1` change to one shows as a modify/delete conflict; keep
-  the deletion.
-- `packaging/linux/dev.copperline.Copperline.metainfo.xml`: keep both
-  sides, so `main` lists every release.
-- `Formula/copperline.rb`: take `v1`'s while `v1` is the newest stable line.
-  The tap serves the formula from the default branch, so the forward merge is
-  what moves `brew upgrade` users to a 1.x release. `brew install --HEAD`
-  builds `main`.
-- Golden renders (`timing-test/golden/`, `tests/golden/`): when both sides
-  changed one, re-bless on the merge result rather than picking a side (see
-  `timing-test/README.md`).
-
-To release from `v1`, follow the rest of this checklist on `v1`: bump the
-version, run the checks, push the branch, tag, then commit the Homebrew
-update there and merge forward. Push the release commit to `v1` before the
-tag: the `Browser demo` and `Docs site HTML` workflows publish to
-copperline.dev only when the tagged commit is already on a `vN` release
-branch, and skip any other `v*` tag with a notice (the release-asset
-workflows still run for it). Once two release branches are live, such as
-`v1` alongside a `v2` beta, the site shows whichever of their tags was pushed
-last; to switch it back, run those two workflows by hand (Actions tab, "Use
-workflow from") on the tag the site should show.
-
-The push-triggered workflows run on both branches, and pull requests are
-checked whichever branch they target. Those workflows save Rust build caches
-only on `main`; on `v1` they restore the default branch's. The CPU
-conformance workflow follows the same cache policy for PR and scheduled runs.
+The push-triggered workflows run on `main`, and pull requests are checked
+before they merge. Those workflows save Rust build caches only on `main`.
+The CPU conformance workflow follows the same cache policy for PR and
+scheduled runs.
 
 ## Changelog and manual compatibility
 
@@ -87,8 +36,7 @@ Review `docs/guide/troubleshooting.md` when a compatibility rule or hardware
 limit changes. The HTML banner and sidebar footer, and the PDF opening page,
 are generated from the checked-out package version and source revision; run
 `python3 tools/prepare-docs.py` before building HTML (the PDF helper does this
-automatically). After a forward merge, regenerate from the destination branch
-rather than keeping the maintenance branch's generated version text.
+automatically).
 
 The published `/docs` site describes the last published build, which may be a
 different series from an installed executable. Keep the version identity in
@@ -183,7 +131,7 @@ cargo tree --workspace > /dev/null                       # root version bump
 ```
 
 The `Lockfile sync` workflow (`.github/workflows/locks.yml`) runs these
-checks on every pull request, push to `main` or `v1`, and `v*` tag push, so a tag
+checks on every pull request, push to `main`, and `v*` tag push, so a tag
 cut from a commit with a stale lock turns red within about a minute --
 delete and re-cut the tag if that happens. The pre-tag check below is still
 part of the checklist so the drift never reaches the tag at all; the
@@ -515,7 +463,7 @@ come from the build cache, since every crate is built against a profile
 that is new each run. Expect a release's macOS and Windows packages hours
 after the tag, not minutes.
 The price is that those two workflows take the profile-guided path only at
-a release. Before tagging, run each by hand on the release branch (Actions
+a release. Before tagging, run each by hand on `main` (Actions
 tab, "Run workflow"; for `Windows` leave `release_tag` empty and set
 `signing` to `none`) and let it finish: that is the same build the tag
 will make, and its packages are smoke-tested the same way.

@@ -5,7 +5,7 @@ name: CPU conformance
 # runner README for current full-corpus 020+ adapter replay limits.
 on:
   push:
-    branches: [main, v1]
+    branches: [main]
   pull_request:
   schedule:
     - cron: "23 4 * * *"

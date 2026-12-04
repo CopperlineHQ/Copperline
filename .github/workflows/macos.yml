@@ -29,7 +29,7 @@ name: macOS
 # right-click-Open workaround.
 on:
   push:
-    branches: [main, v1]
+    branches: [main]
     tags: ["v*"]
     paths:
       - "src/**"

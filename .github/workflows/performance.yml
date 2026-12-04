@@ -2,7 +2,7 @@ name: Performance
 
 on:
   push:
-    branches: [main, v1]
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
@@ -78,7 +78,7 @@ jobs:
         # Shared caches come only from branch pushes, never PR merge refs.
         if: >-
           github.event_name == 'push' &&
-          (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/v1') &&
+          github.ref == 'refs/heads/main' &&
           steps.baseline-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:

@@ -14,7 +14,7 @@ name: AppImage
 # exercised long before a release depends on it.
 on:
   push:
-    branches: [main, v1]
+    branches: [main]
     tags: ["v*"]
     paths:
       - "src/**"

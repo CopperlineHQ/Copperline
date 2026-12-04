@@ -6,7 +6,7 @@ repository root does not run these tests or dependency unit tests.
 
 ## PR gate
 
-`CPU conformance (020+)` runs on every PR and push to `main`/`v1`, without
+`CPU conformance (020+)` runs on every PR and push to `main`, without
 path filters. It combines:
 
 - The pinned WinUAE generator's cases for every entry in `pr-opcodes.txt`

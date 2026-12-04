@@ -49,8 +49,7 @@ bounded independently, and reads reach EOF to preserve checksum checks.
 `ci.yml` builds all targets and runs each for ten seconds on every PR and
 push. `fuzz.yml` runs all nine independently for fifteen minutes daily,
 and can be started with `workflow_dispatch`. GitHub schedules run the
-workflow on the default branch, so a maintenance-branch change must be
-merged forward before its daily schedule becomes active.
+workflow on the default branch, `main`.
 
 The campaign builds use 16 codegen units to keep instrumentation builds
 within the job budget. Both jobs build once and then run the instrumented
