@@ -783,7 +783,6 @@ impl Bus {
             self.bitplane_ddfstart_miss = None;
             self.bitplane_ddfstop_held = None;
             self.ocs_same_line_diw_start_blocked_vpos = None;
-            self.note_line_horizontal_blank();
             // Carry the DDF sequencer flops into the new line. Quanta are at
             // most a few colour clocks, so exactly one line boundary can be
             // crossed per advance.
@@ -799,10 +798,34 @@ impl Bus {
         if tick.new_frames == 0 && old_vpos < display_start && self.agnus.vpos >= display_start {
             self.capture_current_frame_display_start();
         }
+        // A programmable scan's glass follows the blank each line's retrace
+        // runs under: sample it as the beam reaches the programmed sync
+        // pulse, the old line's before any wrap and the new line's after.
+        // An advance crosses at most one line boundary.
+        let crossed_line = tick.new_lines != 0 || tick.new_frames != 0;
+        if self.current_frame_geometry.programmable
+            && self
+                .agnus
+                .programmable_hsync_window()
+                .is_some_and(|(hsstrt, _)| {
+                    old_hpos <= hsstrt && (crossed_line || hsstrt < self.agnus.hpos)
+                })
+        {
+            self.sample_retrace_horizontal_blank();
+        }
         for _ in 0..tick.new_frames {
             self.emulated_frames = self.emulated_frames.saturating_add(1);
             self.begin_new_beam_frame();
             self.notify_video_slot_field_complete();
+        }
+        if crossed_line
+            && self.current_frame_geometry.programmable
+            && self
+                .agnus
+                .programmable_hsync_window()
+                .is_some_and(|(hsstrt, _)| hsstrt < self.agnus.hpos)
+        {
+            self.sample_retrace_horizontal_blank();
         }
         if tick.new_frames != 0 {
             // A wrap that came earlier than the bound assumed (a frame

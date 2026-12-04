@@ -1145,13 +1145,14 @@ pub struct Bus {
     current_frame_presentation_v_window: Option<(i32, u32)>,
     #[serde(skip)]
     last_frame_presentation_v_window: Option<(i32, u32)>,
-    /// The programmed horizontal blank the picture last took in the frame
-    /// in progress (`display_horizontal_blank`, sampled as each line ends),
-    /// for the horizontal glass latched at the next wrap. Software can
-    /// clear BPLCON3.EXTBLKEN partway down a frame as a side effect -- a
-    /// Copper list selecting an AGA palette bank writes the whole register
-    /// -- and the mode's active line is still the span it blanked around.
-    /// Emulated history, so it round-trips through a state.
+    /// The programmed horizontal blank the frame in progress last ran a
+    /// retrace under (`retrace_horizontal_blank`, sampled as the beam
+    /// reaches each line's programmed sync pulse), which sets that frame's
+    /// horizontal glass. Software can clear BPLCON3.EXTBLKEN partway down
+    /// a frame as a side effect -- a Copper list selecting an AGA palette
+    /// bank writes the whole register -- and the mode's active line is
+    /// still the span it blanked around. Emulated history, so it
+    /// round-trips through a state.
     #[serde(default)]
     frame_horizontal_blank: Option<(u32, u32)>,
     lazy_collision_vpos: u32,
@@ -9353,7 +9354,7 @@ impl Bus {
     /// is the unblanked span, HBSTOP to the next HBSTRT: the mode's own
     /// statement of its active line, which is what a monitor is adjusted
     /// to fill (the porches, sync and retrace all lie inside the blank).
-    /// It counts when the picture took the blank on any line of the
+    /// It counts when the retrace ran under the blank on any line of that
     /// frame, not only when BPLCON3.EXTBLKEN is still set at the wrap.
     /// Without one the monitor's raster is anchored at the sync pulse
     /// instead, showing the line from the sync trailing edge to the next
@@ -9370,12 +9371,22 @@ impl Bus {
         }
     }
 
-    /// Compute the window from the live blank and sync latches (or the
-    /// blank the picture took earlier in the frame, `frame_horizontal_blank`)
-    /// and the just-latched frame geometry; called at the frame wrap (and
-    /// after a state load) so presentation always sees a consistent
-    /// snapshot.
+    /// The window for the frame in progress: the blank it has run a
+    /// retrace under so far (`frame_horizontal_blank`), else the live one,
+    /// with the latched frame geometry. Called at the frame wrap (and after
+    /// a state load) so presentation always sees a consistent snapshot, and
+    /// again whenever a line's retrace takes a different blank.
     pub(crate) fn compute_presentation_h_window(&self) -> Option<(i32, u32)> {
+        self.presentation_h_window_for(
+            self.frame_horizontal_blank
+                .or_else(|| self.retrace_horizontal_blank()),
+        )
+    }
+
+    /// The window a frame whose retraces ran under `blank` (a retrace
+    /// blank from `retrace_horizontal_blank`, or None) presents, for the
+    /// latched frame geometry and the programmed sync pulse.
+    fn presentation_h_window_for(&self, blank: Option<(u32, u32)>) -> Option<(i32, u32)> {
         const CAPTURE_APERTURE_START_CCK: i32 = 31;
         // 35 ns ticks per colour clock, and per framebuffer pixel.
         const TICKS_PER_CCK: u32 = 8;
@@ -9386,20 +9397,7 @@ impl Bus {
         }
         let (hsstrt, hsstop) = self.agnus.programmable_hsync_window()?;
         let line_ticks = geometry.line_cck * TICKS_PER_CCK;
-        // Only a blank that encloses the sync pulse is the retrace
-        // interval; one elsewhere on the line is a slit in the picture,
-        // and the monitor stays anchored at the sync.
-        let blank = self
-            .display_horizontal_blank()
-            .or(self.frame_horizontal_blank);
-        if let Some((hbstrt, hbstop)) = blank.filter(|&blank| {
-            blank.0 < line_ticks
-                && blank.1 < line_ticks
-                && crate::chipset::agnus::blank_window_encloses(
-                    blank,
-                    (hsstrt * TICKS_PER_CCK, hsstop * TICKS_PER_CCK),
-                )
-        }) {
+        if let Some((hbstrt, hbstop)) = blank {
             // The blank asserts at HBSTRT and clears at HBSTOP, wrapping
             // through the line start when it starts after it stops.
             let unblanked = if hbstrt > hbstop {
@@ -9418,6 +9416,29 @@ impl Bus {
         let visible_cck = geometry.line_cck.saturating_sub(sync_len).max(1);
         let src_x0 = (hsstop as i32 - CAPTURE_APERTURE_START_CCK) * 4;
         Some((src_x0, visible_cck * 4))
+    }
+
+    /// The live programmed blank when it is the retrace interval: one that
+    /// encloses the programmed sync pulse within the latched line length.
+    /// A blank elsewhere on the line is a slit in the picture, and the
+    /// monitor stays anchored at the sync.
+    fn retrace_horizontal_blank(&self) -> Option<(u32, u32)> {
+        let (hsstrt, hsstop) = self.agnus.programmable_hsync_window()?;
+        let line_ticks = self.current_frame_geometry.line_cck * 8;
+        self.display_horizontal_blank().filter(|&blank| {
+            blank.0 < line_ticks
+                && blank.1 < line_ticks
+                && crate::chipset::agnus::blank_window_encloses(blank, (hsstrt * 8, hsstop * 8))
+        })
+    }
+
+    /// Settle the completed frame's window on the blank its own retraces
+    /// ran under, or the sync-anchored window when none did, before the
+    /// wrap promotes it; then start the next frame's history empty.
+    pub(super) fn settle_frame_presentation_h_window(&mut self) {
+        self.current_frame_presentation_h_window =
+            self.presentation_h_window_for(self.frame_horizontal_blank);
+        self.frame_horizontal_blank = None;
     }
 
     /// The vertical glass window for presenting a programmable scan, as
@@ -9818,12 +9839,16 @@ impl Bus {
         (events, self.bus_event_next_sequence, dropped)
     }
 
-    /// Note the programmed horizontal blank the picture took on the line
-    /// just ended, if any, for the glass latched at the next frame wrap
-    /// (`frame_horizontal_blank`).
-    pub(super) fn note_line_horizontal_blank(&mut self) {
-        if let Some(blank) = self.display_horizontal_blank() {
+    /// The beam has reached the programmed sync pulse: note the blank the
+    /// line's retrace runs under, if it is a retrace blank, as the frame's
+    /// (`frame_horizontal_blank`), and move the frame's window with it.
+    pub(super) fn sample_retrace_horizontal_blank(&mut self) {
+        let Some(blank) = self.retrace_horizontal_blank() else {
+            return;
+        };
+        if self.frame_horizontal_blank != Some(blank) {
             self.frame_horizontal_blank = Some(blank);
+            self.current_frame_presentation_h_window = self.presentation_h_window_for(Some(blank));
         }
     }
 

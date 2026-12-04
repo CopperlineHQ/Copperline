@@ -50,6 +50,7 @@ impl Bus {
         self.log_bus_accounting_frame();
         self.finish_frame_bus_trace();
         self.retain_native_previous_field();
+        self.settle_frame_presentation_h_window();
         let promote_render_frame = !self.current_frame_render_blocked;
         if promote_render_frame {
             self.last_frame_render_base = Some(self.current_frame_render_base);
@@ -210,9 +211,9 @@ impl Bus {
         // start's.
         self.reevaluate_diw_vertical_flop();
         self.current_frame_geometry = self.compute_frame_geometry();
+        // Until a line of the frame starting now reaches its retrace, its
+        // window follows the live blank.
         self.current_frame_presentation_h_window = self.compute_presentation_h_window();
-        // The frame starting now records the blank its own lines take.
-        self.frame_horizontal_blank = None;
         self.current_frame_presentation_v_window = self.compute_presentation_v_window();
         if self.current_frame_geometry.programmable {
             self.current_frame_visible_start_vpos = self.current_frame_geometry.visible_start_vpos;
