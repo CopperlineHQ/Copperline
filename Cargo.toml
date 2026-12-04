@@ -448,7 +448,7 @@ libloading = { version = "0.9", optional = true }
 # System_Console put away the console window a desktop launch is given
 # (src/winconsole.rs). Win32_UI_Shell is ShellExecuteW, which hands the update
 # check's release page to the default browser (src/update.rs).
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     "Win32_Networking_WinSock",
