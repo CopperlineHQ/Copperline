@@ -30,13 +30,8 @@ fn repeated_frame_test_input() -> RenderInput {
         presentation_h_window: None,
         presentation_v_window: None,
         visible_start_vpos: PAL_VISIBLE_LINE0 as u32,
-        palette_split: (Palette::default(), Palette::default(), false),
         render_base: RenderRegisterSnapshot::default(),
         frame_render_events: Vec::new(),
-        current_render_base: RenderRegisterSnapshot::default(),
-        current_render_events: Vec::new(),
-        bottom_palette_events: Vec::new(),
-        top_palette_end: Palette::default(),
         chip_ram: std::sync::Arc::new(vec![0; 1024]),
         chip_ram_writes: Vec::new(),
         captured_bitplane_rows: std::sync::Arc::new(vec![Some(row)]),
@@ -343,6 +338,58 @@ fn fine_window_scan_solver_matches_counter_replay() {
             assert_eq!(solved, replayed, "case {case}");
         }
     }
+}
+
+#[test]
+fn window_flop_enters_the_framebuffer_in_the_state_the_lines_above_leave() {
+    // At v=$10, above the framebuffer, the Copper moves both window edges
+    // out of the counter's reach: start $01 and stop $1E8 never match on a
+    // line past the OCS free-running lines 0-8. Whatever state the
+    // flip-flop holds at that write it keeps for the frame.
+    let rewrite = |hpos, offset, value| BeamRegisterWrite {
+        vpos: 0x10,
+        hpos,
+        offset,
+        value,
+        source: BeamWriteSource::Copper,
+    };
+    let events = [rewrite(0x08, 0x08E, 0x2C01), rewrite(0x0A, 0x090, 0x2CE8)];
+    let row0 = |frame_start_diwstop: u16| {
+        let start = ControlState {
+            diwstrt: 0x2C81,
+            diwstop: frame_start_diwstop,
+            ..ControlState::default()
+        };
+        let mut end = start;
+        for event in &events {
+            apply_diw_write(
+                &mut end.diwstrt,
+                &mut end.diwstop,
+                &mut end.diwhigh,
+                event.offset,
+                event.value,
+            );
+        }
+        let mut rows = Vec::new();
+        compute_h_window_rows_into(
+            &mut rows,
+            &[end],
+            &[Vec::new()],
+            PAL_VISIBLE_LINE0,
+            Some(PreVisibleWindow {
+                start,
+                events: &events,
+            }),
+        );
+        rows.remove(0)
+    };
+    // The frame starts with a reachable $1C1 stop, so every line up to the
+    // write ends with the flip-flop cleared: the window stays closed, even
+    // though vertical sync set it and the final values never clear it.
+    assert!(row0(0x2CC1).open_runs().is_empty());
+    // The frame starts with the unreachable $1D1 stop: the flip-flop set at
+    // vertical sync is never cleared, and the window stays open.
+    assert_eq!(row0(0x2CD1).open_runs(), &[(0, FB_WIDTH)]);
 }
 
 #[test]
@@ -948,16 +995,6 @@ fn cpu_event(vpos: u32, hpos: u32, offset: u16, value: u16) -> BeamRegisterWrite
     }
 }
 
-fn cpu_copper_irq_event(vpos: u32, hpos: u32, offset: u16, value: u16) -> BeamRegisterWrite {
-    BeamRegisterWrite {
-        vpos,
-        hpos,
-        offset,
-        value,
-        source: BeamWriteSource::CpuCopperIrq,
-    }
-}
-
 fn visible_lowres_control(bplcon0: u16) -> ControlState {
     ControlState {
         bplcon0,
@@ -968,110 +1005,6 @@ fn visible_lowres_control(bplcon0: u16) -> ControlState {
         ddfstop: 0x0038,
         ..ControlState::default()
     }
-}
-
-#[test]
-fn bottom_palette_replay_uses_matching_cpu_copper_irq_events() {
-    let frame_events = [cpu_copper_irq_event(0xFA, 0x40, 0x180, 0x0222)];
-    let bottom_events = [cpu_copper_irq_event(0xD4, 0x16, 0x180, 0x0222)];
-
-    assert!(should_replay_bottom_palette_events(
-        &frame_events,
-        &frame_events,
-        &bottom_events,
-        true
-    ));
-}
-
-#[test]
-fn bottom_palette_replay_not_reinjected_when_frame_has_matching_cpu_copper_irq_events() {
-    // A copper interrupt raised on the scanline above the bottom of an
-    // index band triggers a CPU palette MOVE. The cycle-stepped CPU records
-    // that write as a raw CpuCopperIrq event at the beam position where the
-    // MOVE actually executes (one line later, after interrupt latency). The
-    // bottom-palette replay carries the same write stamped at the earlier
-    // copper-interrupt trigger position. Both should not be applied: the raw
-    // beam-accurate write is authoritative, so the replay must not be
-    // injected (otherwise it recolors the band's final visible scanline).
-    let frame_events = [cpu_copper_irq_event(0xD5, 0x2B, 0x19C, 0x0999)];
-    let bottom_events = [cpu_copper_irq_event(0xD4, 0x0B, 0x19C, 0x0999)];
-
-    assert!(should_replay_bottom_palette_events(
-        &frame_events,
-        &frame_events,
-        &bottom_events,
-        true
-    ));
-    assert!(!should_inject_bottom_palette_replay_events(
-        &frame_events,
-        &frame_events,
-        &bottom_events,
-        true
-    ));
-}
-
-#[test]
-fn bottom_palette_replay_injected_when_frame_carries_palette_forward() {
-    // No raw CpuCopperIrq palette writes this frame: the palette was set by
-    // a copper interrupt in an earlier frame and must be replayed at the
-    // copper-interrupt beam position to reconstruct it for this frame.
-    let frame_events = [beam_event(0x19, 0x2D, 0x092, 0x0038)];
-    let bottom_events = [cpu_copper_irq_event(0xD4, 0x16, 0x180, 0x0222)];
-
-    assert!(should_inject_bottom_palette_replay_events(
-        &frame_events,
-        &[],
-        &bottom_events,
-        true
-    ));
-}
-
-#[test]
-fn bottom_palette_replay_persists_when_frame_has_no_palette_timing() {
-    let frame_events = [beam_event(0x19, 0x2D, 0x092, 0x0038)];
-    let bottom_events = [cpu_copper_irq_event(0xD4, 0x16, 0x180, 0x0222)];
-
-    assert!(should_replay_bottom_palette_events(
-        &frame_events,
-        &[],
-        &bottom_events,
-        true
-    ));
-}
-
-#[test]
-fn bottom_palette_replay_does_not_override_copper_palette_bands() {
-    let frame_events = [beam_event(0x84, 0xDF, 0x180, 0x0111)];
-    let bottom_events = [cpu_copper_irq_event(0xD4, 0x16, 0x180, 0x0222)];
-
-    assert!(!should_replay_bottom_palette_events(
-        &frame_events,
-        &[],
-        &bottom_events,
-        true
-    ));
-}
-
-#[test]
-fn current_cpu_copper_irq_palette_replay_requires_same_primary_bitplane_buffer() {
-    let completed_pointer_events = [
-        beam_event(0x20, 0x20, 0x0E0, 0x0004),
-        beam_event(0x20, 0x24, 0x0E2, 0x2000),
-    ];
-
-    assert!(primary_bitplane_buffer_carries_forward(
-        0x001000,
-        &completed_pointer_events,
-        0x042000,
-        &[],
-    ));
-    assert!(!primary_bitplane_buffer_carries_forward(
-        0x001000,
-        &completed_pointer_events,
-        0x052000,
-        &[],
-    ));
-    assert!(!primary_bitplane_buffer_carries_forward(0, &[], 0, &[],));
 }
 
 /// POS/CTL words for a sprite whose FIRST OUTPUT PIXEL sits at lo-res
@@ -2641,19 +2574,14 @@ fn small_visible_cpu_palette_batch_replays_by_beam_position() {
 }
 
 #[test]
-fn cpu_copper_irq_palette_writes_replay_by_beam_position() {
+fn cpu_palette_writes_inside_the_display_replay_by_beam_position() {
     let mut state = blank_state();
     let mut base_palettes = [state.palette; FB_HEIGHT];
     let mut palette_segments = vec![Vec::new(); FB_HEIGHT];
     let mut base_controls = [ControlState::from_render_state(&state); FB_HEIGHT];
     let mut control_segments = vec![Vec::new(); FB_HEIGHT];
     let mut manual_bpl_segments = Vec::new();
-    let events = [cpu_copper_irq_event(
-        0x45,
-        COPPER_WAIT_HPOS_FB0 as u32,
-        0x0180,
-        0x0FFF,
-    )];
+    let events = [cpu_event(0x45, COPPER_WAIT_HPOS_FB0 as u32, 0x0180, 0x0FFF)];
 
     apply_render_events(
         &mut state,
@@ -2696,6 +2624,75 @@ fn cpu_palette_writes_before_visible_area_update_frame_base() {
     assert!(palette_segments.iter().all(Vec::is_empty));
     assert_eq!(base_palettes[0][0], 0x0ACE);
     assert_eq!(base_palettes[FB_HEIGHT - 1][0], 0x0ACE);
+}
+
+#[test]
+fn palette_writes_above_the_first_row_fold_into_it_in_beam_order() {
+    // Every colour write that lands above the first captured line, from the
+    // Copper or the CPU, has reached the palette before that row's first
+    // pixel. The row opens with the palette those writes leave, in beam
+    // order: a Copper write and a later CPU write to the same entry leave
+    // the CPU's colour, on row 0 as on every row below it.
+    let mut state = blank_state();
+    let mut base_palettes = [state.palette; FB_HEIGHT];
+    let mut palette_segments = vec![Vec::new(); FB_HEIGHT];
+    let mut base_controls = [ControlState::from_render_state(&state); FB_HEIGHT];
+    let mut control_segments = vec![Vec::new(); FB_HEIGHT];
+    let mut manual_bpl_segments = Vec::new();
+    let events = [
+        beam_event(0x10, COPPER_WAIT_HPOS_FB0 as u32, 0x0180, 0x0F00),
+        cpu_event(0x20, COPPER_WAIT_HPOS_FB0 as u32, 0x0180, 0x00F0),
+    ];
+
+    apply_render_events(
+        &mut state,
+        &events,
+        &mut base_palettes,
+        &mut palette_segments,
+        &mut base_controls,
+        &mut control_segments,
+        &mut manual_bpl_segments,
+    );
+
+    assert!(palette_segments.iter().all(Vec::is_empty));
+    assert_eq!(base_palettes[0][0], 0x00F0);
+    assert_eq!(base_palettes[FB_HEIGHT - 1][0], 0x00F0);
+}
+
+#[test]
+fn cpu_palette_write_on_the_first_row_changes_it_from_its_beam_slot() {
+    // A CPU COLORxx write on the first captured line lands mid-row like any
+    // other: pixels left of its slot keep the colour the row opened with.
+    let mut state = blank_state();
+    let opening = state.palette[0];
+    let mut base_palettes = [state.palette; FB_HEIGHT];
+    let mut palette_segments = vec![Vec::new(); FB_HEIGHT];
+    let mut base_controls = [ControlState::from_render_state(&state); FB_HEIGHT];
+    let mut control_segments = vec![Vec::new(); FB_HEIGHT];
+    let mut manual_bpl_segments = Vec::new();
+    let events = [cpu_event(PAL_VISIBLE_LINE0 as u32, 0x7C, 0x0180, 0x00F0)];
+
+    apply_render_events(
+        &mut state,
+        &events,
+        &mut base_palettes,
+        &mut palette_segments,
+        &mut base_controls,
+        &mut control_segments,
+        &mut manual_bpl_segments,
+    );
+
+    assert_ne!(opening, 0x00F0);
+    assert_eq!(base_palettes[0][0], opening);
+    assert_eq!(palette_segments[0].len(), 1);
+    assert_eq!(
+        palette_segments[0][0].x,
+        color_write_framebuffer_x(0x7C, false)
+    );
+    assert!(palette_segments[0][0].x > 0);
+    assert_eq!(palette_segments[0][0].entry, 0);
+    assert_eq!(palette_segments[0][0].value, 0x00F0);
+    assert_eq!(base_palettes[1][0], 0x00F0);
 }
 
 #[test]
@@ -3444,7 +3441,14 @@ fn aga_shres_sprite_priority_and_underlay_are_resolved_per_35ns_half() {
             &palette_segments,
             &base_controls,
             &control_segments,
-            &sprite_display_enabled_from_line_start(),
+            SpriteDisplayGate {
+                display_enable_x_by_y: &sprite_display_enabled_from_line_start(),
+                h_window_rows: &compute_h_window_rows(
+                    &base_controls,
+                    &control_segments,
+                    PAL_VISIBLE_LINE0,
+                ),
+            },
             &playfield_mask,
             &mut sprite_subpixels,
             &mut collision_pixels,
@@ -3652,10 +3656,14 @@ fn aga_sprite_colour_bank_switches_one_35ns_sample_into_its_column() {
     // sprite colour lookup one 35 ns sample after the framebuffer column it
     // is placed at, so the left half of that column still shows the old
     // bank. A sprite two lo-res pixels wide straddles a switch at column 6.
+    // The display window opens at column 0 (a row with a mid-line control
+    // write runs the window comparators, so it must be programmed).
     let mut state = RenderState {
         agnus_revision: AgnusRevision::AgaAlice,
         dmacon: DMACON_DMAEN | DMACON_SPREN,
         bplcon4: 0x0011,
+        diwstrt: ((PAL_VISIBLE_LINE0 as u16) << 8) | DIW_HSTART_FB0 as u16,
+        diwstop: (((PAL_VISIBLE_LINE0 + 128) as u16) << 8) | 0x00C1,
         ..blank_state()
     };
     state.palette.write_ocs(17, 0x0F00);
@@ -5891,14 +5899,227 @@ fn bplcon3_brdsprt_requires_ecsena_for_border_sprites() {
     assert_eq!(fb[1], rgb12_to_rgba8(0));
 }
 
+/// Denise clips normal sprites with the horizontal window flip-flop, not
+/// with the DIWSTRT..DIWSTOP span. An OCS/ECS DIWSTOP whose horizontal
+/// stop ($1D1) lies past the comparator counter's last position never
+/// closes the flip-flop, so it stays open across the line wrap and every
+/// following line shows sprites left of DIWSTRT, as it shows the playfield
+/// there (issue #1037: a demo's sprite text at H $85 under DIWSTRT $2CC1,
+/// DIWSTOP $2CD1). The same sprite under a DIWSTOP that matches stays
+/// clipped at DIWSTRT.
+#[test]
+fn sprite_left_of_diwstrt_shows_while_window_flop_never_closes() {
+    let row = 10;
+    let render = |diwstop_h: u16| {
+        let mut state = RenderState {
+            dmacon: DMACON_DMAEN | DMACON_SPREN,
+            diwstrt: ((PAL_VISIBLE_LINE0 as u16) << 8) | (DIW_HSTART_FB0 as u16 + 64),
+            diwstop: (((PAL_VISIBLE_LINE0 + 128) as u16) << 8) | diwstop_h,
+            ..blank_state()
+        };
+        state.palette.write_ocs(17, 0x0F00);
+        let base_palettes = [state.palette; FB_HEIGHT];
+        let palette_segments = vec![Vec::new(); FB_HEIGHT];
+        let base_controls = [ControlState::from_render_state(&state); FB_HEIGHT];
+        let control_segments = vec![Vec::new(); FB_HEIGHT];
+        let playfield_mask = vec![0u8; FB_PIXELS];
+        let mut collision_pixels = vec![CollisionPixel::default(); FB_PIXELS];
+        let mut fb = vec![rgb12_to_rgba8(0); FB_PIXELS];
+        let captured = [CapturedSpriteLine {
+            sprite: 0,
+            hstart: SPRITE_HSTART_FB0,
+            hsub_70ns: false,
+            hsub_35ns: false,
+            beam_y: PAL_VISIBLE_LINE0 + row as i32,
+            data: 0x8000,
+            datb: 0,
+            attached: false,
+            data_ext: [0; 3],
+            datb_ext: [0; 3],
+            width_words: 1,
+        }];
+        render_sprites(
+            &state,
+            &[0; 64],
+            &mut fb,
+            SpriteClip {
+                x_start: 0,
+                x_stop: FB_WIDTH,
+                y_start: 0,
+                y_stop: FB_HEIGHT,
+            },
+            &base_palettes,
+            &palette_segments,
+            &base_controls,
+            &control_segments,
+            &playfield_mask,
+            &mut collision_pixels,
+            [false; 8],
+            &captured,
+            true,
+        );
+        fb[row * FB_WIDTH]
+    };
+
+    // $D1 is horizontal stop $1D1: never reached, the window stays open.
+    assert_eq!(render(0xD1), rgb12_to_rgba8(0x0F00));
+    // $C1 is horizontal stop $1C1: the window closes each line and reopens
+    // at DIWSTRT, right of the sprite.
+    assert_eq!(render(0xC1), rgb12_to_rgba8(0));
+}
+
+#[test]
+fn sprite_collisions_left_of_diwstrt_keep_the_register_window_clip() {
+    // SPR0 and SPR2 overlap left of DIWSTRT (column 128) under DIWSTOP
+    // $1D1, which never matches: the window flip-flop carries open and
+    // SPR0 shows there. Collisions keep the DIWSTRT..DIWSTOP clip of the
+    // bus-side live detector, so CLXDAT does not depend on which path
+    // presented the frame; inside that range the same pair collides.
+    let row = 10;
+    let render = |hstart: i32| {
+        let mut state = RenderState {
+            dmacon: DMACON_DMAEN | DMACON_SPREN,
+            diwstrt: ((PAL_VISIBLE_LINE0 as u16) << 8) | (DIW_HSTART_FB0 as u16 + 64),
+            diwstop: (((PAL_VISIBLE_LINE0 + 128) as u16) << 8) | 0x00D1,
+            ..blank_state()
+        };
+        state.palette.write_ocs(17, 0x0F00);
+        state.palette.write_ocs(21, 0x00F0);
+        let base_palettes = [state.palette; FB_HEIGHT];
+        let palette_segments = vec![Vec::new(); FB_HEIGHT];
+        let base_controls = [ControlState::from_render_state(&state); FB_HEIGHT];
+        let control_segments = vec![Vec::new(); FB_HEIGHT];
+        let playfield_mask = vec![0u8; FB_PIXELS];
+        let mut collision_pixels = vec![CollisionPixel::default(); FB_PIXELS];
+        let mut fb = vec![rgb12_to_rgba8(0); FB_PIXELS];
+        let sprite = |sprite| CapturedSpriteLine {
+            sprite,
+            hstart,
+            hsub_70ns: false,
+            hsub_35ns: false,
+            beam_y: PAL_VISIBLE_LINE0 + row as i32,
+            data: 0x8000,
+            datb: 0,
+            attached: false,
+            data_ext: [0; 3],
+            datb_ext: [0; 3],
+            width_words: 1,
+        };
+        let clxdat = render_sprites(
+            &state,
+            &[0; 64],
+            &mut fb,
+            SpriteClip {
+                x_start: 0,
+                x_stop: FB_WIDTH,
+                y_start: 0,
+                y_stop: FB_HEIGHT,
+            },
+            &base_palettes,
+            &palette_segments,
+            &base_controls,
+            &control_segments,
+            &playfield_mask,
+            &mut collision_pixels,
+            [false; 8],
+            &[sprite(0), sprite(2)],
+            true,
+        );
+        let column = ((hstart - SPRITE_HSTART_FB0) * 2) as usize;
+        (fb[row * FB_WIDTH + column], clxdat)
+    };
+
+    let (pixel, clxdat) = render(SPRITE_HSTART_FB0);
+    assert_eq!(pixel, rgb12_to_rgba8(0x0F00));
+    assert_eq!(clxdat & 0x0200, 0);
+    let (pixel, clxdat) = render(SPRITE_HSTART_FB0 + 70);
+    assert_eq!(pixel, rgb12_to_rgba8(0x0F00));
+    assert_eq!(clxdat & 0x0200, 0x0200);
+}
+
+#[test]
+fn sprite_samples_on_the_closed_half_of_a_fine_window_edge_are_border() {
+    // Lisa's DIWHIGH H0 bits put each window edge one 35 ns sample inside
+    // its column: the window opens on the second half of column 62 and
+    // closes after the first half of column 702. On a 35 ns canvas a
+    // sprite pixel straddling either edge shows only the open sample. The
+    // row's display gate is open from the line start, as a manual BPL1DAT
+    // write leaves it on a line outside the vertical window.
+    let row = 10;
+    let border = rgb12_to_rgba8(0);
+    let red = rgb12_to_rgba8(0x0F00);
+    let mut state = RenderState {
+        agnus_revision: AgnusRevision::AgaAlice,
+        dmacon: DMACON_DMAEN | DMACON_SPREN,
+        diwstrt: 0x2C81,
+        diwstop: 0x2CC1,
+        diwhigh: DiwHigh::ecs_explicit(0x2000 | 0x0808),
+        ..blank_state()
+    };
+    state.palette.write_ocs(17, 0x0F00);
+    state.palette.write_ocs(21, 0x0F00);
+    let base_palettes = [state.palette; FB_HEIGHT];
+    let palette_segments = vec![Vec::new(); FB_HEIGHT];
+    let base_controls = [ControlState::from_render_state(&state); FB_HEIGHT];
+    let control_segments = vec![Vec::new(); FB_HEIGHT];
+    let playfield_mask = vec![0u8; FB_PIXELS];
+    let mut collision_pixels = vec![CollisionPixel::default(); FB_PIXELS];
+    let sprite = |sprite, column: i32, data| CapturedSpriteLine {
+        sprite,
+        hstart: SPRITE_HSTART_FB0 + column / 2,
+        hsub_70ns: false,
+        hsub_35ns: false,
+        beam_y: PAL_VISIBLE_LINE0 + row as i32,
+        data,
+        datb: 0,
+        attached: false,
+        data_ext: [0; 3],
+        datb_ext: [0; 3],
+        width_words: 1,
+    };
+    let fb = with_35ns_canvas(|| {
+        let mut fb = vec![border; FB_PIXELS * 2];
+        render_sprites(
+            &state,
+            &[0; 64],
+            &mut fb,
+            SpriteClip {
+                x_start: 0,
+                x_stop: FB_WIDTH,
+                y_start: 0,
+                y_stop: FB_HEIGHT,
+            },
+            &base_palettes,
+            &palette_segments,
+            &base_controls,
+            &control_segments,
+            &playfield_mask,
+            &mut collision_pixels,
+            [false; 8],
+            &[sprite(0, 62, 0x8000), sprite(2, 700, 0xC000)],
+            true,
+        );
+        fb
+    });
+    let line = &fb[row * FB_WIDTH * 2..(row + 1) * FB_WIDTH * 2];
+    // SPR0 covers columns 62-63: column 62's first sample is closed.
+    assert_eq!(&line[122..128], &[border, border, border, red, red, red]);
+    // SPR2 covers columns 700-703: column 702's second sample is closed,
+    // and so is column 703.
+    assert_eq!(&line[1402..1408], &[red, red, red, border, border, border]);
+}
+
 #[test]
 fn beam_timed_bplcon3_brdsprt_latches_until_ecsena_enables_effect() {
+    // Window from column 160 to the standard $1C1 stop, so the sprite at
+    // columns 16..48 is in the border (a stop past the counter's $1C7 wrap
+    // would hold the window open across lines instead).
     let mut state = RenderState {
         dmacon: DMACON_DMAEN | DMACON_SPREN,
         bplcon0: 0,
         bplcon3: 0,
         diwstrt: ((PAL_VISIBLE_LINE0 as u16) << 8) | (DIW_HSTART_FB0 as u16 + 80),
-        diwstop: (((PAL_VISIBLE_LINE0 + 128) as u16) << 8) | (DIW_HSTART_FB0 as u16 + 120),
+        diwstop: (((PAL_VISIBLE_LINE0 + 128) as u16) << 8) | 0x00C1,
         ..blank_state()
     };
     state.palette.write_ocs(17, 0x0F00);
@@ -5977,9 +6198,16 @@ fn beam_timed_bplcon3_brdsprt_latches_until_ecsena_enables_effect() {
 
 #[test]
 fn sprites_use_beam_timed_display_window_control() {
+    // A DIWSTRT write that reaches the window comparator before the counter
+    // matches the old start moves where the flip-flop opens, for sprites as
+    // for the playfield. Control segments sit in the register domain,
+    // BITPLANE_CONTROL_PIPELINE_FB columns ahead of the comparators (see
+    // diw_segment_effect_tick), so this write takes effect at column 4:
+    // ahead of the old start (column 8), which then never matches, and
+    // behind the new one (column 16), where the window opens.
     let mut state = blank_state();
     state.dmacon = DMACON_DMAEN | DMACON_SPREN;
-    state.diwstrt = ((PAL_VISIBLE_LINE0 as u16) << 8) | DIW_HSTART_FB0 as u16;
+    state.diwstrt = ((PAL_VISIBLE_LINE0 as u16) << 8) | (DIW_HSTART_FB0 as u16 + 4);
     state.diwstop = (((PAL_VISIBLE_LINE0 + 1) as u16) << 8) | 0x00C1;
     state.palette.write_ocs(17, 0x0F00);
     let ram = vec![0; 64];
@@ -5989,9 +6217,9 @@ fn sprites_use_beam_timed_display_window_control() {
     let base_controls = [base_control; FB_HEIGHT];
     let mut control_segments = vec![Vec::new(); FB_HEIGHT];
     let mut later_control = base_control;
-    later_control.diwstrt = ((PAL_VISIBLE_LINE0 as u16) << 8) | (DIW_HSTART_FB0 as u16 + 2);
+    later_control.diwstrt = ((PAL_VISIBLE_LINE0 as u16) << 8) | (DIW_HSTART_FB0 as u16 + 8);
     control_segments[0].push(ControlSegment {
-        x: 2,
+        x: BITPLANE_CONTROL_PIPELINE_FB,
         control: later_control,
     });
     let playfield_mask = vec![0u8; FB_PIXELS];
@@ -6003,7 +6231,7 @@ fn sprites_use_beam_timed_display_window_control() {
         hsub_70ns: false,
         hsub_35ns: false,
         beam_y: PAL_VISIBLE_LINE0,
-        data: 0xC000,
+        data: 0xFFFF,
         datb: 0,
         attached: false,
         data_ext: [0; 3],
@@ -6032,10 +6260,12 @@ fn sprites_use_beam_timed_display_window_control() {
         true,
     );
 
-    assert_eq!(fb[0], rgb12_to_rgba8(0x0F00));
-    assert_eq!(fb[1], rgb12_to_rgba8(0x0F00));
-    assert_eq!(fb[2], rgb12_to_rgba8(0));
-    assert_eq!(fb[3], rgb12_to_rgba8(0));
+    // The old start's columns stay border; the window opens at column 16.
+    assert_eq!(fb[7], rgb12_to_rgba8(0));
+    assert_eq!(fb[8], rgb12_to_rgba8(0));
+    assert_eq!(fb[15], rgb12_to_rgba8(0));
+    assert_eq!(fb[16], rgb12_to_rgba8(0x0F00));
+    assert_eq!(fb[31], rgb12_to_rgba8(0x0F00));
 }
 
 #[test]
@@ -8776,7 +9006,6 @@ fn ecs_shres_alternating_input() -> RenderInput {
     input.render_base.palette.write_ocs(0, 0);
     input.render_base.palette.write_ocs(1, 0xF00);
     input.render_base.palette.write_ocs(5, 0xFFF);
-    input.current_render_base = input.render_base;
     let mut row = input.captured_bitplane_rows[0].clone().unwrap();
     row.words_per_row = 80;
     row.planes[0] = vec![0x5555; 80];
@@ -8845,7 +9074,6 @@ fn native_screenshot_preserves_standard_shres_samples_and_presentation() {
     input.render_base.agnus_revision = AgnusRevision::AgaAlice;
     input.render_base.palette.write_ocs(0, 0);
     input.render_base.palette.write_ocs(1, 0xFFF);
-    input.current_render_base = input.render_base;
     let mut row = input.captured_bitplane_rows[0].clone().unwrap();
     row.words_per_row = 80;
     row.planes[0] = vec![0xAAAA; 80];
@@ -9504,7 +9732,9 @@ fn events_above_the_visible_area_fold_to_line_zero_start_state() {
     assert!(control_segments[0]
         .iter()
         .any(|segment| segment.control.diwstrt == 0x2C81));
-    assert_eq!(palette_segments[0][0].x, 0);
+    // The colour write is part of the palette line 0 opens with.
+    assert!(palette_segments[0].is_empty());
+    assert_eq!(base_palettes[0][0], 0x0ABC);
 }
 
 #[test]

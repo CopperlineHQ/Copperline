@@ -25,12 +25,24 @@ At frame end the renderer starts from a snapshot of display state, then
 walks each scanline applying that line's recorded events at their beam
 positions: a palette write at `hpos` changes the colour of pixels to its
 right, and a mid-line BPLCON1 write shifts the scroll mid-line, exactly as
-the beam would have seen it. Bitplane data is fetched via the recorded
-BPLxPT state in the hardware fetch order, shifted through beam-timed
-BPLCON1, decoded through EHB / HAM / HAM8 / dual-playfield rules (the
-pixel pipeline carries 24-bit colour end to end; OCS/ECS paths keep their
-exact 12-bit maths and expand by nibble), and composited with the eight
-sprites under playfield priority, while CLXDAT collisions are accumulated.
+the beam would have seen it. The snapshot is Denise's state at the frame
+wrap, so a frame opens with the palette the last write left, and every
+COLORxx write of the frame, from the CPU or the Copper, is replayed at the
+beam slot where it landed. Nothing is carried in from other frames: a
+palette written below the picture, as a Copper interrupt handler often
+does, first shows on the next frame, as it does on the monitor (test
+`palette_written_in_a_copper_interrupt_is_not_replayed_into_later_frames`).
+Writes above the first captured line fold into that row's starting palette
+in beam order, whichever chip made them. A write carried in a field's last
+few slots takes effect on the next field's first line: the bus journals it
+into the next field, which it opens
+(`cpu_palette_write_landing_past_the_field_end_shows_from_the_next_field`).
+Bitplane data is fetched via the recorded BPLxPT state in the hardware
+fetch order, shifted through beam-timed BPLCON1, decoded through EHB / HAM
+/ HAM8 / dual-playfield rules (the pixel pipeline carries 24-bit colour
+end to end; OCS/ECS paths keep their exact 12-bit maths and expand by
+nibble), and composited with the eight sprites under playfield priority,
+while CLXDAT collisions are accumulated.
 Size-split child modules in `video/bitplane/` hold the fetch geometry
 (`fetch.rs`), Denise pixel output and colour decode (`output.rs`), sprite
 collection and drawing (`sprite.rs`), and the `COPPERLINE_*` diagnostic
@@ -279,7 +291,15 @@ The horizontal display-window flip-flop keeps the 9-bit Denise counter
 model. Lines without a mid-line DIW write solve its exact comparator
 transition ticks directly; a changed line replays all 454 ticks. A randomized
 equivalence test compares both paths across counter starts, wrap behaviour,
-window bounds and carried flip-flop state.
+window bounds and carried flip-flop state. Vertical sync sets the
+flip-flop, and the lines above the framebuffer run it through the frame's
+own register history: each DIWSTRT/DIWSTOP/DIWHIGH write there is replayed
+at its beam position, from the register state the frame started with. A
+stop that matches on those lines before the Copper moves both edges out of
+the counter's reach leaves the window closed for the frame; replaying the
+lines on the values they end with would carry the vertical-sync set state
+into the display instead (`timing-test/sprprobe-diwvblank.asm`,
+vAmiga-verified on OCS, ECS and A500+).
 
 The flip-flop's carried state also decides where the playfield painter
 starts. A row that enters the framebuffer with the flip-flop open --
@@ -297,22 +317,29 @@ state, not the comparator alone: a row that enters open, closes at a
 reachable HSTOP left of HSTART, and reopens at the anchor still reveals
 the carried-in run's data, with only the closed gap masked as border.
 Rows that enter the framebuffer closed keep the DIWSTRT anchor as the
-paint start, so ordinary windows clip exactly as before. (Sprites still
-clip by the register-derived window rather than the flip-flop -- a
-remaining gap.) Sprites answer to the same two-part gate as the playfield:
-the horizontal DIW window AND the line's first BPL1DAT load, so a sprite
+paint start, so ordinary windows clip exactly as before. Sprites follow
+the same flip-flop: on a row that entered open, a sprite left of the
+DIWSTRT position shows, and only the flip-flop's closed intervals hide it
+(`timing-test/sprprobe-diwcarry.asm`, vAmiga-verified; Noodle Box's
+sprite text at H $85 under DIWSTRT $2CC1 / DIWSTOP $2CD1, issue #1037).
+Sprites answer to the same two-part gate as the playfield:
+the horizontal DIW flip-flop AND the line's first BPL1DAT load, so a sprite
 between DIWSTRT and the first fetched word of a late-DDF line stays hidden
 and a sprite on a line with no BPL1DAT load is not shown. The vAmigaTS
 `Denise/Sprites/clip/diwclip1..8` photos show it on all three Denise
 generations (A500 with OCS Denise, A500+, A1200): the sprite bar's left
 edge holds at the first data pixel while DIWSTRT sweeps left of it, and
 the knee moves with DDFSTRT. The renderer's sprite clip uses the same
-per-line gate column as the border repaint above. The bus-side live
-collision detector still opens the gate of a DMA line at DIWSTRT -- a
-remaining gap. Horizontal DIW clipping applies to sprites unless AGA
-border sprites are enabled by BPLCON3.BRDSPRT; if BPLCON3.BRDRBLNK is
-asserted, the border-sprite bypass is suppressed along with the blanked
-border.
+per-line gate column and flip-flop runs as the border repaint above.
+Collisions do not follow the flip-flop yet. The bus-side live collision
+detector still opens the gate of a DMA line at DIWSTRT and clips sprites
+to the register-derived DIWSTRT..DIWSTOP range, and the renderer's own
+collision accumulation keeps that range clip so that CLXDAT reads the same
+whichever path presented the frame: a sprite shown left of DIWSTRT under a
+carried-open window does not collide -- remaining gaps. Horizontal DIW
+clipping applies to sprites unless AGA border sprites are enabled by
+BPLCON3.BRDSPRT; if BPLCON3.BRDRBLNK is asserted, the border-sprite bypass
+is suppressed along with the blanked border.
 
 Lisa's fine DIWHIGH bits place an edge between low-resolution counter
 positions. The flip-flop still switches on the low-resolution match; the
@@ -326,7 +353,11 @@ off on such rows). The 35 ns step (H0) is half a column. Where the frame
 is rendered at 35 ns per column (a programmable-scan super-hires frame)
 the open run covers the whole column and the closed half is restored to
 border after compositing; on the 70 ns canvas the step is below the
-output pitch and is dropped.
+output pitch and is dropped. Sprites are gated per 35 ns sample against
+the same closed halves, so a sprite straddling the edge shows only its
+open sample. That covers rows the border repaint skips, outside the
+vertical window, where a manual BPL1DAT write still opens the sprite
+gate.
 
 BPLCON0 is itself split across two of those timelines. The plane count and
 the resolution bits gate the fetch/serializer side and stay in the generic
@@ -498,9 +529,17 @@ windows against the zero origin). A programmable frame is presented like a
 multisync monitor adjusted to the mode, on both axes. When the mode
 programs a sync pulse and a blank that encloses it (the retrace interval
 with its porches), the glass shows the unblanked span: HBSTOP to the next
-HBSTRT across the line, where the picture takes the horizontal blank
-(BPLCON3.EXTBLKEN), and VBSTOP to VBSTRT down the frame (VARVBEN), which is
-already the captured field. That span is the mode's own statement of its
+HBSTRT across the line, where the retrace on any line of the frame runs
+under the horizontal blank (BPLCON3.EXTBLKEN), and VBSTOP to VBSTRT down
+the frame (VARVBEN), which is already the captured field. EXTBLKEN set at
+the wrap is not required: a Copper list that selects an AGA palette bank
+rewrites the whole of BPLCON3, and the AmigaVision launcher does so on every
+menu text line with EXTBLKEN clear, while graphics.library set it at the top
+of the frame. The mode's active line is still the span it blanked around, so
+each frame's glass follows the last retrace blank its own lines took,
+sampled as the beam reaches each line's HSSTRT (a blank programmed away
+from the sync, a slit in the picture, never replaces it), and only a frame
+with no such line falls back. That span is the mode's own statement of its
 active video, and what a monitor's size controls (or an LCD's auto-adjust)
 fill the screen with; the sync-to-sync span would also put the blanked
 porches on the glass, and a 31 kHz mode's horizontal blank is a far larger
@@ -607,9 +646,9 @@ Three vertical edge cases the replay honours:
 ## Threaded frame handoff (`RenderInput`, `video/window.rs`)
 
 At frame end, `Bus::begin_new_beam_frame` freezes the just-finished frame:
-the render-event journal, chip-RAM snapshot, captured bitplane/sprite DMA
-rows, palette split, display geometry, frame line count, framebuffer start
-line, and Agnus programmable blanking latches become the source for
+the render-event journal, Denise's state at the wrap (the next frame's
+starting palette), chip-RAM snapshot, captured bitplane/sprite DMA rows,
+display geometry, frame line count, framebuffer start line, and Agnus programmable blanking latches become the source for
 `RenderInput::from_bus`. The large immutable chip-RAM and captured-bitplane
 bundles use shared ownership between the bus and `RenderInput`; queueing a
 worker job therefore does not copy the full RAM image or deep-clone every
@@ -623,9 +662,9 @@ thread can start emulating frame N+1 while the worker renders frame N.
 Each render thread also retains a `RenderScratch` arena across calls. The
 per-row base palettes and control state, their nested segment vectors, the
 playfield/collision canvases, horizontal-window rows, DMA-output origins and
-manual-HAM selector buffer are cleared and resized in place. The merged
-palette-event journals, sprite lines, attached-pair beam lists and full-frame
-sprite collision mask live there too. This preserves their allocations across
+manual-HAM selector buffer are cleared and resized in place. The sprite
+lines, attached-pair beam lists and full-frame sprite collision mask live
+there too. This preserves their allocations across
 changing frames and avoids rebuilding several large temporary buffers at
 field rate; thread-local ownership keeps the synchronous browser/native paths
 and the desktop worker independent without locking.
@@ -1416,13 +1455,14 @@ content on a 1080p surface). Mixed-resolution playfields, sprites or Copper
 effects that distinguish the two columns retain the finer grid. Crop edges
 must also align to pairs; they are never moved inward to gain a larger scale.
 
-Integer scaling presents from the unresampled canvas in both TV and square pixel
-modes (`video::square_canvas`). In TV mode, `per_axis_fit` chooses horizontal
+Both scaling modes present from the unresampled canvas in both TV and square
+pixel modes (`video::square_canvas`). In TV mode the scaler pass draws it at
+the shape a standard scan has on the 4:3 glass (`glass_par`: about 1.078 for
+PAL, 0.854 for NTSC). Integer scaling's `per_axis_fit` chooses horizontal
 and vertical integer multipliers independently: the tallest fit whose pixel
-shape stays within 10% of the shape a standard scan has on the 4:3 glass
-(`glass_par`: about 1.078 for PAL, 0.854 for NTSC). On a 1080p display,
-200-line NTSC content scales to a 4:5 pixel aspect (1280x1000). Monitor
-bezels retain the resampled TV canvas, while RTG modes scale uniformly.
+shape stays within 10% of that shape. On a 1080p display, 200-line NTSC
+content scales to a 4:5 pixel aspect (1280x1000). Monitor bezels retain the
+resampled TV canvas, while RTG modes scale uniformly.
 
 A programmable scan's glass is resampled onto the canvas width
 (`ColumnMap`), which no whole-number draw can make exact, so integer
@@ -1454,6 +1494,38 @@ open menu, panel or file drag draws in square canvas pixels over the whole
 canvas, so it shows the resampled glass while it is open, and the native
 copy returns with it closed. Toggling integer scaling or the bezel
 re-presents the current frame so a paused machine switches too.
+
+The smooth fit draws the same sub-rect (`App::display_canvas_src`) at the
+glass shape with the sharp filter, so the woven rows reach the surface in
+one resample. Resampling them onto the 537-row TV canvas first, as the
+smooth fit once did, picked whole rows (`screenshot::scaled_source_row`) and
+dropped 33 of the 570: a one-line pattern lost half a line about every
+eight lines, and the fractional scale onto the surface then beat against
+that loss. The window keeps the 4:3 picture's size, so its logical height
+(`window_canvas_height`, from `video::display_height`) is the TV canvas's
+537 rows plus chrome while the texture carries the square canvas's 570
+(`window_present_height`); the chrome band is placed from the window's
+letterbox. A smooth RTG frame under the TV aspect, which shows no sub-rect,
+draws the whole display region at the window's rows above the chrome band
+(`whole_display_src`) instead of the classic single draw. Without
+autocrop, a smooth draw whose shape is the glass's (`fills_window_glass`:
+the whole canvas, the TV aperture, the whole display region) keeps the
+classic letterbox, the picture centred over the chrome, so the status bar
+stays under the picture in a window taller than 4:3; autocrop docks the
+band to the bottom, as before. Evenness needs surface rows to spare: below the picture's 1x size a
+two-row line spans less than two surface rows and blends with its
+neighbours whatever the filter.
+
+While a host menu or panel is open, the smooth fit presents the TV canvas
+instead (`video::host_ui_shown`, mirrored before each redraw composes by
+`App::sync_host_ui_canvas`), as the classic letterbox. Host glyphs are drawn
+on the canvas, and the TV aperture sits inside the square canvas between
+side pads and, for NTSC, tall bands, so showing the overlay's whole canvas
+at the glass shape would shrink the picture by a quarter for NTSC and
+squeeze the menu. The texture follows the canvas; the window, sized from
+`display_height`, does not move. Integer scaling keeps the square canvas,
+and an open menu or panel widens its rect to the whole canvas, pads
+included.
 
 Every redraw first re-syncs the surface to the host window's current size
 (`resync_surface_size`), rather than trusting the Resized event to have
@@ -1627,7 +1699,9 @@ It does not inherit the chipset canvas's integer fit, which can restrict a
 2x. The chrome band retains its classic size and docks to the bottom, as
 with autocrop. The debugger pane fits the same native dimensions within
 its own viewport, without a chrome band. A surface too small for 1x uses
-an aspect-preserving fractional fit. Smooth RTG keeps the classic layout.
+an aspect-preserving fractional fit. Smooth RTG keeps the classic
+letterbox; under the TV aspect the display region is drawn into its 4:3
+picture band above the chrome.
 
 The native fit fills the board destination; unused host surface around
 it remains black. Opening a menu or panel leaves that fit and the native

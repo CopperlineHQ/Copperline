@@ -322,15 +322,34 @@ const MAX_INTEGER_TEXTURE_SCALE: usize = 4;
 const STATUS_BAR_HEIGHT: usize = 44;
 /// How long the pointer rests on a menu category before it opens.
 const MENU_SUBMENU_DWELL: std::time::Duration = std::time::Duration::from_millis(500);
-/// Logical window height: the presentation canvas for the active pixel aspect,
-/// plus the status bar below it unless it is hidden (in which case the display
-/// scales to fill the whole window).
+/// Canvas height of the backing texture's rows: the presentation canvas for
+/// the active pixel aspect, plus the panels and the status bar below it
+/// unless hidden (in which case the display scales to fill the whole
+/// window). Canvas coordinates -- the texture, the overlays, the cursor
+/// mapping -- run over these rows; the window is sized from
+/// [`window_canvas_height`].
 fn window_present_height() -> usize {
-    present_height()
-        + mt32_panel_height()
-        + csynth_panel_height()
-        + keyboard_panel_height()
-        + status_bar_height()
+    present_height() + chrome_height()
+}
+
+/// Logical window height at a window scale of 1: the rows the window gives
+/// the display ([`crate::video::display_height`]) plus the chrome below
+/// them. It is [`window_present_height`] except under a smooth fit of the
+/// tv aspect, where the square canvas is drawn at the 4:3 glass's height
+/// and the window keeps the tv canvas's size.
+fn window_canvas_height() -> usize {
+    crate::video::display_height() + chrome_height()
+}
+
+/// Both heights a canvas change can move, `(window, texture)`: a mode
+/// toggle resyncs the texture and the window when either one changed.
+fn canvas_geometry() -> (usize, usize) {
+    (window_canvas_height(), window_present_height())
+}
+
+/// Canvas rows below the display region: the panels and the status bar.
+fn chrome_height() -> usize {
+    mt32_panel_height() + csynth_panel_height() + keyboard_panel_height() + status_bar_height()
 }
 
 /// Scanlines the CRT pass draws across the display rect: the emulated field
@@ -5310,7 +5329,7 @@ impl ApplicationHandler for App {
         // Keep the internal overscan field buffer, but present it with
         // the configured pixel aspect: a standard 4:3 Amiga display by
         // default, or square pixels ([display] pixel_aspect = "square").
-        let size = canvas_window_size(window_present_height(), self.window_scale);
+        let size = canvas_window_size(window_canvas_height(), self.window_scale);
         // Headless capture (screenshot / frame dump) renders into the
         // framebuffer for the saved PNG but has no interactive viewer, so
         // create the window hidden: it avoids flashing an empty window on
@@ -5350,7 +5369,7 @@ impl ApplicationHandler for App {
             .with_inner_size(size)
             .with_min_inner_size(LogicalSize::new(
                 FB_WIDTH as f64 / 2.0,
-                window_present_height() as f64 / 2.0,
+                window_canvas_height() as f64 / 2.0,
             ));
         if let Some(monitor) = &placement_monitor {
             attrs = attrs.with_position(monitors::initial_position(monitor, size, position));
@@ -6299,7 +6318,10 @@ impl ApplicationHandler for App {
                 // suspending it, a toggle -- and every such change requests
                 // a redraw, so re-mapping the cached host position here
                 // keeps hover and click hit-testing aligned with the
-                // pixels this frame actually shows.
+                // pixels this frame actually shows. An overlay opened or
+                // closed since the last frame moves a smooth tv fit's
+                // canvas first, so the layout below is taken against it.
+                self.sync_host_ui_canvas();
                 let display_src = self.display_canvas_src();
                 let window_aperture_rows = self.window_tv_aperture_rows();
                 // The picture the display copy draws: the native glass when
@@ -6774,8 +6796,9 @@ impl ApplicationHandler for App {
                             && self.last_diag_layout != Some(layout)
                         {
                             let autocrop = crate::video::autocrop();
+                            let glass = glass_draw_requested();
                             let per_axis = per_axis_scaling_requested();
-                            let mode = if !autocrop && !per_axis {
+                            let mode = if !autocrop && !glass {
                                 "off"
                             } else if self.rtg_present_dims.is_some() {
                                 "suspended(rtg)"
@@ -6785,6 +6808,10 @@ impl ApplicationHandler for App {
                                 "active(autocrop+per-axis)"
                             } else if per_axis {
                                 "active(per-axis)"
+                            } else if autocrop && glass {
+                                "active(autocrop+glass)"
+                            } else if glass {
+                                "active(glass)"
                             } else {
                                 "active(autocrop)"
                             };
@@ -6841,7 +6868,13 @@ impl ApplicationHandler for App {
                                         }
                                     }),
                             );
-                            let crt_crop = (display_src.is_some() || debug_layout).then(|| {
+                            // A layout that draws less than the whole texture
+                            // canvas -- a sub-rect, or the display region at
+                            // the window's own rows -- maps through its rects.
+                            let crt_crop = (display_src.is_some()
+                                || debug_layout
+                                || layout.src_canvas.3 != window_present_height())
+                            .then(|| {
                                 (
                                     layout.display_dst,
                                     layout.src_canvas,

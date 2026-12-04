@@ -206,7 +206,7 @@ impl Bus {
         let cck = self.emulated_cck;
         let source = match source {
             BeamWriteSource::Copper => "copper",
-            BeamWriteSource::Cpu | BeamWriteSource::CpuCopperIrq => "cpu",
+            BeamWriteSource::Cpu => "cpu",
         };
         if let Some(wave) = self.wave.as_deref_mut() {
             wave.sample_reg_write(cck, off, value, source);

@@ -1933,7 +1933,6 @@ impl App {
                 value: event.value,
                 source: match event.source {
                     BeamWriteSource::Cpu => "cpu",
-                    BeamWriteSource::CpuCopperIrq => "irq",
                     BeamWriteSource::Copper => unreachable!("filtered above"),
                 },
                 copper_addr: None,

@@ -77,6 +77,19 @@ for the earlier release notes.
 
 ### Fixed
 
+- With Smooth scaling and the TV pixel aspect, a picture drawn with a
+  program's own scanline effect (lines alternately lit and dark) looks
+  even in the window instead of streaked with thick and faint lines. The
+  window first resampled the picture's 570 lines to 537 for its 4:3
+  shape, dropping up to 33 of them, then scaled the result to the window
+  size, which blurred the lines left one row tall. It now scales the
+  whole picture onto the 4:3 window in one step, as Integer scaling
+  already did, and the lines stay even in a window at least the
+  picture's 1x size. Menus and panels look as before: while one is open
+  the picture is drawn the old way. Screenshots and recordings are
+  unchanged
+  ([#1038](https://github.com/CopperlineHQ/Copperline/issues/1038)).
+
 - 31 kHz programmable screen modes such as DblNTSC and DblPAL fill the
   display at a sensible shape instead of a tall, narrow strip. A DblNTSC
   640x400 screen (the AmigaVision launcher's mode) came out taller than it
@@ -86,9 +99,10 @@ for the earlier release notes.
   and bottom. A mode that programs a blank around its sync pulse now shows
   its unblanked area, the part of the scan the mode itself marks visible
   and that a monitor is adjusted to fill, so the same screen fills about
-  four fifths of the width and nine tenths of the height. Modes that
-  program a sync pulse but no blank around it keep the previous
-  presentation.
+  four fifths of the width and nine tenths of the height. This holds when
+  a program switches the blank off partway down the screen, as the
+  launcher's coloured menu text does on every line. Modes that program a
+  sync pulse but no blank around it keep the previous presentation.
 
 - The ALARM demo 1824 Overture runs on the default A500 (512K chip and
   512K slow RAM) instead of crashing with a Guru (`#00000004`) in its
@@ -207,6 +221,19 @@ for the earlier release notes.
   column of its scroll buffer at the right edge of the screen. Turrican 2
   AGA's levels did this (#1024). Hi-res and super-hi-res keep their
   current placement until their timing is measured.
+
+- Planet Rocklobster by Oxyron no longer flickers in its logo-and-cubes
+  part, where every other frame lost the logo and recoloured the lower
+  cube. Each frame now starts with the palette as the last write left it,
+  and every colour register write, from the CPU or the Copper, shows from
+  the beam position where it landed. Copperline instead remembered a set of
+  colours a Copper interrupt handler had written low on the screen and
+  painted them over the bottom of every later frame that wrote no colours
+  of its own, long after the program had moved on. The same bookkeeping
+  also pulled colours written below the picture up over the whole frame, a
+  frame early: DESiRE's Inside the Machine now fades out on the frame the
+  monitor would show it
+  ([#1039](https://github.com/CopperlineHQ/Copperline/issues/1039)).
 
 ## 1.3.0 - 2026-11-28
 

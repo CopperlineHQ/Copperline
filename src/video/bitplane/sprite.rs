@@ -176,6 +176,66 @@ pub(super) struct SpriteClip {
     pub(super) y_stop: usize,
 }
 
+/// Denise's display gate for normal sprites, per framebuffer row: the
+/// horizontal DIW flip-flop AND the line's first BPL1DAT load (see
+/// [`sprite_pixel_inside_display_window`]).
+#[derive(Clone, Copy)]
+pub(super) struct SpriteDisplayGate<'a> {
+    /// Column of each row's first BPL1DAT load; `None` is a line with no
+    /// load, border across its width. A row past the table is enabled from
+    /// the line start (see [`sprite_display_enable_x_for_y`]).
+    pub(super) display_enable_x_by_y: &'a [Option<usize>],
+    /// The horizontal window flip-flop's open runs, one entry per rendered
+    /// row (see [`compute_h_window_rows`]).
+    pub(super) h_window_rows: &'a [HWindowRow],
+}
+
+impl SpriteDisplayGate<'_> {
+    pub(super) fn display_enable_x(&self, y: usize) -> Option<usize> {
+        sprite_display_enable_x_for_y(self.display_enable_x_by_y, y)
+    }
+
+    /// Whether Denise shows a normal sprite pixel at framebuffer (x, y).
+    pub(super) fn open_at(&self, control: ControlState, y: usize, x: usize) -> bool {
+        sprite_pixel_inside_display_window(
+            control,
+            &self.h_window_rows[y],
+            x,
+            self.display_enable_x(y),
+        )
+    }
+
+    /// [`Self::open_at`] for each 35 ns half of column x. A Lisa DIWHIGH
+    /// H0 edge falls inside a column; on a 35 ns canvas the half on the
+    /// closed side of it shows no sprite sample, on every row, whether
+    /// bitplane DMA or a manual BPL1DAT write opened the line.
+    pub(super) fn open_halves(&self, control: ControlState, y: usize, x: usize) -> [bool; 2] {
+        if !self.open_at(control, y, x) {
+            return [false; 2];
+        }
+        let closed_halves = &self.h_window_rows[y].closed_halves;
+        if control.border_sprite_enabled() || closed_halves.is_empty() {
+            return [true; 2];
+        }
+        [
+            !closed_halves.contains(&(x * 2)),
+            !closed_halves.contains(&(x * 2 + 1)),
+        ]
+    }
+
+    /// Whether the collision detector sees a normal sprite pixel at
+    /// framebuffer (x, y). This keeps the DIWSTRT..DIWSTOP register range
+    /// that the bus-side live detector clips to
+    /// (`live_sprite_pixel_inside_display_window` in bus.rs), so CLXDAT
+    /// reads the same whichever path presents the frame.
+    // TODO: Model the horizontal window flip-flop in the live collision
+    // detector and gate collisions with it here too: a sprite shown left of
+    // DIWSTRT under a carried-open window does not yet collide.
+    pub(super) fn collision_open_at(&self, control: ControlState, y: usize, x: usize) -> bool {
+        sprite_pixel_inside_register_window(control, x, self.display_enable_x(y))
+    }
+}
+
 // Scaffolding for the renderer's sprite unit-test helpers. Sprite DMA is now
 // sourced from captured DMA lines (see bus.rs), so the renderer no longer reads
 // pointer-refresh state; the helpers keep this shape only to drive tests.
@@ -981,6 +1041,7 @@ pub(super) fn render_sprites_with_manual_lines_and_writes(
     let mut sprite_lines = std::array::from_fn(|_| Vec::new());
     let mut attached_beams = std::array::from_fn(|_| Vec::new());
     let mut sprite_subpixels = SpriteSubpixelState::from_collapsed(fb, playfield_mask);
+    let h_window_rows = compute_h_window_rows(base_controls, control_segments, visible_line0);
     render_sprites_with_manual_lines_and_writes_reusing_mask(
         state,
         ram,
@@ -990,7 +1051,10 @@ pub(super) fn render_sprites_with_manual_lines_and_writes(
         palette_segments,
         base_controls,
         control_segments,
-        sprite_display_enable_x_by_y,
+        SpriteDisplayGate {
+            display_enable_x_by_y: sprite_display_enable_x_by_y,
+            h_window_rows: &h_window_rows,
+        },
         playfield_mask,
         &mut sprite_subpixels,
         collision_pixels,
@@ -1015,7 +1079,7 @@ pub(super) fn render_sprites_with_manual_lines_and_writes_reusing_mask(
     palette_segments: &[Vec<PaletteSegment>],
     base_controls: &[ControlState],
     control_segments: &[Vec<ControlSegment>],
-    sprite_display_enable_x_by_y: &[Option<usize>],
+    display_gate: SpriteDisplayGate<'_>,
     playfield_mask: &[u8],
     sprite_subpixels: &mut SpriteSubpixelState,
     collision_pixels: &mut [CollisionPixel],
@@ -1075,7 +1139,7 @@ pub(super) fn render_sprites_with_manual_lines_and_writes_reusing_mask(
             palette_segments,
             base_controls,
             control_segments,
-            sprite_display_enable_x_by_y,
+            display_gate,
             playfield_mask,
             sprite_subpixels,
             collision_pixels,
@@ -1093,7 +1157,7 @@ pub(super) fn render_sprites_with_manual_lines_and_writes_reusing_mask(
             palette_segments,
             base_controls,
             control_segments,
-            sprite_display_enable_x_by_y,
+            display_gate,
             playfield_mask,
             sprite_subpixels,
             collision_pixels,
@@ -1136,7 +1200,7 @@ pub(super) fn render_unattached_sprite_pair_lines(
     palette_segments: &[Vec<PaletteSegment>],
     base_controls: &[ControlState],
     control_segments: &[Vec<ControlSegment>],
-    sprite_display_enable_x_by_y: &[Option<usize>],
+    display_gate: SpriteDisplayGate<'_>,
     playfield_mask: &[u8],
     sprite_subpixels: &mut SpriteSubpixelState,
     collision_pixels: &mut [CollisionPixel],
@@ -1155,7 +1219,7 @@ pub(super) fn render_unattached_sprite_pair_lines(
         palette_segments,
         base_controls,
         control_segments,
-        sprite_display_enable_x_by_y,
+        display_gate,
         playfield_mask,
         sprite_subpixels,
         collision_pixels,
@@ -1175,7 +1239,7 @@ pub(super) fn render_unattached_sprite_pair_lines(
             palette_segments,
             base_controls,
             control_segments,
-            sprite_display_enable_x_by_y,
+            display_gate,
             playfield_mask,
             sprite_subpixels,
             collision_pixels,
@@ -1196,7 +1260,7 @@ pub(super) fn render_collected_sprite_lines<F>(
     palette_segments: &[Vec<PaletteSegment>],
     base_controls: &[ControlState],
     control_segments: &[Vec<ControlSegment>],
-    sprite_display_enable_x_by_y: &[Option<usize>],
+    display_gate: SpriteDisplayGate<'_>,
     playfield_mask: &[u8],
     sprite_subpixels: &mut SpriteSubpixelState,
     collision_pixels: &mut [CollisionPixel],
@@ -1220,7 +1284,7 @@ where
             palette_segments,
             base_controls,
             control_segments,
-            sprite_display_enable_x_by_y,
+            display_gate,
             playfield_mask,
             sprite_subpixels,
             collision_pixels,
@@ -1242,7 +1306,7 @@ pub(super) fn render_attached_sprite_pair_lines(
     palette_segments: &[Vec<PaletteSegment>],
     base_controls: &[ControlState],
     control_segments: &[Vec<ControlSegment>],
-    sprite_display_enable_x_by_y: &[Option<usize>],
+    display_gate: SpriteDisplayGate<'_>,
     playfield_mask: &[u8],
     sprite_subpixels: &mut SpriteSubpixelState,
     collision_pixels: &mut [CollisionPixel],
@@ -1291,32 +1355,34 @@ pub(super) fn render_attached_sprite_pair_lines(
             let even_right = sprite_line_samplers_subpixel_bits_at(&even_beam_lines, x * 2 + 1);
             let odd_left = sprite_line_samplers_subpixel_bits_at(&odd_beam_lines, x * 2);
             let odd_right = sprite_line_samplers_subpixel_bits_at(&odd_beam_lines, x * 2 + 1);
-            let left_idx = even_left | (odd_left << 2);
-            let right_idx = even_right | (odd_right << 2);
-            if left_idx == 0 && right_idx == 0 {
+            if even_left | even_right | odd_left | odd_right == 0 {
                 continue;
             }
             let control = control_at_x(base_controls[y], &control_segments[y], x_usize);
-            if !sprite_pixel_inside_display_window(
-                control,
-                y,
-                x_usize,
-                visible_line0,
-                sprite_display_enable_x_for_y(sprite_display_enable_x_by_y, y),
-            ) {
-                continue;
-            }
             let fb_idx = y * FB_WIDTH + x_usize;
-            clxdat |= generated_sprite_pair_collision_bits(
-                even_sprite,
-                fb_idx,
-                control.clxcon,
-                even_left != 0 || even_right != 0,
-                odd_left != 0 || odd_right != 0,
-                sprite_group_mask,
-                collision_pixels,
-                playfield_mask,
-            );
+            if display_gate.collision_open_at(control, y, x_usize) {
+                clxdat |= generated_sprite_pair_collision_bits(
+                    even_sprite,
+                    fb_idx,
+                    control.clxcon,
+                    even_left != 0 || even_right != 0,
+                    odd_left != 0 || odd_right != 0,
+                    sprite_group_mask,
+                    collision_pixels,
+                    playfield_mask,
+                );
+            }
+            let [left_open, right_open] = display_gate.open_halves(control, y, x_usize);
+            let left_idx = if left_open {
+                even_left | (odd_left << 2)
+            } else {
+                0
+            };
+            let right_idx = if right_open {
+                even_right | (odd_right << 2)
+            } else {
+                0
+            };
             let subpixel_masks = sprite_subpixels.playfield_masks[fb_idx];
             let left_visible =
                 left_idx != 0 && sprite_has_priority(even_sprite, subpixel_masks[0], control);
@@ -1544,7 +1610,7 @@ pub(super) fn draw_sprite_line(
     palette_segments: &[Vec<PaletteSegment>],
     base_controls: &[ControlState],
     control_segments: &[Vec<ControlSegment>],
-    sprite_display_enable_x_by_y: &[Option<usize>],
+    display_gate: SpriteDisplayGate<'_>,
     playfield_mask: &[u8],
     sprite_subpixels: &mut SpriteSubpixelState,
     collision_pixels: &mut [CollisionPixel],
@@ -1576,23 +1642,19 @@ pub(super) fn draw_sprite_line(
         let x = x as usize;
         let fb_idx = y * FB_WIDTH + x;
         let control = control_at_x(base_controls[y], &control_segments[y], x);
-        if !sprite_pixel_inside_display_window(
-            control,
-            y,
-            x,
-            visible_line0,
-            sprite_display_enable_x_for_y(sprite_display_enable_x_by_y, y),
-        ) {
-            continue;
+        if display_gate.collision_open_at(control, y, x) {
+            clxdat |= generated_sprite_collision_bits(
+                sprite,
+                fb_idx,
+                control.clxcon,
+                sprite_group_mask,
+                collision_pixels,
+                playfield_mask,
+            );
         }
-        clxdat |= generated_sprite_collision_bits(
-            sprite,
-            fb_idx,
-            control.clxcon,
-            sprite_group_mask,
-            collision_pixels,
-            playfield_mask,
-        );
+        let [left_open, right_open] = display_gate.open_halves(control, y, x);
+        let left_idx = if left_open { left_idx } else { 0 };
+        let right_idx = if right_open { right_idx } else { 0 };
         let subpixel_masks = sprite_subpixels.playfield_masks[fb_idx];
         let left_visible = left_idx != 0 && sprite_has_priority(sprite, subpixel_masks[0], control);
         let right_visible =
@@ -1856,11 +1918,28 @@ pub(super) fn bus_display_enable_x_for_y(
     })
 }
 
+/// The pre-flip-flop sprite clip: the line's BPL1DAT gate and the
+/// DIWSTRT..DIWSTOP register range. Only the collision detector uses it
+/// (see [`SpriteDisplayGate::collision_open_at`]).
+fn sprite_pixel_inside_register_window(
+    control: ControlState,
+    x: usize,
+    display_enable_x: Option<usize>,
+) -> bool {
+    if control.border_sprite_enabled() {
+        return true;
+    }
+    if display_enable_x.is_none_or(|enable_x| x < enable_x) {
+        return false;
+    }
+    let (x_start, x_stop) = control.display_window_x();
+    x >= x_start && x < x_stop
+}
+
 pub(super) fn sprite_pixel_inside_display_window(
     control: ControlState,
-    _y: usize,
+    h_window: &HWindowRow,
     x: usize,
-    _visible_line0: i32,
     display_enable_x: Option<usize>,
 ) -> bool {
     if control.border_sprite_enabled() {
@@ -1880,8 +1959,13 @@ pub(super) fn sprite_pixel_inside_display_window(
     // the bar's left edge holds at the first data pixel until DIWSTRT passes
     // it). A manual BPL1DAT write opens it too, also on a scanline where the
     // vertical bitplane window is closed.
-    let (x_start, x_stop) = control.display_window_x();
-    x >= x_start && x < x_stop
+    //
+    // The flip-flop, not the DIWSTRT..DIWSTOP span: a window whose stop
+    // never matches (an OCS/ECS DIWSTOP past the counter's $1C7 line end)
+    // stays open across the line wrap, so every following line is open
+    // from its first pixel, left of DIWSTRT, for sprites as for the
+    // playfield.
+    h_window.open_at(x)
 }
 
 pub(super) fn generated_sprite_collision_bits(
@@ -2075,6 +2159,8 @@ mod performance_tests {
             let palettes = vec![palette; ROWS];
             let palette_segments = vec![Vec::new(); ROWS];
             let enable_x = vec![Some(0); ROWS];
+            let h_window_rows =
+                compute_h_window_rows(&controls, &control_segments, PAL_VISIBLE_LINE0);
             let mut even_lines = Vec::new();
             let mut odd_lines = Vec::new();
             for row in 0..ROWS {
@@ -2142,7 +2228,10 @@ mod performance_tests {
                     &palette_segments,
                     &controls,
                     &control_segments,
-                    &enable_x,
+                    SpriteDisplayGate {
+                        display_enable_x_by_y: &enable_x,
+                        h_window_rows: &h_window_rows,
+                    },
                     &playfield_mask,
                     &mut subpixels,
                     &mut collisions,

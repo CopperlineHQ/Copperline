@@ -2226,8 +2226,7 @@ pub struct AnalyzerMarker {
     /// Custom-register word offset into $DFF000 of the write.
     pub offset: u16,
     pub value: u16,
-    /// Writer: "cpu", "irq" (CPU inside the Copper-triggered interrupt
-    /// window), or "copper".
+    /// Writer: "cpu" or "copper".
     pub source: &'static str,
     /// MOVE instruction address for reciprocal slot/list navigation.
     pub copper_addr: Option<u32>,

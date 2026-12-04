@@ -195,6 +195,22 @@ pub fn bezel_shown() -> bool {
     BEZEL_SHOWN.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Whether a host menu or panel is open over the window's picture. A
+/// mirror of the window UI's own state for the canvas rule below: a
+/// smooth fit of the tv aspect presents the tv canvas while one is open
+/// ([`square_canvas`]). Set by the window's redraw alone, so a run without
+/// a window -- and the unit tests -- never see it change. Main thread
+/// only, like [`SQUARE_PIXEL_ASPECT`].
+static HOST_UI_SHOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_host_ui_shown(shown: bool) {
+    HOST_UI_SHOWN.store(shown, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn host_ui_shown() -> bool {
+    HOST_UI_SHOWN.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Whether the window presentation crops to the display window the
 /// hardware programs (`[display] autocrop`, runtime-toggled by the
 /// menu's Autocrop item). Main thread only, like
@@ -452,46 +468,102 @@ pub fn pixel_aspect() -> crate::config::PixelAspect {
 }
 
 /// Height of the window's presentation canvas: the display region of the
-/// backing texture, which the window, the tool windows and every overlay
-/// size themselves from. The pure [`present_height_for`] variant is what
-/// unit tests target, so they never have to mutate the process-global
-/// modes.
+/// backing texture, which the tool windows and every overlay size
+/// themselves from. The window gives it [`display_height`] rows, which
+/// differ when the scaler pass draws the canvas at the 4:3 glass's
+/// shape. The pure [`present_height_for`] variant is what unit tests
+/// target, so they never have to mutate the process-global modes.
 pub fn present_height() -> usize {
-    present_height_for(pixel_aspect(), display_scaling(), bezel_shown())
+    present_height_for(
+        pixel_aspect(),
+        display_scaling(),
+        bezel_shown(),
+        host_ui_shown(),
+    )
 }
 
 /// Whether the window canvas keeps one row per woven scanline
 /// (`PRESENT_HEIGHT_SQUARE`) rather than the 4:3 resample
-/// (`PRESENT_HEIGHT_TV`). The square-pixel aspect asks for that outright.
-/// Integer scaling asks for it too, whatever the aspect: a whole-number
-/// draw is only pixel-exact from an unresampled canvas, and under the tv
-/// aspect the scaler pass then draws the square canvas with a separate
-/// whole-number factor per axis to put the 4:3 shape back
-/// (`window/present.rs`, `per_axis_fit`). A monitor bezel is the exception:
-/// its fixed opening frames the whole glass and shows the aperture
-/// resampled onto it, so it keeps the tv canvas for the tv aspect.
+/// (`PRESENT_HEIGHT_TV`). The square-pixel aspect asks for that outright,
+/// and the tv aspect takes it too: the scaler pass draws the square
+/// canvas at the glass's pixel shape (`window/present.rs`, `glass_par`),
+/// so the woven rows reach the surface in one resample. Integer scaling
+/// draws it with a separate whole-number factor per axis
+/// (`per_axis_fit`); a smooth fit draws it with the sharp filter at the
+/// window's own size, where resampling the 570 woven rows onto the 537 of
+/// the tv canvas first would drop 33 of them, and a one-line pattern (a
+/// guest's own scanline effect) would lose half a line every eight
+/// lines. A monitor bezel is the exception: its fixed opening frames the
+/// whole glass and shows the aperture resampled onto it, so it keeps the
+/// tv canvas for the tv aspect.
+///
+/// So does a smooth fit while a host menu or panel is open
+/// ([`host_ui_shown`]). Host glyphs are drawn on the canvas, at its own
+/// square pixels on the tv canvas, which fills the glass edge to edge.
+/// The square canvas would squeeze them onto the glass, and under the TV
+/// aperture -- which sits inside it between side pads and, for a shorter
+/// field, top and bottom bands -- the draw would have to widen to the
+/// whole canvas to show them, shrinking the picture by a quarter for
+/// NTSC. The overlay hides the picture's fine detail anyway, so the
+/// picture takes the tv canvas's resample until it closes, at the same
+/// place and size. Integer scaling keeps the square canvas: its window
+/// is sized from it.
 pub fn square_canvas() -> bool {
-    square_canvas_for(pixel_aspect(), display_scaling(), bezel_shown())
+    square_canvas_for(
+        pixel_aspect(),
+        display_scaling(),
+        bezel_shown(),
+        host_ui_shown(),
+    )
 }
 
 pub fn square_canvas_for(
     aspect: crate::config::PixelAspect,
     scaling: crate::config::DisplayScaling,
     bezel_shown: bool,
+    host_ui_shown: bool,
 ) -> bool {
     aspect == crate::config::PixelAspect::Square
-        || (scaling == crate::config::DisplayScaling::Integer && !bezel_shown)
+        || !(bezel_shown || host_ui_shown && scaling == crate::config::DisplayScaling::Smooth)
 }
 
 pub fn present_height_for(
     aspect: crate::config::PixelAspect,
     scaling: crate::config::DisplayScaling,
     bezel_shown: bool,
+    host_ui_shown: bool,
 ) -> usize {
-    if square_canvas_for(aspect, scaling, bezel_shown) {
+    if square_canvas_for(aspect, scaling, bezel_shown, host_ui_shown) {
         PRESENT_HEIGHT_SQUARE
     } else {
         PRESENT_HEIGHT_TV
+    }
+}
+
+/// Logical rows the window gives the display region: what the window
+/// is sized from, and what its picture fills when the window is at the
+/// canvas size. The canvas height, except under a smooth fit of the tv
+/// aspect, which draws whatever canvas it has at the 4:3 glass's height
+/// (`PRESENT_HEIGHT_TV`): the square canvas squeezes onto the glass in
+/// the scaler pass, so the window keeps the size and shape of the tv
+/// canvas and its picture fills the window as before. Integer scaling
+/// keeps the canvas height, which its whole-number factors start from.
+/// An open host menu or panel changes neither: it moves only a smooth
+/// fit's canvas, which this height never follows.
+pub fn display_height() -> usize {
+    display_height_for(pixel_aspect(), display_scaling(), bezel_shown())
+}
+
+pub fn display_height_for(
+    aspect: crate::config::PixelAspect,
+    scaling: crate::config::DisplayScaling,
+    bezel_shown: bool,
+) -> usize {
+    if aspect == crate::config::PixelAspect::Tv && scaling == crate::config::DisplayScaling::Smooth
+    {
+        PRESENT_HEIGHT_TV
+    } else {
+        present_height_for(aspect, scaling, bezel_shown, false)
     }
 }
 
@@ -528,30 +600,59 @@ mod canvas_rule_tests {
     use super::*;
     use crate::config::{DisplayScaling, PixelAspect};
 
-    /// The canvas is square for the square aspect, and for integer
-    /// scaling under either aspect unless a bezel is drawn; captures
-    /// follow the aspect alone.
+    /// The canvas is square for the square aspect, and for the tv aspect
+    /// unless a bezel is drawn, under either scaling, or a host menu or
+    /// panel is open over a smooth fit; captures follow the aspect alone.
     #[test]
-    fn integer_scaling_takes_the_square_canvas_unless_a_bezel_is_drawn() {
-        let tv = PixelAspect::Tv;
-        let square = PixelAspect::Square;
+    fn the_canvas_is_square_unless_a_bezel_or_smooth_overlay_is_drawn() {
+        let (tv, square) = (PixelAspect::Tv, PixelAspect::Square);
         let (smooth, integer) = (DisplayScaling::Smooth, DisplayScaling::Integer);
-        assert_eq!(present_height_for(tv, smooth, false), PRESENT_HEIGHT_TV);
+        for scaling in [smooth, integer] {
+            assert_eq!(
+                present_height_for(tv, scaling, false, false),
+                PRESENT_HEIGHT_SQUARE
+            );
+            for ui in [false, true] {
+                assert_eq!(present_height_for(tv, scaling, true, ui), PRESENT_HEIGHT_TV);
+                for bezel in [false, true] {
+                    assert_eq!(
+                        present_height_for(square, scaling, bezel, ui),
+                        PRESENT_HEIGHT_SQUARE
+                    );
+                }
+            }
+        }
         assert_eq!(
-            present_height_for(tv, integer, false),
+            present_height_for(tv, smooth, false, true),
+            PRESENT_HEIGHT_TV
+        );
+        assert_eq!(
+            present_height_for(tv, integer, false, true),
             PRESENT_HEIGHT_SQUARE
         );
-        assert_eq!(present_height_for(tv, integer, true), PRESENT_HEIGHT_TV);
-        assert_eq!(present_height_for(tv, smooth, true), PRESENT_HEIGHT_TV);
-        for scaling in [smooth, integer] {
-            for bezel in [false, true] {
+        assert_eq!(capture_height_for(tv), PRESENT_HEIGHT_TV);
+        assert_eq!(capture_height_for(square), PRESENT_HEIGHT_SQUARE);
+    }
+
+    /// The window gives the display the 4:3 glass's height under a smooth
+    /// fit of the tv aspect, whichever canvas backs it, and the canvas
+    /// height otherwise: integer scaling's factors start from the canvas.
+    #[test]
+    fn a_smooth_tv_display_keeps_the_glass_height() {
+        let (tv, square) = (PixelAspect::Tv, PixelAspect::Square);
+        let (smooth, integer) = (DisplayScaling::Smooth, DisplayScaling::Integer);
+        for bezel in [false, true] {
+            assert_eq!(display_height_for(tv, smooth, bezel), PRESENT_HEIGHT_TV);
+            assert_eq!(
+                display_height_for(tv, integer, bezel),
+                present_height_for(tv, integer, bezel, false)
+            );
+            for scaling in [smooth, integer] {
                 assert_eq!(
-                    present_height_for(square, scaling, bezel),
+                    display_height_for(square, scaling, bezel),
                     PRESENT_HEIGHT_SQUARE
                 );
             }
         }
-        assert_eq!(capture_height_for(tv), PRESENT_HEIGHT_TV);
-        assert_eq!(capture_height_for(square), PRESENT_HEIGHT_SQUARE);
     }
 }

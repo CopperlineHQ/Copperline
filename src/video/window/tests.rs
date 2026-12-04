@@ -1881,8 +1881,11 @@ fn smart_framing_reuses_the_capture_and_pointer_aperture() {
     assert_eq!(image.pixels, reference.pixels);
     assert_eq!(image.width, reference.width);
     assert_eq!(image.height, reference.height);
+    // The square canvas's left edge is an off-capture pad: probe the
+    // first captured column instead.
+    let x = TV_LIVE_PAD_X;
     let (sx, sy) = super::canvas_source_point(
-        0,
+        x,
         100,
         app.present_rows,
         app.present_width,
@@ -1893,7 +1896,7 @@ fn smart_framing_reuses_the_capture_and_pointer_aperture() {
     )
     .unwrap();
     assert_eq!(
-        app.canvas_to_field_pixel(0, 100),
+        app.canvas_to_field_pixel(x, 100),
         app.present_placement
             .unwrap()
             .field_point(sx, sy, app.present_rows)
@@ -5898,20 +5901,7 @@ fn tube_window_copy_shows_the_whole_field_when_a_bezel_is_drawn() {
     src[..FB_WIDTH].fill(top);
     src[(OUT_HEIGHT - 1) * FB_WIDTH..].fill(bottom);
 
-    let rows = present_height();
-    let mut tube = vec![0u8; texture_width(scale) * texture_height(scale) * 4];
-    copy_window_present_frame(
-        &src,
-        OUT_HEIGHT,
-        FB_WIDTH,
-        &mut tube,
-        scale,
-        Overscan::Tv,
-        crate::config::TvCentre::default(),
-        Some(TV_PAL_PRESENT_HEIGHT),
-        true,
-        present_height(),
-    );
+    let (tube, rows) = tube_glass_copy(&src, TV_PAL_PRESENT_HEIGHT, scale);
     assert_eq!(pixel(&tube, FB_WIDTH / 2, 0, scale), top.to_le_bytes());
     assert_eq!(
         pixel(&tube, FB_WIDTH / 2, rows - 1, scale),
@@ -5940,7 +5930,7 @@ fn tube_window_copy_shows_the_whole_field_when_a_bezel_is_drawn() {
 
 #[test]
 fn tube_window_copy_stops_at_the_rendered_ntsc_field() {
-    use crate::video::deinterlace::{OUT_HEIGHT, OUT_PIXELS};
+    use crate::video::deinterlace::OUT_PIXELS;
     let scale = 1;
     // A 60 Hz field renders TUBE_NTSC_PRESENT_HEIGHT woven rows; the
     // buffer rows below them are stale history and must never reach the
@@ -5954,20 +5944,7 @@ fn tube_window_copy_stops_at_the_rendered_ntsc_field() {
         .fill(bottom);
     src[TUBE_NTSC_PRESENT_HEIGHT * FB_WIDTH..].fill(stale);
 
-    let rows = present_height();
-    let mut tube = vec![0u8; texture_width(scale) * texture_height(scale) * 4];
-    copy_window_present_frame(
-        &src,
-        OUT_HEIGHT,
-        FB_WIDTH,
-        &mut tube,
-        scale,
-        Overscan::Tv,
-        crate::config::TvCentre::default(),
-        Some(TV_NTSC_PRESENT_HEIGHT),
-        true,
-        present_height(),
-    );
+    let (tube, rows) = tube_glass_copy(&src, TV_NTSC_PRESENT_HEIGHT, scale);
     assert_eq!(pixel(&tube, FB_WIDTH / 2, 0, scale), top.to_le_bytes());
     assert_eq!(
         pixel(&tube, FB_WIDTH / 2, rows - 1, scale),
@@ -6391,6 +6368,28 @@ fn reboot_button_hit_rect_is_bounded_to_status_bar_button() {
     )));
     assert!(!button.contains(((button.x - 1) as i32, button.y as i32)));
     assert!(!button.contains((button.x as i32, (button.y - 1) as i32)));
+}
+
+/// The window copy a monitor bezel presents: the tube aperture of the
+/// standard whose TV aperture has `tv_aperture_rows` rows, on the tv
+/// canvas the bezel keeps (`video::square_canvas`), as
+/// `copy_window_present_frame` draws it with the bezel shown. Returns the
+/// texture and its canvas rows.
+fn tube_glass_copy(src: &[u32], tv_aperture_rows: usize, scale: usize) -> (Vec<u8>, usize) {
+    use crate::video::deinterlace::OUT_HEIGHT;
+    use crate::video::PRESENT_HEIGHT_TV;
+    let mut frame = vec![0u8; texture_width(scale) * PRESENT_HEIGHT_TV * scale * 4];
+    copy_tv_aperture_to_window(
+        src,
+        OUT_HEIGHT,
+        &mut frame,
+        scale,
+        crate::video::present_common::tube_aperture_rows(tv_aperture_rows),
+        PRESENT_HEIGHT_TV,
+        0,
+        (0, 0),
+    );
+    (frame, PRESENT_HEIGHT_TV)
 }
 
 fn pixel(frame: &[u8], x: usize, y: usize, scale: usize) -> [u8; 4] {
@@ -13912,10 +13911,10 @@ fn canvas_content_rect_folds_a_programmable_glass_onto_the_canvas() {
 
 /// Autocrop presents a programmable (multisync) scan's content the way
 /// it presents a standard one's: the display source is the content
-/// rect on the canvas, at the uniform pixel shape (a programmable
-/// scan's rows are not woven pairs for the per-axis fit to step by
-/// half a row), and the same suspensions -- a bezel, RTG scanout --
-/// still apply.
+/// rect on the canvas, at the uniform pixel shape under integer scaling
+/// (a programmable scan's rows are not woven pairs for the per-axis fit
+/// to step by half a row) and at the 4:3 glass's under a smooth fit,
+/// and the same suspensions -- a bezel, RTG scanout -- still apply.
 #[test]
 fn display_canvas_src_crops_a_programmable_scan() {
     use crate::video::bitplane::ContentRect;
@@ -13941,28 +13940,132 @@ fn display_canvas_src_crops_a_programmable_scan() {
     )
     .unwrap();
 
-    let src = app
-        .display_canvas_src_for(false, true)
-        .expect("autocrop crops the programmable scan");
-    assert_eq!(src.rect, expected);
-    assert_eq!(src.par, (1, 1));
-
     // Per-axis integer scaling keeps the uniform multiple on a
     // programmable scan, cropped or not.
-    let per_axis = app.display_canvas_src_for(true, true).unwrap();
-    assert_eq!(per_axis, src);
+    let per_axis = app
+        .display_canvas_src_for(true, true)
+        .expect("autocrop crops the programmable scan");
+    assert_eq!(per_axis.rect, expected);
+    assert_eq!(per_axis.par, (1, 1));
     let uncropped = app.display_canvas_src_for(true, false).unwrap();
     assert_eq!(uncropped.rect, (0, 0, FB_WIDTH, present_height()));
     assert_eq!(uncropped.par, (1, 1));
 
-    // Both modes off: the classic layout.
-    assert_eq!(app.display_canvas_src_for(false, false), None);
-    // A standard scan under per-axis scaling asks for the glass shape.
+    // A smooth fit keeps the scan's whole canvas on the 4:3 glass, as the
+    // tv canvas showed it: the square canvas's rows squeezed onto the
+    // glass's, cropped or not.
+    let glass = (
+        present_height() as u32,
+        crate::video::PRESENT_HEIGHT_TV as u32,
+    );
+    let smooth = app.display_canvas_src_for(false, true).unwrap();
+    assert_eq!(smooth.rect, expected);
+    assert_eq!(smooth.par, glass);
+    let whole = app.display_canvas_src_for(false, false).unwrap();
+    assert_eq!(whole.rect, (0, 0, FB_WIDTH, present_height()));
+    assert_eq!(whole.par, glass);
+    // A standard scan asks for the glass shape under either scaling.
     app.present_programmable = false;
     app.present_rows = crate::video::deinterlace::OUT_HEIGHT;
     app.present_tv_aperture_rows = Some(TV_PAL_PRESENT_HEIGHT);
-    let standard = app.display_canvas_src_for(true, false).unwrap();
-    assert_ne!(standard.par, (1, 1));
+    for integer in [false, true] {
+        let standard = app.display_canvas_src_for(integer, false).unwrap();
+        assert_eq!(
+            standard.par,
+            super::glass_par(app.overscan, app.present_tv_aperture_rows, app.present_rows)
+        );
+        assert_ne!(standard.par, (1, 1));
+    }
+}
+
+/// A smooth fit of the tv aspect sizes the window from the 4:3 picture,
+/// not from the square canvas behind it: at the canvas size the picture
+/// fills the window above the chrome with no letterbox and the chrome
+/// band keeps its own rows. An RTG frame, which shows no sub-rect, draws
+/// the whole display region onto the same rect rather than letterboxing
+/// the taller texture whole.
+#[test]
+fn a_smooth_tv_window_fills_the_glass_from_the_square_canvas() {
+    use super::scaler::ScaleFilter::SharpBilinear;
+    use crate::video::{PRESENT_HEIGHT_SQUARE, PRESENT_HEIGHT_TV};
+    assert_eq!(present_height(), PRESENT_HEIGHT_SQUARE);
+    assert_eq!(crate::video::display_height(), PRESENT_HEIGHT_TV);
+    let chrome = super::window_present_height() - PRESENT_HEIGHT_SQUARE;
+    assert_eq!(super::window_canvas_height(), PRESENT_HEIGHT_TV + chrome);
+    let app = test_app();
+    let src = app
+        .display_canvas_src_for(false, false)
+        .expect("the tv aspect draws the glass");
+    for multiple in [1u32, 2] {
+        let width = FB_WIDTH as u32 * multiple;
+        let surface = (width, super::window_canvas_height() as u32 * multiple);
+        let glass = (0, 0, width, PRESENT_HEIGHT_TV as u32 * multiple);
+        let picture = super::surface_present_layout(surface, 1.0, false, Some(src), None);
+        let rtg = super::surface_present_layout(surface, 1.0, false, None, None);
+        assert_eq!(picture.display_dst, glass);
+        assert_eq!(picture.filter, SharpBilinear);
+        assert_eq!(rtg.display_dst, glass);
+        assert_eq!(rtg.src_canvas, (0, 0, FB_WIDTH, PRESENT_HEIGHT_SQUARE));
+        let band = (chrome > 0).then_some((
+            0,
+            PRESENT_HEIGHT_TV as u32 * multiple,
+            width,
+            chrome as u32 * multiple,
+        ));
+        assert_eq!(picture.chrome_dst, band);
+        assert_eq!(rtg.chrome_dst, band);
+    }
+}
+
+/// In a window taller than the 4:3 picture, a smooth fit of the tv aspect
+/// without autocrop keeps the classic letterbox: picture and chrome
+/// centred together, the status bar directly under the picture -- for the
+/// full canvas, the TV aperture and an RTG frame alike. A rect of another
+/// shape (an autocrop crop) fits the space above the bottom-anchored band.
+#[test]
+fn a_tall_smooth_tv_window_keeps_the_bar_under_the_picture() {
+    use super::present::{aperture_canvas_rect, glass_par, DisplaySrc};
+    use crate::config::Overscan;
+    use crate::video::present_common::TV_NTSC_PRESENT_HEIGHT;
+    use crate::video::PRESENT_HEIGHT_TV;
+    let chrome = super::window_canvas_height() - PRESENT_HEIGHT_TV;
+    assert!(chrome > 0, "the status bar is shown by default");
+    let surface = (FB_WIDTH as u32, 1000u32);
+    let top = (1000 - super::window_canvas_height() as u32) / 2;
+    let glass = (0, top, FB_WIDTH as u32, PRESENT_HEIGHT_TV as u32);
+    let bar = Some((
+        0,
+        top + PRESENT_HEIGHT_TV as u32,
+        FB_WIDTH as u32,
+        chrome as u32,
+    ));
+    let full = DisplaySrc {
+        rect: (0, 0, FB_WIDTH, present_height()),
+        par: glass_par(Overscan::Full, None, present_height()),
+        horizontal_repeat: 1,
+        native_pitch: None,
+    };
+    let ntsc = DisplaySrc {
+        rect: aperture_canvas_rect(TV_NTSC_PRESENT_HEIGHT),
+        par: glass_par(Overscan::Tv, Some(TV_NTSC_PRESENT_HEIGHT), present_height()),
+        horizontal_repeat: 1,
+        native_pitch: None,
+    };
+    for src in [Some(full), Some(ntsc), None] {
+        let layout = super::surface_present_layout(surface, 1.0, false, src, None);
+        assert_eq!(layout.display_dst, glass, "{src:?}");
+        assert_eq!(layout.chrome_dst, bar, "{src:?}");
+    }
+    // A 640x512 crop of the same canvas fits the space above the band.
+    let crop = DisplaySrc {
+        rect: (38, 29, 640, 512),
+        ..full
+    };
+    let layout = super::surface_present_layout(surface, 1.0, false, Some(crop), None);
+    assert_eq!(
+        layout.chrome_dst,
+        Some((0, 1000 - chrome as u32, FB_WIDTH as u32, chrome as u32))
+    );
 }
 
 /// A DblNTSC-like 35 ns frame's native glass at the window canvas's
