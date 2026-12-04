@@ -761,6 +761,7 @@ pub(crate) struct RollbackState {
     frame_lines: [u32; 2],
     h_windows: [Option<(i32, u32)>; 2],
     v_windows: [Option<(i32, u32)>; 2],
+    h_blank: Option<(u32, u32)>,
 }
 
 // Save-state note: Bus and everything it owns derive serde so a snapshot can
@@ -1144,6 +1145,15 @@ pub struct Bus {
     current_frame_presentation_v_window: Option<(i32, u32)>,
     #[serde(skip)]
     last_frame_presentation_v_window: Option<(i32, u32)>,
+    /// The programmed horizontal blank the picture last took in the frame
+    /// in progress (`display_horizontal_blank`, sampled as each line ends),
+    /// for the horizontal glass latched at the next wrap. Software can
+    /// clear BPLCON3.EXTBLKEN partway down a frame as a side effect -- a
+    /// Copper list selecting an AGA palette bank writes the whole register
+    /// -- and the mode's active line is still the span it blanked around.
+    /// Emulated history, so it round-trips through a state.
+    #[serde(default)]
+    frame_horizontal_blank: Option<(u32, u32)>,
     lazy_collision_vpos: u32,
     lazy_collision_hpos: u32,
     /// Sticky gate for the per-frame collision accumulation. Collision results
@@ -3972,6 +3982,7 @@ impl Bus {
             last_frame_presentation_h_window: None,
             current_frame_presentation_v_window: None,
             last_frame_presentation_v_window: None,
+            frame_horizontal_blank: None,
             last_frame_geometry: FrameGeometry::standard(
                 RENDER_VISIBLE_START_VPOS,
                 PAL_LINES,
@@ -5740,6 +5751,7 @@ impl Bus {
         self.last_frame_presentation_h_window = None;
         self.current_frame_presentation_v_window = None;
         self.last_frame_presentation_v_window = None;
+        self.frame_horizontal_blank = None;
         self.lazy_collision_vpos = RENDER_VISIBLE_START_VPOS;
         self.lazy_collision_hpos = RENDER_COPPER_WAIT_HPOS_FB0;
         self.collision_tracking_active = false;
@@ -6794,6 +6806,7 @@ impl Bus {
                 self.current_frame_presentation_v_window,
                 self.last_frame_presentation_v_window,
             ],
+            h_blank: self.frame_horizontal_blank,
         }
     }
 
@@ -6812,6 +6825,7 @@ impl Bus {
             self.current_frame_presentation_v_window,
             self.last_frame_presentation_v_window,
         ] = state.v_windows;
+        self.frame_horizontal_blank = state.h_blank;
         // These are derived acceleration caches. Rebuild through the dynamic
         // path until the next line, preserving all captured events and latches.
         self.wide_bitplane_hot_line.invalidate();
@@ -9339,6 +9353,8 @@ impl Bus {
     /// is the unblanked span, HBSTOP to the next HBSTRT: the mode's own
     /// statement of its active line, which is what a monitor is adjusted
     /// to fill (the porches, sync and retrace all lie inside the blank).
+    /// It counts when the picture took the blank on any line of the
+    /// frame, not only when BPLCON3.EXTBLKEN is still set at the wrap.
     /// Without one the monitor's raster is anchored at the sync pulse
     /// instead, showing the line from the sync trailing edge to the next
     /// pulse. The captured aperture starts 31 colour clocks into the line
@@ -9354,9 +9370,11 @@ impl Bus {
         }
     }
 
-    /// Compute the window from the live blank and sync latches and the
-    /// just-latched frame geometry; called at the frame wrap (and after a
-    /// state load) so presentation always sees a consistent snapshot.
+    /// Compute the window from the live blank and sync latches (or the
+    /// blank the picture took earlier in the frame, `frame_horizontal_blank`)
+    /// and the just-latched frame geometry; called at the frame wrap (and
+    /// after a state load) so presentation always sees a consistent
+    /// snapshot.
     pub(crate) fn compute_presentation_h_window(&self) -> Option<(i32, u32)> {
         const CAPTURE_APERTURE_START_CCK: i32 = 31;
         // 35 ns ticks per colour clock, and per framebuffer pixel.
@@ -9371,7 +9389,10 @@ impl Bus {
         // Only a blank that encloses the sync pulse is the retrace
         // interval; one elsewhere on the line is a slit in the picture,
         // and the monitor stays anchored at the sync.
-        if let Some((hbstrt, hbstop)) = self.display_horizontal_blank().filter(|&blank| {
+        let blank = self
+            .display_horizontal_blank()
+            .or(self.frame_horizontal_blank);
+        if let Some((hbstrt, hbstop)) = blank.filter(|&blank| {
             blank.0 < line_ticks
                 && blank.1 < line_ticks
                 && crate::chipset::agnus::blank_window_encloses(
@@ -9795,6 +9816,15 @@ impl Bus {
             .cloned()
             .collect();
         (events, self.bus_event_next_sequence, dropped)
+    }
+
+    /// Note the programmed horizontal blank the picture took on the line
+    /// just ended, if any, for the glass latched at the next frame wrap
+    /// (`frame_horizontal_blank`).
+    pub(super) fn note_line_horizontal_blank(&mut self) {
+        if let Some(blank) = self.display_horizontal_blank() {
+            self.frame_horizontal_blank = Some(blank);
+        }
     }
 
     /// Programmable horizontal blank that reaches the RGB output, as

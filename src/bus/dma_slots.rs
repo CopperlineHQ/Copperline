@@ -783,6 +783,7 @@ impl Bus {
             self.bitplane_ddfstart_miss = None;
             self.bitplane_ddfstop_held = None;
             self.ocs_same_line_diw_start_blocked_vpos = None;
+            self.note_line_horizontal_blank();
             // Carry the DDF sequencer flops into the new line. Quanta are at
             // most a few colour clocks, so exactly one line boundary can be
             // crossed per advance.

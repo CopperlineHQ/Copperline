@@ -9480,6 +9480,54 @@ fn programmable_glass_spans_the_unblanked_line() {
     assert_eq!(dblntsc((0x01, 0x21), true, false), None);
 }
 
+/// The picture's programmed blank counts for the glass on any line of the
+/// frame, not only at the wrap. An AGA Copper list that selects a palette
+/// bank writes the whole of BPLCON3, so a menu setting colour 255 on each
+/// text line (BPLCON3 $E020: bank 7 and border blank) clears EXTBLKEN from
+/// there to the end of the frame. The lines above still blanked around the
+/// sync, so the DblNTSC glass stays the unblanked span; a whole frame
+/// without the blank brings back the sync-anchored line.
+#[test]
+fn programmable_glass_keeps_a_blank_cleared_partway_down_the_frame() {
+    use crate::chipset::agnus::{BEAMCON0_BLANKEN, BEAMCON0_VARBEAMEN, BEAMCON0_VARHSYEN};
+    const LINE_CCK: u32 = 130;
+    const BANK7_BRDRBLNK: u16 = 0xE020;
+
+    fn run_to_wrap(bus: &mut Bus) {
+        let frames = bus.emulated_frames;
+        while bus.emulated_frames == frames {
+            bus.advance_chipset(LINE_CCK);
+        }
+    }
+
+    let mut bus = empty_bus();
+    bus.set_chipset_revisions(AgnusRevision::AgaAlice, DeniseRevision::AgaLisa);
+    bus.agnus.write_htotal(0x81);
+    bus.agnus.write_vtotal(0x1DD);
+    bus.agnus.write_hsstrt(0x0B);
+    bus.agnus.write_hsstop(0x15);
+    bus.agnus.write_hbstrt(0x01);
+    bus.agnus.write_hbstop(0x21);
+    bus.agnus
+        .write_beamcon0(BEAMCON0_VARBEAMEN | BEAMCON0_BLANKEN | BEAMCON0_VARHSYEN);
+    bus.denise.bplcon0 = BPLCON0_ECSENA;
+    bus.denise.bplcon3 = BPLCON3_EXTBLKEN;
+    run_to_wrap(&mut bus);
+    assert!(bus.current_frame_geometry.programmable);
+    assert_eq!(bus.current_frame_presentation_h_window, Some((8, 392)));
+
+    // Blanked on the frame's first lines, then BPLCON3 rewritten without
+    // EXTBLKEN until the wrap.
+    bus.advance_chipset(20 * LINE_CCK);
+    bus.denise.bplcon3 = BANK7_BRDRBLNK;
+    run_to_wrap(&mut bus);
+    assert_eq!(bus.current_frame_presentation_h_window, Some((8, 392)));
+
+    // No line of this frame took the blank.
+    run_to_wrap(&mut bus);
+    assert_eq!(bus.current_frame_presentation_h_window, Some((-40, 480)));
+}
+
 /// The renderer draws the frame that just completed. If the next frame
 /// programs a shorter VARBEAMEN scan before the host presents that
 /// completed standard frame, the standard frame's bottom border still

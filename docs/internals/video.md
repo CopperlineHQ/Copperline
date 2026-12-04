@@ -518,8 +518,14 @@ multisync monitor adjusted to the mode, on both axes. When the mode
 programs a sync pulse and a blank that encloses it (the retrace interval
 with its porches), the glass shows the unblanked span: HBSTOP to the next
 HBSTRT across the line, where the picture takes the horizontal blank
-(BPLCON3.EXTBLKEN), and VBSTOP to VBSTRT down the frame (VARVBEN), which is
-already the captured field. That span is the mode's own statement of its
+(BPLCON3.EXTBLKEN) on any line of the frame, and VBSTOP to VBSTRT down the
+frame (VARVBEN), which is already the captured field. EXTBLKEN set at the
+wrap is not required: a Copper list that selects an AGA palette bank
+rewrites the whole of BPLCON3, and the AmigaVision launcher does so on every
+menu text line with EXTBLKEN clear, while graphics.library set it at the top
+of the frame. The mode's active line is still the span it blanked around, so
+the glass follows the last blank a line of the frame took (sampled at each
+line end), and only a frame with no such line falls back. That span is the mode's own statement of its
 active video, and what a monitor's size controls (or an LCD's auto-adjust)
 fill the screen with; the sync-to-sync span would also put the blanked
 porches on the glass, and a 31 kHz mode's horizontal blank is a far larger

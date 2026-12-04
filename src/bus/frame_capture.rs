@@ -211,6 +211,8 @@ impl Bus {
         self.reevaluate_diw_vertical_flop();
         self.current_frame_geometry = self.compute_frame_geometry();
         self.current_frame_presentation_h_window = self.compute_presentation_h_window();
+        // The frame starting now records the blank its own lines take.
+        self.frame_horizontal_blank = None;
         self.current_frame_presentation_v_window = self.compute_presentation_v_window();
         if self.current_frame_geometry.programmable {
             self.current_frame_visible_start_vpos = self.current_frame_geometry.visible_start_vpos;
