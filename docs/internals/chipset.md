@@ -526,7 +526,10 @@ the extra cycle), matching the CIASetInt latency observable from the CPU.
 
 CIA-A carries /OVL (the reset-time ROM overlay at `$0`), the keyboard
 serial port (SDR/ICR with the KDAT handshake and an emulated
-keyboard-controller pacing delay), the fire-button lines, and the
+keyboard-controller pacing delay; input bits shift into a separate
+register and SDR takes the whole byte on the eighth CNT edge, so
+software polling SDR sees the previous byte until then, never a partial
+one), the fire-button lines, and the
 Centronics parallel data port: its port-B access pulse (`PC`) is the
 Centronics `/STROBE`, so the bus samples the physical PRB pins without
 creating another access, forwards one strobe to the attached parallel

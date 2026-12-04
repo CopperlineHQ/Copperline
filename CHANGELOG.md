@@ -77,6 +77,16 @@ for the earlier release notes.
 
 ### Fixed
 
+- Software that reads the keyboard by polling CIA-A's serial data
+  register, instead of waiting for its interrupt, sees whole keys only.
+  The register showed each byte as its bits arrived, so a key code passed
+  through values that read as other keys: on the Omni-Boot bootblock
+  menu, releasing F5 looked like pressing F2 and rebooted the machine
+  without its trapdoor RAM. The CIA now gathers the bits in a separate
+  shift register and updates the data register once the byte is
+  complete, as the 8520 does
+  ([#1050](https://github.com/CopperlineHQ/Copperline/issues/1050)).
+
 - With Smooth scaling and the TV pixel aspect, a picture drawn with a
   program's own scanline effect (lines alternately lit and dark) looks
   even in the window instead of streaked with thick and faint lines. The

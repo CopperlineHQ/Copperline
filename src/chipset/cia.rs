@@ -96,6 +96,14 @@ pub struct Cia {
     /// Serial Data Register. The Amiga keyboard wires its data line
     /// to CIA-A's SP pin, so this is where the keyboard byte lands.
     sdr: u8,
+    /// Input shift register behind SDR. In input mode the SP bits shift
+    /// in here on CNT rising edges, and only the completed byte is
+    /// copied to SDR on the eighth edge, so a read of SDR mid-byte still
+    /// returns the previous byte. `None` in states saved before the
+    /// register was modelled, when SDR itself held the bits shifted so
+    /// far; the next edge picks those up from SDR.
+    #[serde(default)]
+    sdr_shift_in: Option<u8>,
     sdr_out: Option<u8>,
     /// One pending output byte; active SDR writes do not restart the shifter.
     #[serde(default)]
@@ -264,6 +272,7 @@ impl Cia {
             icr_read_race: false,
             icr_mask: 0,
             sdr: 0,
+            sdr_shift_in: Some(0),
             sdr_out: None,
             sdr_pending: None,
             sdr_shift_count: 0,
@@ -1362,8 +1371,9 @@ impl Cia {
 
     /// KCLK rising edge from the keyboard MCU, with the KDAT level
     /// currently on the SP pin: counts CNT-mode timers and, in serial
-    /// input mode (SPMODE=0), shifts the bit into SDR. Returns true if
-    /// the CIA's IRQ line just asserted.
+    /// input mode (SPMODE=0), shifts the bit into the input shift
+    /// register, loading SDR on the eighth bit. Returns true if the
+    /// CIA's IRQ line just asserted.
     pub fn cnt_rising_edge(&mut self, sp_level: bool) -> bool {
         self.cnt_pin_high = true;
         let timers = self.pulse_cnt();
@@ -1421,17 +1431,23 @@ impl Cia {
         self.latch_timer_interrupts(timer_mask)
     }
 
+    /// Shift one SP bit into the input shift register (8520 input mode).
+    /// SDR is a separate buffer: it keeps the last complete byte until
+    /// the eighth bit, then takes the whole new byte at once with the SP
+    /// interrupt, so software polling SDR never sees a partial byte.
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn shift_sdr_input_bit(&mut self, bit: bool) -> bool {
         if self.regs[REG_CRA] & CRA_SPMODE != 0 {
             return false;
         }
-        self.sdr = (self.sdr << 1) | u8::from(bit);
+        let shifted = (self.sdr_shift_in.unwrap_or(self.sdr) << 1) | u8::from(bit);
+        self.sdr_shift_in = Some(shifted);
         self.sdr_shift_count = self.sdr_shift_count.saturating_add(1);
         if self.sdr_shift_count < 8 {
             return false;
         }
         self.sdr_shift_count = 0;
+        self.sdr = shifted;
         self.latch_interrupts(ICR_SP)
     }
 
@@ -2205,6 +2221,46 @@ mod tests {
         }
         assert_eq!(cia.read(REG_SDR), 0xA5);
         assert_ne!(cia.read(REG_ICR) & ICR_SP, 0);
+    }
+
+    /// Shift `byte` in MSB first, returning SDR as read after each edge.
+    fn shift_in_byte(cia: &mut Cia, byte: u8) -> Vec<u8> {
+        (0..8)
+            .rev()
+            .map(|bit| {
+                let _ = cia.cnt_rising_edge(byte >> bit & 1 != 0);
+                cia.cnt_falling_edge();
+                cia.read(REG_SDR)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn sdr_keeps_the_previous_byte_until_the_eighth_cnt_edge() {
+        // The 8520 shifts SP into a separate register and loads SDR only
+        // when the byte completes. Shifting $56 behind $57 through SDR
+        // itself would read $5D after two edges.
+        let mut cia = Cia::new(Which::A);
+        assert_eq!(shift_in_byte(&mut cia, 0x57)[7], 0x57);
+        let reads = shift_in_byte(&mut cia, 0x56);
+        assert_eq!(reads[..7], [0x57; 7], "partial byte visible in SDR");
+        assert_eq!(reads[7], 0x56);
+    }
+
+    #[test]
+    fn state_saved_mid_byte_before_the_shift_register_completes_the_byte() {
+        // States from before the input shift register was modelled hold
+        // the bits shifted so far in SDR; the rest of the byte follows them.
+        let mut cia = Cia::new(Which::A);
+        cia.sdr_shift_in = None;
+        cia.sdr = 0b101;
+        cia.sdr_shift_count = 3;
+        for bit in [false, false, true, false, true] {
+            let _ = cia.cnt_rising_edge(bit);
+            cia.cnt_falling_edge();
+        }
+        assert_eq!(cia.read(REG_SDR), 0xA5);
+        assert_eq!(cia.sdr_shift_count, 0);
     }
 
     #[test]
