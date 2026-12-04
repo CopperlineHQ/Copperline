@@ -13034,6 +13034,55 @@ fn a_smooth_tv_window_fills_the_glass_from_the_square_canvas() {
     }
 }
 
+/// In a window taller than the 4:3 picture, a smooth fit of the tv aspect
+/// without autocrop keeps the classic letterbox: picture and chrome
+/// centred together, the status bar directly under the picture -- for the
+/// full canvas, the TV aperture and an RTG frame alike. A rect of another
+/// shape (an autocrop crop) fits the space above the bottom-anchored band.
+#[test]
+fn a_tall_smooth_tv_window_keeps_the_bar_under_the_picture() {
+    use super::present::{aperture_canvas_rect, glass_par, DisplaySrc};
+    use crate::config::Overscan;
+    use crate::video::present_common::TV_NTSC_PRESENT_HEIGHT;
+    use crate::video::PRESENT_HEIGHT_TV;
+    let chrome = super::window_canvas_height() - PRESENT_HEIGHT_TV;
+    assert!(chrome > 0, "the status bar is shown by default");
+    let surface = (FB_WIDTH as u32, 1000u32);
+    let top = (1000 - super::window_canvas_height() as u32) / 2;
+    let glass = (0, top, FB_WIDTH as u32, PRESENT_HEIGHT_TV as u32);
+    let bar = Some((
+        0,
+        top + PRESENT_HEIGHT_TV as u32,
+        FB_WIDTH as u32,
+        chrome as u32,
+    ));
+    let full = DisplaySrc {
+        rect: (0, 0, FB_WIDTH, present_height()),
+        par: glass_par(Overscan::Full, None, present_height()),
+        horizontal_repeat: 1,
+    };
+    let ntsc = DisplaySrc {
+        rect: aperture_canvas_rect(TV_NTSC_PRESENT_HEIGHT),
+        par: glass_par(Overscan::Tv, Some(TV_NTSC_PRESENT_HEIGHT), present_height()),
+        horizontal_repeat: 1,
+    };
+    for src in [Some(full), Some(ntsc), None] {
+        let layout = super::surface_present_layout(surface, 1.0, false, src, None);
+        assert_eq!(layout.display_dst, glass, "{src:?}");
+        assert_eq!(layout.chrome_dst, bar, "{src:?}");
+    }
+    // A 640x512 crop of the same canvas fits the space above the band.
+    let crop = DisplaySrc {
+        rect: (38, 29, 640, 512),
+        ..full
+    };
+    let layout = super::surface_present_layout(surface, 1.0, false, Some(crop), None);
+    assert_eq!(
+        layout.chrome_dst,
+        Some((0, 1000 - chrome as u32, FB_WIDTH as u32, chrome as u32))
+    );
+}
+
 /// The autocrop latch grows immediately (content must never be cut),
 /// holds through border-only frames, and shrinks only after the smaller
 /// envelope has held steady for its stability window.

@@ -17,10 +17,10 @@ for the earlier release notes.
   shape, dropping up to 33 of them, then scaled the result to the window
   size, which blurred the lines left one row tall. It now scales the
   whole picture onto the 4:3 window in one step, as Integer scaling
-  already did. Under these settings menus and panels drawn over the
-  picture are about 6% shorter, and with TV overscan opening one shows
-  the whole canvas, both as with Integer scaling. Screenshots and
-  recordings are unchanged
+  already did, and the lines stay even in a window at least the
+  picture's 1x size. Menus and panels look as before: while one is open
+  the picture is drawn the old way. Screenshots and recordings are
+  unchanged
   ([#1038](https://github.com/CopperlineHQ/Copperline/issues/1038)).
 
 - 31 kHz programmable screen modes such as DblNTSC and DblPAL fill the

@@ -528,8 +528,12 @@ the guest. Overlay panels remain modal: their keys and clicks stay in the UI.
 - **Scaling**: how the display canvas is mapped to the window:
   - **Smooth** (default): fits the display canvas to the window while
     preserving the aspect ratio, using linear interpolation. Under the TV
-    aspect every scanline reaches the window in that one step, so a
-    program's own alternate-line effects stay even at any window size.
+    aspect the field reaches the 4:3 picture in that one step, with no
+    intermediate resample that drops scanlines, so a program's own
+    alternate-line effects stay even in a window at least the picture's 1x
+    size in physical pixels; a smaller window has too few pixel rows to
+    keep every line. While a menu or panel is open the picture is drawn
+    from the resampled 4:3 canvas.
   - **Integer**: scales by whole-number multiples of the native canvas,
     centred with black borders and point-sampled. Under the default TV aspect
     the horizontal and vertical axes take independent integer multiples that

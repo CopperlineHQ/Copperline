@@ -5969,7 +5969,10 @@ impl ApplicationHandler for App {
                 // suspending it, a toggle -- and every such change requests
                 // a redraw, so re-mapping the cached host position here
                 // keeps hover and click hit-testing aligned with the
-                // pixels this frame actually shows.
+                // pixels this frame actually shows. An overlay opened or
+                // closed since the last frame moves a smooth tv fit's
+                // canvas first, so the layout below is taken against it.
+                self.sync_host_ui_canvas();
                 let display_src = self.display_canvas_src();
                 let window_aperture_rows = self.window_tv_aperture_rows();
                 if let (Some(phys), Some(r)) = (self.last_cursor_phys, self.render.as_ref()) {

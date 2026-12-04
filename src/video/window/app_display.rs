@@ -587,6 +587,36 @@ impl App {
         }
     }
 
+    /// Mirror whether a host menu or panel is open into the canvas rule
+    /// (`video::set_host_ui_shown`) before a redraw composes, and resize
+    /// the texture when that moves a smooth tv fit between the square and
+    /// the tv canvas. The window keeps its size: both canvases fill the
+    /// same glass (`video::display_height`). Taken per redraw, so the
+    /// frame that first shows an overlay already has the canvas it is
+    /// drawn on. Windowless runs never get here, so the mirror stays off
+    /// for them. When the texture cannot follow, the mirror goes back and
+    /// the overlay is drawn over the glass draw's whole canvas instead.
+    pub(super) fn sync_host_ui_canvas(&mut self) {
+        let shown = self.ui.active();
+        if crate::video::host_ui_shown() == shown {
+            return;
+        }
+        let Some(r) = self.render.as_mut() else {
+            return;
+        };
+        let rows_before = window_present_height();
+        crate::video::set_host_ui_shown(shown);
+        if window_present_height() == rows_before {
+            return;
+        }
+        let surface = r.window.inner_size();
+        if let Err(e) = sync_main_present_scaling(r, (surface.width, surface.height)) {
+            warn!("resize texture buffer for the overlay canvas failed: {e}");
+            crate::video::set_host_ui_shown(!shown);
+            let _ = sync_main_present_scaling(r, (surface.width, surface.height));
+        }
+    }
+
     /// Switch how the presentation canvas is scaled into the window live.
     ///
     /// The canvas itself never changes -- integer mode may re-render it at
@@ -658,7 +688,10 @@ impl App {
     /// against the full canvas mapping, so this keeps them entirely
     /// visible -- and it keeps the status-bar band pinned to the window
     /// bottom, rather than hopping between the bottom-anchored band and
-    /// the letterbox's centred bar every time a menu opens.
+    /// the letterbox's centred bar every time a menu opens. A smooth fit
+    /// of the tv aspect is the exception: an open menu or panel moves it
+    /// to the tv canvas (`video::square_canvas`), which fills the glass
+    /// edge to edge, so there is no glass draw to widen.
     pub(super) fn display_canvas_src(&self) -> Option<DisplaySrc> {
         self.display_canvas_src_for(integer_scaling_requested(), crate::video::autocrop())
     }
@@ -674,9 +707,11 @@ impl App {
             return None;
         }
         // Past the bezel check the canvas is the square one under either
-        // aspect (`video::square_canvas`), so the tv aspect always draws
-        // it at the glass's shape.
-        let glass = glass_draw_requested();
+        // aspect (`video::square_canvas`), so the tv aspect draws it at
+        // the glass's shape -- except while a host menu or panel is open
+        // over a smooth fit, which presents the tv canvas, already the
+        // glass's shape, as the classic letterbox.
+        let glass = glass_draw_requested() && crate::video::square_canvas();
         if !glass && !autocrop {
             return None;
         }

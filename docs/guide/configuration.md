@@ -1431,13 +1431,18 @@ a separate question from what the canvas is. The default `"smooth"` fits the
 canvas to the window preserving its aspect ratio and interpolates, so the
 picture always uses the full window height (or width) whatever fraction the
 scale works out to. Under the TV aspect the smooth fit draws from the
-unresampled canvas too (one host row per woven scanline), squeezing it onto
-the 4:3 picture in that one interpolation step, so every scanline reaches
-the window and a program's own one-line pattern (alternate black lines as a
-scanline effect, line-by-line dithering) stays even at any window size; the
-window keeps the size and shape of the 4:3 picture. Host menus and panels
-are drawn on the same canvas, so under the TV aspect they appear 6 to 7%
-shorter than under the square aspect. `"integer"` instead draws the canvas at whole-number
+unresampled canvas too (one host row per woven scanline) and squeezes it
+onto the 4:3 picture in that one interpolation step. It used to resample
+the field onto the 4:3 canvas first, picking whole rows, which dropped
+some scanlines and left a program's own one-line pattern (alternate black
+lines as a scanline effect, line-by-line dithering) uneven in the window.
+Every scanline now reaches the window, and such a pattern stays even in a
+window at least the picture's 1x size in physical pixels (716x537 plus the
+status bar). A smaller window has fewer pixel rows than the pattern has
+lines, so some lines blend into their neighbours whatever the scaler. The
+window keeps the size and shape of the 4:3 picture. While a host menu or
+panel is open the picture is drawn from the resampled 4:3 canvas, so the
+menu keeps its shape and the picture does not move. `"integer"` instead draws the canvas at whole-number
 multiples -- the largest that fits the window, measured in physical device
 pixels, and under the TV aspect a separate whole number per axis (below)
 -- centred in black borders and point-sampled: every canvas pixel becomes

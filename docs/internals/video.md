@@ -1448,9 +1448,25 @@ that loss. The window keeps the 4:3 picture's size, so its logical height
 (`window_present_height`); the chrome band is placed from the window's
 letterbox. A smooth RTG frame under the TV aspect, which shows no sub-rect,
 draws the whole display region at the window's rows above the chrome band
-(`whole_display_src`) instead of the classic single draw. With TV overscan
-an open menu or panel widens the rect to the whole canvas, pads included,
-as it does under integer scaling.
+(`whole_display_src`) instead of the classic single draw. Without
+autocrop, a smooth draw whose shape is the glass's (`fills_window_glass`:
+the whole canvas, the TV aperture, the whole display region) keeps the
+classic letterbox, the picture centred over the chrome, so the status bar
+stays under the picture in a window taller than 4:3; autocrop docks the
+band to the bottom, as before. Evenness needs surface rows to spare: below the picture's 1x size a
+two-row line spans less than two surface rows and blends with its
+neighbours whatever the filter.
+
+While a host menu or panel is open, the smooth fit presents the TV canvas
+instead (`video::host_ui_shown`, mirrored before each redraw composes by
+`App::sync_host_ui_canvas`), as the classic letterbox. Host glyphs are drawn
+on the canvas, and the TV aperture sits inside the square canvas between
+side pads and, for NTSC, tall bands, so showing the overlay's whole canvas
+at the glass shape would shrink the picture by a quarter for NTSC and
+squeeze the menu. The texture follows the canvas; the window, sized from
+`display_height`, does not move. Integer scaling keeps the square canvas,
+and an open menu or panel widens its rect to the whole canvas, pads
+included.
 
 Every redraw first re-syncs the surface to the host window's current size
 (`resync_surface_size`), rather than trusting the Resized event to have
@@ -1624,9 +1640,9 @@ It does not inherit the chipset canvas's integer fit, which can restrict a
 2x. The chrome band retains its classic size and docks to the bottom, as
 with autocrop. The debugger pane fits the same native dimensions within
 its own viewport, without a chrome band. A surface too small for 1x uses
-an aspect-preserving fractional fit. Smooth RTG keeps the classic layout,
-except under the TV aspect, where the display region is drawn at the
-window's 4:3 rows above the chrome band.
+an aspect-preserving fractional fit. Smooth RTG keeps the classic
+letterbox; under the TV aspect the display region is drawn into its 4:3
+picture band above the chrome.
 
 The native fit fills the board destination; unused host surface around
 it remains black. Opening a menu or panel leaves that fit and the native
