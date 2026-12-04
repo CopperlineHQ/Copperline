@@ -348,7 +348,6 @@ pub(super) fn presentation_pixels_equal(
 pub(super) fn log_frame_dump_metadata(index: u32, emu: &Emulator) {
     let bus = emu.bus();
     let base = bus.frame_render_base();
-    let (top, bottom, bottom_valid) = bus.frame_palette_split();
     let events = bus.frame_render_events();
     let captured_rows = bus
         .frame_captured_bitplane_rows()
@@ -362,7 +361,7 @@ pub(super) fn log_frame_dump_metadata(index: u32, emu: &Emulator) {
         let off = event.offset & 0x01FE;
         if matches!(off, 0x180..=0x1BE) {
             match event.source {
-                BeamWriteSource::Cpu | BeamWriteSource::CpuCopperIrq => cpu_colors += 1,
+                BeamWriteSource::Cpu => cpu_colors += 1,
                 BeamWriteSource::Copper => copper_colors += 1,
             }
         }
@@ -371,7 +370,7 @@ pub(super) fn log_frame_dump_metadata(index: u32, emu: &Emulator) {
         }
     }
     info!(
-        "frame-meta idx={} emu_frame={} emu_secs={:.3} pc={:#08X} beam=({}, {}) dmacon={:#06X} bplcon0={:#06X} bplcon1={:#06X} bplcon2={:#06X} bplpt={:06X?} sprpt={:06X?} sprctl={:04X?} bplmod=({},{}) ddf=({:#05X},{:#05X}) diw=({:#06X},{:#06X}) base_pal={:03X?} top_pal={:03X?} bottom_valid={} bottom_pal={:03X?} events={} cpu_colors={} copper_colors={} controls={} captured_rows={}",
+        "frame-meta idx={} emu_frame={} emu_secs={:.3} pc={:#08X} beam=({}, {}) dmacon={:#06X} bplcon0={:#06X} bplcon1={:#06X} bplcon2={:#06X} bplpt={:06X?} sprpt={:06X?} sprctl={:04X?} bplmod=({},{}) ddf=({:#05X},{:#05X}) diw=({:#06X},{:#06X}) base_pal={:03X?} events={} cpu_colors={} copper_colors={} controls={} captured_rows={}",
         index,
         bus.emulated_frames(),
         bus.emulated_seconds(),
@@ -392,9 +391,6 @@ pub(super) fn log_frame_dump_metadata(index: u32, emu: &Emulator) {
         base.diwstrt,
         base.diwstop,
         &base.palette.hi_words()[..16],
-        &top.hi_words()[..16],
-        bottom_valid,
-        &bottom.hi_words()[..16],
         events.len(),
         cpu_colors,
         copper_colors,
@@ -485,23 +481,6 @@ pub(super) fn log_frame_dump_metadata(index: u32, emu: &Emulator) {
         info!(
             "frame-meta-bitplanes idx={} nonzero_ranges={:?} row_shape_ranges={:?}",
             index, nonzero_ranges, row_shape_ranges
-        );
-        let bottom_events: Vec<_> = bus
-            .frame_bottom_palette_events()
-            .iter()
-            .map(|event| {
-                (
-                    event.vpos,
-                    event.hpos,
-                    event.offset & 0x01FE,
-                    event.value & 0x0FFF,
-                    event.source,
-                )
-            })
-            .collect();
-        info!(
-            "frame-meta-bottom-events idx={} events={:03X?}",
-            index, bottom_events
         );
     }
 }

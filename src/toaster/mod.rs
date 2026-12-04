@@ -73,7 +73,7 @@ pub mod video;
 
 use crate::flyer::link::{FieldSource, FlyerLink};
 use crate::video::bitplane::RenderInput;
-use crate::videoslot::{BeamPos, FieldPixels, LiveField, VideoSlotDevice};
+use crate::videoslot::{BeamPos, FieldPixels, LiveField, RenderInputPool, VideoSlotDevice};
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
@@ -443,7 +443,7 @@ struct PipeState {
     completed: u64,
     results: VecDeque<JobResult>,
     /// Render inputs the thread is done with, for the bus to refill.
-    spent: Vec<Box<RenderInput>>,
+    spent: RenderInputPool,
     stop: bool,
 }
 
@@ -1220,7 +1220,7 @@ impl VideoSlotDevice for Toaster {
         self.submit(FieldInput::Render(input), at);
     }
 
-    fn take_spent_render_inputs(&mut self, pool: &mut Vec<Box<RenderInput>>) {
+    fn take_spent_render_inputs(&mut self, pool: &mut RenderInputPool) {
         let mut st = self.pipe.lock();
         pool.append(&mut st.spent);
     }

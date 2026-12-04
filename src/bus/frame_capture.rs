@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Frame capture: per-frame beam bookkeeping (begin_new_beam_frame),
-//! sprite/bitplane DMA word capture, render-event recording, and the
-//! palette snapshots the renderer replays by beam position. Split out
-//! of `bus.rs` for size; this is the same `Bus`, with full access to
-//! its private state.
+//! sprite/bitplane DMA word capture, and the render-event journal the
+//! renderer replays by beam position. Split out of `bus.rs` for size;
+//! this is the same `Bus`, with full access to its private state.
 
 use super::*;
 
@@ -69,6 +68,10 @@ impl Bus {
             self.last_frame_render_events.clear();
             self.current_frame_render_events.clear();
         }
+        // Writes from the closing field's last slots that take effect on
+        // this field's first line.
+        self.current_frame_render_events
+            .append(&mut self.next_field_render_events);
         // The light pen sees this frame's beam through the geometry the
         // frame just promoted: aim it now, before the first line scans.
         self.arm_light_pen_for_frame();
@@ -85,15 +88,9 @@ impl Bus {
                 &mut self.current_frame_chip_ram_writes,
             );
             self.current_frame_chip_ram_writes.clear();
-            self.last_frame_beam_top_palette = self.current_frame_beam_top_palette;
-            self.last_frame_beam_top_palette_end = self.beam_top_palette;
-            self.last_frame_beam_bottom_palette = self.beam_bottom_palette;
-            self.last_frame_beam_bottom_palette_valid = self.beam_bottom_palette_valid;
-            self.last_frame_beam_bottom_palette_events = self.beam_bottom_palette_events.clone();
         } else {
             self.last_frame_chip_ram_writes.clear();
             self.current_frame_chip_ram_writes.clear();
-            self.last_frame_beam_bottom_palette_events.clear();
         }
         // Promote the just-finished frame's chip-RAM snapshot to immutable
         // shared ownership without copying 2 MB. `capture_current_frame_
@@ -172,7 +169,6 @@ impl Bus {
         // so only clear it; a frame that never displays falls back to a live
         // copy at the next wrap (see the swap/extend above).
         self.current_frame_chip_ram.clear();
-        self.current_frame_beam_top_palette = self.beam_top_palette;
         self.current_frame_display_snapshot_taken = false;
         self.ocs_same_line_diw_start_blocked_vpos = None;
         self.current_frame_render_blocked = false;
@@ -300,7 +296,6 @@ impl Bus {
         let mut image = std::mem::take(&mut self.current_frame_chip_ram);
         self.fill_frame_ram_image(&mut image);
         self.current_frame_chip_ram = image;
-        self.current_frame_beam_top_palette = self.beam_top_palette;
         self.current_frame_display_snapshot_taken = true;
         if !self.current_frame_render_blocked {
             self.advance_display_dma_for_clipped_rows();
@@ -1726,7 +1721,7 @@ impl Bus {
                 self.agnus.hpos,
                 DENISE_WRITE_EFFECT_DELAY_CCK,
             ),
-            BeamWriteSource::Cpu | BeamWriteSource::CpuCopperIrq => {
+            BeamWriteSource::Cpu => {
                 let (v, h) = self
                     .cpu_custom_access_slot
                     .unwrap_or((self.agnus.vpos, self.agnus.hpos));
@@ -1739,13 +1734,24 @@ impl Bus {
             }
         };
         let collision_match_slot = matches!(offset & 0x01fe, 0x098 | 0x10e).then_some((vpos, hpos));
+        // The beam has not wrapped since the slot: this field's journal is
+        // the one the slot belongs to. (A CPU write applied after its
+        // bus-cycle tail can arrive after the wrap, with the next field's
+        // journal already open.)
+        let journal_holds_slot = vpos <= self.agnus.vpos;
+        let mut lands_in_next_field = false;
         hpos += delay;
         let line_cck = self.agnus.current_line_cck();
         if hpos >= line_cck {
             hpos -= line_cck;
             vpos += 1;
-            if vpos >= self.agnus.current_frame_lines() {
+            // Past the field's last line the write lands on the next
+            // field's first. Once the beam has wrapped, the line count is
+            // the new field's, which an interlaced long field makes one
+            // longer than the short field the slot was in.
+            if vpos >= self.agnus.current_frame_lines() || !journal_holds_slot {
                 vpos = 0;
+                lands_in_next_field = journal_holds_slot;
             }
         }
         let event = BeamRegisterWrite {
@@ -1769,29 +1775,15 @@ impl Bus {
         } else {
             event
         };
-        if matches!(source, BeamWriteSource::CpuCopperIrq)
-            && matches!(offset & 0x01FE, 0x180..=0x1BE)
-            // Same scoping as write_cpu_palette_snapshot: only bank-0
-            // LOCT-clear writes belong to the split-palette pattern the
-            // bottom-palette replay reconstructs.
-            && self.cpu_palette_write_bank_loct() == (0, false)
-        {
-            let (target_vpos, target_hpos) = self.cpu_palette_target_beam.unwrap_or((vpos, hpos));
-            if target_vpos >= CPU_COPPER_BOTTOM_PALETTE_MIN_VPOS {
-                if self.cpu_palette_target_writes == 0 {
-                    self.pending_beam_bottom_palette_events.clear();
-                }
-                self.pending_beam_bottom_palette_events
-                    .push(BeamRegisterWrite {
-                        vpos: target_vpos,
-                        hpos: target_hpos,
-                        offset,
-                        value,
-                        source,
-                    });
-            }
+        // A write carried in the last few slots of a field takes effect on
+        // the next field's first line. Replaying it here would apply it
+        // ahead of the whole ending field (line 0 precedes its capture);
+        // hold it for the next field's journal, which it opens.
+        if lands_in_next_field {
+            self.next_field_render_events.push(event);
+        } else {
+            self.current_frame_render_events.push(event);
         }
-        self.current_frame_render_events.push(event);
         if is_live_collision_relevant_custom_write(offset) {
             self.current_frame_collision_events.push(collision_event);
         }
@@ -1857,36 +1849,6 @@ impl Bus {
         *enable_x = Some(enable_x.map_or(x, |old| old.min(x)));
     }
 
-    pub(super) fn commit_pending_bottom_palette_events(&mut self) {
-        if self.pending_beam_bottom_palette_events.is_empty() {
-            return;
-        }
-        if palette_event_sequences_equivalent(
-            &self.beam_bottom_palette_events,
-            &self.pending_beam_bottom_palette_events,
-        ) {
-            let current_vpos = self
-                .beam_bottom_palette_events
-                .first()
-                .map(|event| event.vpos)
-                .unwrap_or(u32::MAX);
-            let pending_vpos = self
-                .pending_beam_bottom_palette_events
-                .first()
-                .map(|event| event.vpos)
-                .unwrap_or(u32::MAX);
-            if pending_vpos < current_vpos {
-                self.beam_bottom_palette_events =
-                    std::mem::take(&mut self.pending_beam_bottom_palette_events);
-            } else {
-                self.pending_beam_bottom_palette_events.clear();
-            }
-        } else {
-            self.beam_bottom_palette_events =
-                std::mem::take(&mut self.pending_beam_bottom_palette_events);
-        }
-    }
-
     pub(super) fn capture_render_snapshot(&self) -> RenderRegisterSnapshot {
         RenderRegisterSnapshot {
             agnus_revision: self.agnus.revision(),
@@ -1928,85 +1890,6 @@ impl Bus {
             // LOF for this frame is settled by update_interlace_long_frame
             // after the wrap; the caller patches it in (see new_frame).
             long_field: self.agnus.lof,
-        }
-    }
-
-    pub(super) fn note_intreq_palette_target(&mut self, val: u16) {
-        if val & 0x8000 != 0 {
-            return;
-        }
-        let clears_coper = val & crate::chipset::paula::INT_COPER != 0;
-        let clears_vertb = val & crate::chipset::paula::INT_VERTB != 0;
-        let handling_coper = self.delivered_irq_pending & crate::chipset::paula::INT_COPER != 0;
-        if clears_coper && handling_coper {
-            self.cpu_palette_target = CpuPaletteTarget::Bottom;
-            self.cpu_palette_target_writes = 0;
-            self.cpu_palette_target_beam = self.delivered_copper_irq_beam;
-        } else if clears_vertb {
-            self.cpu_palette_target = CpuPaletteTarget::Top;
-            self.cpu_palette_target_writes = 0;
-            self.cpu_palette_target_beam = None;
-        }
-        self.delivered_irq_pending &= !(val & 0x7FFF);
-        if clears_coper {
-            self.delivered_copper_irq_beam = None;
-        }
-    }
-
-    /// BPLCON3 BANK/LOCT routing for a CPU COLORxx write, as Lisa decodes
-    /// it. Pre-AGA Denise has no banking: everything lands on bank 0 with
-    /// both nibble planes written.
-    pub(super) fn cpu_palette_write_bank_loct(&self) -> (usize, bool) {
-        if self.denise_is_lisa() {
-            (
-                crate::chipset::denise::Palette::bank_from_bplcon3(self.denise.bplcon3),
-                crate::chipset::denise::Palette::loct_from_bplcon3(self.denise.bplcon3),
-            )
-        } else {
-            (0, false)
-        }
-    }
-
-    pub(super) fn write_cpu_palette_snapshot(&mut self, idx: usize, color: u16) {
-        // Lisa decodes every COLORxx write against the BPLCON3 latch standing
-        // at the write (BANK selects the 32-entry block, LOCT the nibble
-        // half), so the CPU-write shadow must decode identically: resolving
-        // bank-blind would collapse a banked palette upload onto entries
-        // 0..31, and a frame later seeded from this shadow would show bank 0
-        // holding the last-written bank with every other bank black.
-        let (bank, loct) = self.cpu_palette_write_bank_loct();
-        let target = self.cpu_palette_target;
-        match target {
-            CpuPaletteTarget::Top => {
-                self.beam_top_palette.write_banked(bank, idx, loct, color);
-            }
-            CpuPaletteTarget::Bottom => {
-                self.beam_top_palette.write_banked(bank, idx, loct, color);
-                // The bottom-palette reconstruction models the classic
-                // split-palette pattern: a copper interrupt near the display
-                // bottom whose handler rewrites the OCS-visible palette
-                // (bank 0, LOCT clear). A banked or low-nibble AGA write is
-                // not that pattern; letting one latch the bottom palette
-                // would replay wrong values into carry-forward frames.
-                if bank == 0 && !loct {
-                    let target_vpos = self
-                        .cpu_palette_target_beam
-                        .map(|(vpos, _)| vpos)
-                        .unwrap_or(self.agnus.vpos);
-                    if target_vpos >= CPU_COPPER_BOTTOM_PALETTE_MIN_VPOS {
-                        self.beam_bottom_palette.write_ocs(idx, color);
-                        self.beam_bottom_palette_valid = true;
-                    }
-                    self.cpu_palette_target_writes =
-                        self.cpu_palette_target_writes.saturating_add(1);
-                    if idx == 15 || idx == 31 || self.cpu_palette_target_writes >= 16 {
-                        self.commit_pending_bottom_palette_events();
-                        self.cpu_palette_target = CpuPaletteTarget::Top;
-                        self.cpu_palette_target_writes = 0;
-                        self.cpu_palette_target_beam = None;
-                    }
-                }
-            }
         }
     }
 }

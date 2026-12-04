@@ -1,7 +1,7 @@
 // Video-slot tap: completed-field delivery, the live in-progress view, and
 // the card's drive of the parallel data pins.
 use super::*;
-use crate::videoslot::{BeamPos, FieldPixels, LiveField, VideoSlotDevice};
+use crate::videoslot::{BeamPos, FieldPixels, LiveField, RenderInputPool, VideoSlotDevice};
 use std::sync::{Arc, Mutex};
 
 const RED: u16 = 0x0F00;
@@ -46,7 +46,7 @@ struct Probe {
     /// Take the frame's render input and paint the field itself, as the
     /// Toaster does on its own thread.
     paints_itself: bool,
-    spent: Vec<Box<crate::video::bitplane::RenderInput>>,
+    spent: RenderInputPool,
 }
 
 impl Probe {
@@ -387,10 +387,7 @@ fn debugger_layer_toggles_do_not_reach_the_card() {
 
     // A card that takes the render input gets it with every layer on,
     // a reused bundle included.
-    struct Takes(
-        Arc<Mutex<Vec<(u8, u8)>>>,
-        Vec<Box<crate::video::bitplane::RenderInput>>,
-    );
+    struct Takes(Arc<Mutex<Vec<(u8, u8)>>>, RenderInputPool);
     impl VideoSlotDevice for Takes {
         fn name(&self) -> &'static str {
             "takes"

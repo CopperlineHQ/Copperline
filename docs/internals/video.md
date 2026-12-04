@@ -25,12 +25,24 @@ At frame end the renderer starts from a snapshot of display state, then
 walks each scanline applying that line's recorded events at their beam
 positions: a palette write at `hpos` changes the colour of pixels to its
 right, and a mid-line BPLCON1 write shifts the scroll mid-line, exactly as
-the beam would have seen it. Bitplane data is fetched via the recorded
-BPLxPT state in the hardware fetch order, shifted through beam-timed
-BPLCON1, decoded through EHB / HAM / HAM8 / dual-playfield rules (the
-pixel pipeline carries 24-bit colour end to end; OCS/ECS paths keep their
-exact 12-bit maths and expand by nibble), and composited with the eight
-sprites under playfield priority, while CLXDAT collisions are accumulated.
+the beam would have seen it. The snapshot is Denise's state at the frame
+wrap, so a frame opens with the palette the last write left, and every
+COLORxx write of the frame, from the CPU or the Copper, is replayed at the
+beam slot where it landed. Nothing is carried in from other frames: a
+palette written below the picture, as a Copper interrupt handler often
+does, first shows on the next frame, as it does on the monitor (test
+`palette_written_in_a_copper_interrupt_is_not_replayed_into_later_frames`).
+Writes above the first captured line fold into that row's starting palette
+in beam order, whichever chip made them. A write carried in a field's last
+few slots takes effect on the next field's first line: the bus journals it
+into the next field, which it opens
+(`cpu_palette_write_landing_past_the_field_end_shows_from_the_next_field`).
+Bitplane data is fetched via the recorded BPLxPT state in the hardware
+fetch order, shifted through beam-timed BPLCON1, decoded through EHB / HAM
+/ HAM8 / dual-playfield rules (the pixel pipeline carries 24-bit colour
+end to end; OCS/ECS paths keep their exact 12-bit maths and expand by
+nibble), and composited with the eight sprites under playfield priority,
+while CLXDAT collisions are accumulated.
 Size-split child modules in `video/bitplane/` hold the fetch geometry
 (`fetch.rs`), Denise pixel output and colour decode (`output.rs`), sprite
 collection and drawing (`sprite.rs`), and the `COPPERLINE_*` diagnostic
@@ -626,9 +638,9 @@ Three vertical edge cases the replay honours:
 ## Threaded frame handoff (`RenderInput`, `video/window.rs`)
 
 At frame end, `Bus::begin_new_beam_frame` freezes the just-finished frame:
-the render-event journal, chip-RAM snapshot, captured bitplane/sprite DMA
-rows, palette split, display geometry, frame line count, framebuffer start
-line, and Agnus programmable blanking latches become the source for
+the render-event journal, Denise's state at the wrap (the next frame's
+starting palette), chip-RAM snapshot, captured bitplane/sprite DMA rows,
+display geometry, frame line count, framebuffer start line, and Agnus programmable blanking latches become the source for
 `RenderInput::from_bus`. The large immutable chip-RAM and captured-bitplane
 bundles use shared ownership between the bus and `RenderInput`; queueing a
 worker job therefore does not copy the full RAM image or deep-clone every
@@ -642,9 +654,9 @@ thread can start emulating frame N+1 while the worker renders frame N.
 Each render thread also retains a `RenderScratch` arena across calls. The
 per-row base palettes and control state, their nested segment vectors, the
 playfield/collision canvases, horizontal-window rows, DMA-output origins and
-manual-HAM selector buffer are cleared and resized in place. The merged
-palette-event journals, sprite lines, attached-pair beam lists and full-frame
-sprite collision mask live there too. This preserves their allocations across
+manual-HAM selector buffer are cleared and resized in place. The sprite
+lines, attached-pair beam lists and full-frame sprite collision mask live
+there too. This preserves their allocations across
 changing frames and avoids rebuilding several large temporary buffers at
 field rate; thread-local ownership keeps the synchronous browser/native paths
 and the desktop worker independent without locking.

@@ -325,8 +325,7 @@ impl Bus {
             cartridge.note_custom_write(off, val);
         }
         // Debugger-window register watch: record the first watched write
-        // until the debugger polls it. The CpuCopperIrq attribution is a
-        // render-pipeline nuance; the writer is the CPU.
+        // until the debugger polls it.
         if !self.ui_reg_watches.is_empty()
             && self.ui_reg_hit.is_none()
             && self.ui_reg_watches.contains(&(off & 0x1FE))
@@ -336,7 +335,7 @@ impl Bus {
                 value: val,
                 source: match source {
                     BeamWriteSource::Copper => "copper",
-                    BeamWriteSource::Cpu | BeamWriteSource::CpuCopperIrq => "cpu",
+                    BeamWriteSource::Cpu => "cpu",
                 },
                 vpos: self.agnus.vpos as u16,
                 hpos: self.agnus.hpos as u16,
@@ -363,7 +362,7 @@ impl Bus {
             // grant, as render recording does, rather than that later beam.
             let write_slot = match source {
                 BeamWriteSource::Copper => (self.agnus.vpos, self.agnus.hpos),
-                BeamWriteSource::Cpu | BeamWriteSource::CpuCopperIrq => self
+                BeamWriteSource::Cpu => self
                     .cpu_custom_access_slot
                     .unwrap_or((self.agnus.vpos, self.agnus.hpos)),
             };
@@ -996,7 +995,6 @@ impl Bus {
                     && val & INT_COPER != 0
                     && !coper_was_pending;
                 if copper_asserted {
-                    self.pending_copper_irq_beam = Some((self.agnus.vpos, self.agnus.hpos));
                     self.coper_cpu_irq_delay_cck = COPER_CPU_IRQ_DELAY_CCK;
                 }
                 if matches!(source, BeamWriteSource::Copper) && asserted {
@@ -1009,11 +1007,7 @@ impl Bus {
                     self.note_irq_latches_changed();
                 }
                 if val & 0x8000 == 0 && val & INT_COPER != 0 {
-                    self.pending_copper_irq_beam = None;
                     self.coper_cpu_irq_delay_cck = 0;
-                }
-                if matches!(source, BeamWriteSource::Cpu) {
-                    self.note_intreq_palette_target(val);
                 }
                 asserted
             }
@@ -1407,14 +1401,7 @@ impl Bus {
                         return false;
                     }
                     let color = color_register_value(val);
-                    let render_source = if matches!(source, BeamWriteSource::Cpu)
-                        && matches!(self.cpu_palette_target, CpuPaletteTarget::Bottom)
-                    {
-                        BeamWriteSource::CpuCopperIrq
-                    } else {
-                        source
-                    };
-                    self.record_render_write(off, val, render_source);
+                    self.record_render_write(off, val, source);
                     if crate::envcfg::flag("COPPERLINE_DIAG_PALSTORE") {
                         let bank =
                             crate::chipset::denise::Palette::bank_from_bplcon3(self.denise.bplcon3);
@@ -1446,9 +1433,6 @@ impl Bus {
                         );
                     } else {
                         self.denise.palette.write_ocs(idx, color);
-                    }
-                    if matches!(source, BeamWriteSource::Cpu) {
-                        self.write_cpu_palette_snapshot(idx, color);
                     }
                 }
                 false

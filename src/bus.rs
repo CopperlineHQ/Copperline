@@ -236,7 +236,6 @@ fn diag_sprcap_matches(want: &str, beam_y: i32) -> bool {
     let want = want.trim();
     want == "all" || want.parse::<i32>().ok() == Some(beam_y)
 }
-const CPU_COPPER_BOTTOM_PALETTE_MIN_VPOS: u32 = 0xC0;
 const DMACON_DSKEN: u16 = 1 << 4;
 const DMACON_SPREN: u16 = 1 << 5;
 const DMACON_BLTEN: u16 = 1 << 6;
@@ -833,7 +832,7 @@ pub struct Bus {
     /// Render inputs for a card that paints its own fields, refilled from
     /// the frame each time round.
     #[serde(skip)]
-    video_slot_inputs: Vec<Box<crate::video::bitplane::RenderInput>>,
+    video_slot_inputs: crate::videoslot::RenderInputPool,
     /// `[chipset] genlock`: a stand-alone genlock is fitted.
     #[serde(default)]
     genlock_configured: bool,
@@ -972,13 +971,9 @@ pub struct Bus {
     /// The dormant-retarget rule above only applies to the matching list.
     copper_current_list: u8,
 
-    /// Paula interrupt bits that were pending when the current
-    /// autovector was delivered. CPU INTREQ clears use this to tell
-    /// ordinary palette setup apart from beam-timed Copper interrupt
-    /// palette changes.
+    /// Paula interrupt bits (INTENA & CPU-visible INTREQ) that were
+    /// pending when the most recent autovector was acknowledged.
     pub delivered_irq_pending: u16,
-    pub(crate) pending_copper_irq_beam: Option<(u32, u32)>,
-    pub(crate) delivered_copper_irq_beam: Option<(u32, u32)>,
     coper_cpu_irq_delay_cck: u32,
 
     /// Per-source instruction-boundary recognition deadlines, configured by
@@ -1018,19 +1013,14 @@ pub struct Bus {
     /// run with 0 to deliver IRQs immediately.
     pub(crate) irq_latency_setting: u32,
 
-    /// Palette snapshots written by CPU interrupt handlers. The top
-    /// snapshot captures the display-start palette; the bottom
-    /// snapshot tracks beam-timed Copper interrupt palettes used for
-    /// buffer reuse decisions.
-    pub beam_top_palette: Palette,
-    pub beam_bottom_palette: Palette,
-    pub beam_bottom_palette_valid: bool,
-    cpu_palette_target: CpuPaletteTarget,
-    cpu_palette_target_writes: u8,
-    cpu_palette_target_beam: Option<(u32, u32)>,
     current_frame_render_base: RenderRegisterSnapshot,
     last_frame_render_base: Option<RenderRegisterSnapshot>,
     current_frame_render_events: Vec<BeamRegisterWrite>,
+    /// Render writes journaled before the field wrap whose effect lands on
+    /// the next field's first line (`record_render_write`). They open the
+    /// next field's journal at the wrap instead of replaying in this one.
+    #[serde(default)]
+    next_field_render_events: Vec<BeamRegisterWrite>,
     current_frame_collision_events: Vec<BeamRegisterWrite>,
     current_frame_collision_control_events: Vec<BeamRegisterWrite>,
     current_frame_collision_bpldat_events: Vec<BeamRegisterWrite>,
@@ -1040,14 +1030,6 @@ pub struct Bus {
     current_frame_collision_sprite_index: Option<BeamEventIndex>,
     current_frame_collision_may_have_dual_playfield: bool,
     last_frame_render_events: Vec<BeamRegisterWrite>,
-    beam_bottom_palette_events: Vec<BeamRegisterWrite>,
-    pending_beam_bottom_palette_events: Vec<BeamRegisterWrite>,
-    last_frame_beam_bottom_palette_events: Vec<BeamRegisterWrite>,
-    current_frame_beam_top_palette: Palette,
-    last_frame_beam_top_palette: Palette,
-    last_frame_beam_top_palette_end: Palette,
-    last_frame_beam_bottom_palette: Palette,
-    last_frame_beam_bottom_palette_valid: bool,
     #[serde(with = "crate::bytes_serde")]
     current_frame_chip_ram: Vec<u8>,
     #[serde(with = "crate::bytes_serde::arc")]
@@ -1550,15 +1532,12 @@ pub struct Bus {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-enum CpuPaletteTarget {
-    Top,
-    Bottom,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum BeamWriteSource {
+    // States saved by 1.3 and earlier tag some CPU palette writes
+    // `CpuCopperIrq`, a render-only attribution that is gone; they load as
+    // the CPU writes they were.
+    #[serde(alias = "CpuCopperIrq")]
     Cpu,
-    CpuCopperIrq,
     Copper,
 }
 
@@ -1652,7 +1631,6 @@ fn custom_register_cpu_addr(addr: u64) -> u32 {
 fn beam_write_source_name(source: BeamWriteSource) -> &'static str {
     match source {
         BeamWriteSource::Cpu => "cpu",
-        BeamWriteSource::CpuCopperIrq => "cpu_copper_irq",
         BeamWriteSource::Copper => "copper",
     }
 }
@@ -3899,8 +3877,6 @@ impl Bus {
             copper_active_in_frame: false,
             copper_current_list: 1,
             delivered_irq_pending: 0,
-            pending_copper_irq_beam: None,
-            delivered_copper_irq_beam: None,
             coper_cpu_irq_delay_cck: 0,
             irq_latency_visible_at: [0; 16],
             irq_latency_mask: 0,
@@ -3912,15 +3888,10 @@ impl Bus {
             irq_software_request_mask: 0,
             irq_cia_request_mask: 0,
             irq_latency_setting: irq_latency_setting_from_env(),
-            beam_top_palette: Palette::new(),
-            beam_bottom_palette: Palette::new(),
-            beam_bottom_palette_valid: false,
-            cpu_palette_target: CpuPaletteTarget::Top,
-            cpu_palette_target_writes: 0,
-            cpu_palette_target_beam: None,
             current_frame_render_base: RenderRegisterSnapshot::default(),
             last_frame_render_base: None,
             current_frame_render_events: Vec::new(),
+            next_field_render_events: Vec::new(),
             current_frame_collision_events: Vec::new(),
             current_frame_collision_control_events: Vec::new(),
             current_frame_collision_bpldat_events: Vec::new(),
@@ -3930,14 +3901,6 @@ impl Bus {
             current_frame_collision_sprite_index: None,
             current_frame_collision_may_have_dual_playfield: false,
             last_frame_render_events: Vec::new(),
-            beam_bottom_palette_events: Vec::new(),
-            pending_beam_bottom_palette_events: Vec::new(),
-            last_frame_beam_bottom_palette_events: Vec::new(),
-            current_frame_beam_top_palette: Palette::new(),
-            last_frame_beam_top_palette: Palette::new(),
-            last_frame_beam_top_palette_end: Palette::new(),
-            last_frame_beam_bottom_palette: Palette::new(),
-            last_frame_beam_bottom_palette_valid: false,
             current_frame_chip_ram,
             last_frame_chip_ram: std::sync::Arc::new(Vec::new()),
             native_previous_fields: std::collections::VecDeque::new(),
@@ -4224,9 +4187,7 @@ impl Bus {
         }
         let writer = match source {
             BeamWriteSource::Copper => crate::regcheck::Writer::Copper(self.copper.pc()),
-            BeamWriteSource::Cpu | BeamWriteSource::CpuCopperIrq => {
-                crate::regcheck::Writer::Cpu(self.cpu_pc)
-            }
+            BeamWriteSource::Cpu => crate::regcheck::Writer::Cpu(self.cpu_pc),
         };
         let (vpos, hpos) = (
             self.agnus.vpos.min(u32::from(u16::MAX)) as u16,
@@ -5570,7 +5531,6 @@ impl Bus {
     fn reset_frame_capture_buffers(&mut self) {
         self.last_frame_render_base = None;
         self.last_frame_render_events.clear();
-        self.last_frame_beam_bottom_palette_events.clear();
         let mut image = std::mem::take(&mut self.current_frame_chip_ram);
         self.fill_frame_ram_image(&mut image);
         self.current_frame_chip_ram = image;
@@ -5684,8 +5644,6 @@ impl Bus {
         self.copper_active_in_frame = false;
         self.copper_current_list = 1;
         self.delivered_irq_pending = 0;
-        self.pending_copper_irq_beam = None;
-        self.delivered_copper_irq_beam = None;
         self.coper_cpu_irq_delay_cck = 0;
         self.irq_latency_visible_at = [0; 16];
         self.irq_latency_mask = 0;
@@ -5698,14 +5656,9 @@ impl Bus {
         self.irq_cia_request_mask = 0;
         self.trace_cia_irq_pins = (false, false);
         self.trace_intreq = 0;
-        self.beam_top_palette = Palette::new();
-        self.beam_bottom_palette = Palette::new();
-        self.beam_bottom_palette_valid = false;
-        self.cpu_palette_target = CpuPaletteTarget::Top;
-        self.cpu_palette_target_writes = 0;
-        self.cpu_palette_target_beam = None;
         self.current_frame_render_base = RenderRegisterSnapshot::default();
         self.current_frame_render_events.clear();
+        self.next_field_render_events.clear();
         self.current_frame_collision_events.clear();
         self.current_frame_collision_control_events.clear();
         self.current_frame_collision_bpldat_events.clear();
@@ -5714,13 +5667,6 @@ impl Bus {
         self.current_frame_collision_bpldat_index = None;
         self.current_frame_collision_sprite_index = None;
         self.current_frame_collision_may_have_dual_playfield = false;
-        self.beam_bottom_palette_events.clear();
-        self.pending_beam_bottom_palette_events.clear();
-        self.current_frame_beam_top_palette = self.beam_top_palette;
-        self.last_frame_beam_top_palette = Palette::new();
-        self.last_frame_beam_top_palette_end = Palette::new();
-        self.last_frame_beam_bottom_palette = Palette::new();
-        self.last_frame_beam_bottom_palette_valid = false;
         self.reset_frame_capture_buffers();
         self.display_dma_sprite_state = [DisplaySpriteDmaState::default(); 8];
         self.current_frame_display_snapshot_taken = false;
@@ -10040,40 +9986,8 @@ impl Bus {
         &self.current_frame_render_events
     }
 
-    pub fn frame_bottom_palette_events(&self) -> &[BeamRegisterWrite] {
-        if self.last_frame_render_base.is_some() {
-            &self.last_frame_beam_bottom_palette_events
-        } else {
-            &self.beam_bottom_palette_events
-        }
-    }
-
     pub fn current_render_base(&self) -> RenderRegisterSnapshot {
         self.current_frame_render_base
-    }
-
-    pub fn frame_top_palette_end(&self) -> Palette {
-        if self.last_frame_render_base.is_some() {
-            self.last_frame_beam_top_palette_end
-        } else {
-            self.beam_top_palette
-        }
-    }
-
-    pub fn frame_palette_split(&self) -> (Palette, Palette, bool) {
-        if self.last_frame_render_base.is_some() {
-            (
-                self.last_frame_beam_top_palette,
-                self.last_frame_beam_bottom_palette,
-                self.last_frame_beam_bottom_palette_valid,
-            )
-        } else {
-            (
-                self.beam_top_palette,
-                self.beam_bottom_palette,
-                self.beam_bottom_palette_valid,
-            )
-        }
     }
 
     pub fn frame_chip_ram(&self) -> &[u8] {
@@ -10175,15 +10089,8 @@ impl Bus {
             presentation_h_window: self.current_frame_presentation_h_window,
             presentation_v_window: self.current_frame_presentation_v_window,
             visible_start_vpos: self.current_frame_visible_start_vpos,
-            palette_split: (
-                self.beam_top_palette,
-                self.beam_bottom_palette,
-                self.beam_bottom_palette_valid,
-            ),
             render_base: self.current_frame_render_base,
             render_events: &self.current_frame_render_events,
-            bottom_palette_events: &self.beam_bottom_palette_events,
-            top_palette_end: self.beam_top_palette,
             chip_ram,
             chip_ram_writes: &self.current_frame_chip_ram_writes,
             captured_bitplane_rows: &self.current_frame_bitplane_rows,
@@ -14294,16 +14201,6 @@ fn is_audio_timing_custom_write(off: u16) -> bool {
     matches!(off, 0x096 | 0x09C | 0x09E | 0x0A0..=0x0DF | 0x1C0 | 0x1DC)
 }
 
-fn palette_event_sequences_equivalent(a: &[BeamRegisterWrite], b: &[BeamRegisterWrite]) -> bool {
-    !a.is_empty()
-        && a.len() == b.len()
-        && a.iter().zip(b).all(|(a, b)| {
-            (a.offset & 0x01FE) == (b.offset & 0x01FE)
-                && color_register_value(a.value) == color_register_value(b.value)
-                && matches!(a.offset & 0x01FE, 0x180..=0x1BE)
-        })
-}
-
 mod cia_irq;
 mod collisions;
 mod cpu_side;
@@ -14326,11 +14223,8 @@ pub(crate) struct InProgressRenderParts<'a> {
     pub presentation_h_window: Option<(i32, u32)>,
     pub presentation_v_window: Option<(i32, u32)>,
     pub visible_start_vpos: u32,
-    pub palette_split: (Palette, Palette, bool),
     pub render_base: RenderRegisterSnapshot,
     pub render_events: &'a [BeamRegisterWrite],
-    pub bottom_palette_events: &'a [BeamRegisterWrite],
-    pub top_palette_end: Palette,
     pub chip_ram: &'a [u8],
     pub chip_ram_writes: &'a [BeamChipRamWrite],
     pub captured_bitplane_rows: &'a [Option<CapturedBitplaneRow>],

@@ -30,13 +30,8 @@ fn repeated_frame_test_input() -> RenderInput {
         presentation_h_window: None,
         presentation_v_window: None,
         visible_start_vpos: PAL_VISIBLE_LINE0 as u32,
-        palette_split: (Palette::default(), Palette::default(), false),
         render_base: RenderRegisterSnapshot::default(),
         frame_render_events: Vec::new(),
-        current_render_base: RenderRegisterSnapshot::default(),
-        current_render_events: Vec::new(),
-        bottom_palette_events: Vec::new(),
-        top_palette_end: Palette::default(),
         chip_ram: std::sync::Arc::new(vec![0; 1024]),
         chip_ram_writes: Vec::new(),
         captured_bitplane_rows: std::sync::Arc::new(vec![Some(row)]),
@@ -1000,16 +995,6 @@ fn cpu_event(vpos: u32, hpos: u32, offset: u16, value: u16) -> BeamRegisterWrite
     }
 }
 
-fn cpu_copper_irq_event(vpos: u32, hpos: u32, offset: u16, value: u16) -> BeamRegisterWrite {
-    BeamRegisterWrite {
-        vpos,
-        hpos,
-        offset,
-        value,
-        source: BeamWriteSource::CpuCopperIrq,
-    }
-}
-
 fn visible_lowres_control(bplcon0: u16) -> ControlState {
     ControlState {
         bplcon0,
@@ -1020,110 +1005,6 @@ fn visible_lowres_control(bplcon0: u16) -> ControlState {
         ddfstop: 0x0038,
         ..ControlState::default()
     }
-}
-
-#[test]
-fn bottom_palette_replay_uses_matching_cpu_copper_irq_events() {
-    let frame_events = [cpu_copper_irq_event(0xFA, 0x40, 0x180, 0x0222)];
-    let bottom_events = [cpu_copper_irq_event(0xD4, 0x16, 0x180, 0x0222)];
-
-    assert!(should_replay_bottom_palette_events(
-        &frame_events,
-        &frame_events,
-        &bottom_events,
-        true
-    ));
-}
-
-#[test]
-fn bottom_palette_replay_not_reinjected_when_frame_has_matching_cpu_copper_irq_events() {
-    // A copper interrupt raised on the scanline above the bottom of an
-    // index band triggers a CPU palette MOVE. The cycle-stepped CPU records
-    // that write as a raw CpuCopperIrq event at the beam position where the
-    // MOVE actually executes (one line later, after interrupt latency). The
-    // bottom-palette replay carries the same write stamped at the earlier
-    // copper-interrupt trigger position. Both should not be applied: the raw
-    // beam-accurate write is authoritative, so the replay must not be
-    // injected (otherwise it recolors the band's final visible scanline).
-    let frame_events = [cpu_copper_irq_event(0xD5, 0x2B, 0x19C, 0x0999)];
-    let bottom_events = [cpu_copper_irq_event(0xD4, 0x0B, 0x19C, 0x0999)];
-
-    assert!(should_replay_bottom_palette_events(
-        &frame_events,
-        &frame_events,
-        &bottom_events,
-        true
-    ));
-    assert!(!should_inject_bottom_palette_replay_events(
-        &frame_events,
-        &frame_events,
-        &bottom_events,
-        true
-    ));
-}
-
-#[test]
-fn bottom_palette_replay_injected_when_frame_carries_palette_forward() {
-    // No raw CpuCopperIrq palette writes this frame: the palette was set by
-    // a copper interrupt in an earlier frame and must be replayed at the
-    // copper-interrupt beam position to reconstruct it for this frame.
-    let frame_events = [beam_event(0x19, 0x2D, 0x092, 0x0038)];
-    let bottom_events = [cpu_copper_irq_event(0xD4, 0x16, 0x180, 0x0222)];
-
-    assert!(should_inject_bottom_palette_replay_events(
-        &frame_events,
-        &[],
-        &bottom_events,
-        true
-    ));
-}
-
-#[test]
-fn bottom_palette_replay_persists_when_frame_has_no_palette_timing() {
-    let frame_events = [beam_event(0x19, 0x2D, 0x092, 0x0038)];
-    let bottom_events = [cpu_copper_irq_event(0xD4, 0x16, 0x180, 0x0222)];
-
-    assert!(should_replay_bottom_palette_events(
-        &frame_events,
-        &[],
-        &bottom_events,
-        true
-    ));
-}
-
-#[test]
-fn bottom_palette_replay_does_not_override_copper_palette_bands() {
-    let frame_events = [beam_event(0x84, 0xDF, 0x180, 0x0111)];
-    let bottom_events = [cpu_copper_irq_event(0xD4, 0x16, 0x180, 0x0222)];
-
-    assert!(!should_replay_bottom_palette_events(
-        &frame_events,
-        &[],
-        &bottom_events,
-        true
-    ));
-}
-
-#[test]
-fn current_cpu_copper_irq_palette_replay_requires_same_primary_bitplane_buffer() {
-    let completed_pointer_events = [
-        beam_event(0x20, 0x20, 0x0E0, 0x0004),
-        beam_event(0x20, 0x24, 0x0E2, 0x2000),
-    ];
-
-    assert!(primary_bitplane_buffer_carries_forward(
-        0x001000,
-        &completed_pointer_events,
-        0x042000,
-        &[],
-    ));
-    assert!(!primary_bitplane_buffer_carries_forward(
-        0x001000,
-        &completed_pointer_events,
-        0x052000,
-        &[],
-    ));
-    assert!(!primary_bitplane_buffer_carries_forward(0, &[], 0, &[],));
 }
 
 /// POS/CTL words for a sprite whose FIRST OUTPUT PIXEL sits at lo-res
@@ -2693,19 +2574,14 @@ fn small_visible_cpu_palette_batch_replays_by_beam_position() {
 }
 
 #[test]
-fn cpu_copper_irq_palette_writes_replay_by_beam_position() {
+fn cpu_palette_writes_inside_the_display_replay_by_beam_position() {
     let mut state = blank_state();
     let mut base_palettes = [state.palette; FB_HEIGHT];
     let mut palette_segments = vec![Vec::new(); FB_HEIGHT];
     let mut base_controls = [ControlState::from_render_state(&state); FB_HEIGHT];
     let mut control_segments = vec![Vec::new(); FB_HEIGHT];
     let mut manual_bpl_segments = Vec::new();
-    let events = [cpu_copper_irq_event(
-        0x45,
-        COPPER_WAIT_HPOS_FB0 as u32,
-        0x0180,
-        0x0FFF,
-    )];
+    let events = [cpu_event(0x45, COPPER_WAIT_HPOS_FB0 as u32, 0x0180, 0x0FFF)];
 
     apply_render_events(
         &mut state,
@@ -2748,6 +2624,75 @@ fn cpu_palette_writes_before_visible_area_update_frame_base() {
     assert!(palette_segments.iter().all(Vec::is_empty));
     assert_eq!(base_palettes[0][0], 0x0ACE);
     assert_eq!(base_palettes[FB_HEIGHT - 1][0], 0x0ACE);
+}
+
+#[test]
+fn palette_writes_above_the_first_row_fold_into_it_in_beam_order() {
+    // Every colour write that lands above the first captured line, from the
+    // Copper or the CPU, has reached the palette before that row's first
+    // pixel. The row opens with the palette those writes leave, in beam
+    // order: a Copper write and a later CPU write to the same entry leave
+    // the CPU's colour, on row 0 as on every row below it.
+    let mut state = blank_state();
+    let mut base_palettes = [state.palette; FB_HEIGHT];
+    let mut palette_segments = vec![Vec::new(); FB_HEIGHT];
+    let mut base_controls = [ControlState::from_render_state(&state); FB_HEIGHT];
+    let mut control_segments = vec![Vec::new(); FB_HEIGHT];
+    let mut manual_bpl_segments = Vec::new();
+    let events = [
+        beam_event(0x10, COPPER_WAIT_HPOS_FB0 as u32, 0x0180, 0x0F00),
+        cpu_event(0x20, COPPER_WAIT_HPOS_FB0 as u32, 0x0180, 0x00F0),
+    ];
+
+    apply_render_events(
+        &mut state,
+        &events,
+        &mut base_palettes,
+        &mut palette_segments,
+        &mut base_controls,
+        &mut control_segments,
+        &mut manual_bpl_segments,
+    );
+
+    assert!(palette_segments.iter().all(Vec::is_empty));
+    assert_eq!(base_palettes[0][0], 0x00F0);
+    assert_eq!(base_palettes[FB_HEIGHT - 1][0], 0x00F0);
+}
+
+#[test]
+fn cpu_palette_write_on_the_first_row_changes_it_from_its_beam_slot() {
+    // A CPU COLORxx write on the first captured line lands mid-row like any
+    // other: pixels left of its slot keep the colour the row opened with.
+    let mut state = blank_state();
+    let opening = state.palette[0];
+    let mut base_palettes = [state.palette; FB_HEIGHT];
+    let mut palette_segments = vec![Vec::new(); FB_HEIGHT];
+    let mut base_controls = [ControlState::from_render_state(&state); FB_HEIGHT];
+    let mut control_segments = vec![Vec::new(); FB_HEIGHT];
+    let mut manual_bpl_segments = Vec::new();
+    let events = [cpu_event(PAL_VISIBLE_LINE0 as u32, 0x7C, 0x0180, 0x00F0)];
+
+    apply_render_events(
+        &mut state,
+        &events,
+        &mut base_palettes,
+        &mut palette_segments,
+        &mut base_controls,
+        &mut control_segments,
+        &mut manual_bpl_segments,
+    );
+
+    assert_ne!(opening, 0x00F0);
+    assert_eq!(base_palettes[0][0], opening);
+    assert_eq!(palette_segments[0].len(), 1);
+    assert_eq!(
+        palette_segments[0][0].x,
+        color_write_framebuffer_x(0x7C, false)
+    );
+    assert!(palette_segments[0][0].x > 0);
+    assert_eq!(palette_segments[0][0].entry, 0);
+    assert_eq!(palette_segments[0][0].value, 0x00F0);
+    assert_eq!(base_palettes[1][0], 0x00F0);
 }
 
 #[test]
@@ -9061,7 +9006,6 @@ fn ecs_shres_alternating_input() -> RenderInput {
     input.render_base.palette.write_ocs(0, 0);
     input.render_base.palette.write_ocs(1, 0xF00);
     input.render_base.palette.write_ocs(5, 0xFFF);
-    input.current_render_base = input.render_base;
     let mut row = input.captured_bitplane_rows[0].clone().unwrap();
     row.words_per_row = 80;
     row.planes[0] = vec![0x5555; 80];
@@ -9130,7 +9074,6 @@ fn native_screenshot_preserves_standard_shres_samples_and_presentation() {
     input.render_base.agnus_revision = AgnusRevision::AgaAlice;
     input.render_base.palette.write_ocs(0, 0);
     input.render_base.palette.write_ocs(1, 0xFFF);
-    input.current_render_base = input.render_base;
     let mut row = input.captured_bitplane_rows[0].clone().unwrap();
     row.words_per_row = 80;
     row.planes[0] = vec![0xAAAA; 80];
@@ -9789,7 +9732,9 @@ fn events_above_the_visible_area_fold_to_line_zero_start_state() {
     assert!(control_segments[0]
         .iter()
         .any(|segment| segment.control.diwstrt == 0x2C81));
-    assert_eq!(palette_segments[0][0].x, 0);
+    // The colour write is part of the palette line 0 opens with.
+    assert!(palette_segments[0].is_empty());
+    assert_eq!(base_palettes[0][0], 0x0ABC);
 }
 
 #[test]

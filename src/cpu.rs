@@ -6974,10 +6974,6 @@ impl AddressBus for CpuBus {
         }
         let pending = self.bus.paula.intena & self.bus.cpu_visible_intreq();
         self.bus.delivered_irq_pending = pending;
-        if pending & crate::chipset::paula::INT_COPER != 0 {
-            self.bus.delivered_copper_irq_beam = self.bus.pending_copper_irq_beam;
-            self.bus.pending_copper_irq_beam = None;
-        }
         trace!(
             "autovector IRQ level {} pending={:#06X} intreq={:#06X} intena={:#06X}",
             level,
@@ -13950,7 +13946,7 @@ mod tests {
     }
 
     #[test]
-    fn copper_irq_asserted_during_cpu_bus_wait_is_acknowledged_with_beam() -> Result<()> {
+    fn copper_irq_asserted_during_cpu_bus_wait_is_acknowledged() -> Result<()> {
         let mut bus = test_bus_with_pc(0x0000_0100);
         write_program(
             &mut bus,
@@ -13977,6 +13973,8 @@ mod tests {
         bus.copper.jump(0x0000_0300);
         // Mechanism test: immediate delivery (recognition latency tested by ROM).
         bus.irq_latency_setting = 0;
+        // The last-writer table records where the Copper's INTREQ write lands.
+        bus.set_chipset_validation(true);
 
         let mut machine = M68kMachine::new(bus, CpuModel::M68000, false)?;
         machine.bus_mut().agnus.hpos = 0x20;
@@ -13991,7 +13989,11 @@ mod tests {
         // alternate cycle free). Starting at hpos 0x20 the Copper fetches its
         // MOVE's first word at 0x20, the CPU takes 0x21, and the Copper writes
         // INTREQ on its second-word fetch at 0x22.
-        assert_eq!(machine.bus().delivered_copper_irq_beam, Some((0, 0x22)));
+        let intreq = machine
+            .bus()
+            .custom_reg_last_write(0x09C)
+            .expect("Copper INTREQ write recorded");
+        assert_eq!((intreq.vpos, intreq.hpos), (0, 0x22));
         Ok(())
     }
 

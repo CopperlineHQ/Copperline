@@ -3663,7 +3663,6 @@ fn copper_coper_intreq_reaches_cpu_after_chipset_irq_delay() {
 
     assert_ne!(bus.paula.intreq & INT_COPER, 0);
     assert_eq!(bus.cpu_visible_intreq() & INT_COPER, 0);
-    assert_eq!(bus.pending_copper_irq_beam, Some((0x40, 0x20)));
 
     bus.advance_chipset(1);
     assert_eq!(bus.cpu_visible_intreq() & INT_COPER, 0);
@@ -3789,7 +3788,6 @@ fn clearing_coper_intreq_cancels_pending_cpu_irq_delay() {
 
     assert_eq!(bus.paula.intreq & INT_COPER, 0);
     assert_eq!(bus.cpu_visible_intreq() & INT_COPER, 0);
-    assert_eq!(bus.pending_copper_irq_beam, None);
 }
 
 #[test]
@@ -5654,44 +5652,12 @@ fn automatic_vblank_reload_restarts_cop1_after_copjmp2_branch() {
 }
 
 #[test]
-fn cpu_palette_writes_snapshot_top_and_status_palettes_by_interrupt_source() {
-    let mut bus = empty_bus();
-
-    assert!(!bus.custom_write(0x180, 2, 0x0123));
-    assert_eq!(bus.beam_top_palette[0], 0x0123);
-    assert!(!bus.beam_bottom_palette_valid);
-
-    bus.agnus.vpos = 0xD4;
-    bus.delivered_irq_pending = INT_COPER;
-    assert!(!bus.custom_write(0x09C, 2, INT_COPER as u64));
-    assert!(!bus.custom_write(0x182, 2, 0x0456));
-    assert_eq!(bus.beam_top_palette[1], 0x0456);
-    assert_eq!(bus.beam_bottom_palette[1], 0x0456);
-    assert!(bus.beam_bottom_palette_valid);
-    assert_eq!(
-        bus.frame_render_events().last().map(|event| event.source),
-        Some(super::BeamWriteSource::CpuCopperIrq)
-    );
-
-    bus.agnus.vpos = 0x10;
-    assert!(!bus.custom_write(0x09C, 2, INT_VERTB as u64));
-    assert!(!bus.custom_write(0x184, 2, 0x0789));
-    assert_eq!(bus.beam_top_palette[2], 0x0789);
-    assert_eq!(
-        bus.frame_render_events().last().map(|event| event.source),
-        Some(super::BeamWriteSource::Cpu)
-    );
-}
-
-#[test]
-fn cpu_palette_snapshot_routes_aga_banked_writes_by_bplcon3() {
+fn cpu_palette_writes_route_aga_banked_entries_by_bplcon3() {
     // Lisa decodes every COLORxx write against the BPLCON3 latch standing at
     // the write: BANK (bits 15-13) selects the 32-entry block and LOCT
-    // (bit 9) the nibble half. The CPU-write shadow palette must decode the
-    // same way, or an 8-bank CPU palette upload (Bubble and Squeak's level
-    // fade) collapses onto entries 0..31: bank 0 ends up holding the
-    // last-written bank and a frame later seeded from the shadow shows every
-    // other bank black.
+    // (bit 9) the nibble half. An 8-bank CPU palette upload (Bubble and
+    // Squeak's level fade) must not collapse onto entries 0..31, or the next
+    // frame, which opens with this palette, shows every other bank black.
     let mut bus = empty_bus();
     bus.set_chipset_revisions(AgnusRevision::AgaAlice, DeniseRevision::AgaLisa);
 
@@ -5704,158 +5670,180 @@ fn cpu_palette_snapshot_routes_aga_banked_writes_by_bplcon3() {
     assert!(!bus.custom_write(0x106, 2, 0x2000));
     assert!(!bus.custom_write(0x182, 2, 0x0789));
 
-    assert_eq!(bus.beam_top_palette[1], 0x0123, "bank 0 high word");
+    assert_eq!(bus.denise.palette[1], 0x0123, "bank 0 high word");
     assert_eq!(
-        bus.beam_top_palette.rgb24(1),
+        bus.denise.palette.rgb24(1),
         0x14_25_36,
         "bank 0 24-bit colour from high+low nibble writes"
     );
-    assert_eq!(bus.beam_top_palette[33], 0x0789, "bank 1 entry");
-
-    // A banked write inside a copper-interrupt window is not the OCS
-    // split-palette pattern: it must not latch the bottom palette or record
-    // replay events.
-    bus.agnus.vpos = 0xD4;
-    bus.delivered_irq_pending = INT_COPER;
-    assert!(!bus.custom_write(0x09C, 2, INT_COPER as u64));
-    assert!(!bus.custom_write(0x184, 2, 0x0AAA));
-    assert_eq!(bus.beam_top_palette[34], 0x0AAA);
-    assert!(!bus.beam_bottom_palette_valid);
-    assert!(bus.frame_bottom_palette_events().is_empty());
-
-    // The same write with bank 0 / LOCT clear selected is the classic
-    // pattern and still latches.
-    assert!(!bus.custom_write(0x106, 2, 0x0000));
-    assert!(!bus.custom_write(0x186, 2, 0x0BBB));
-    assert_eq!(bus.beam_bottom_palette[3], 0x0BBB);
-    assert!(bus.beam_bottom_palette_valid);
-}
-
-#[test]
-fn intreq_palette_target_uses_delivered_interrupt_when_coper_and_vertb_clear_together() {
-    let mut bus = empty_bus();
-
-    bus.delivered_irq_pending = INT_VERTB;
-    assert!(!bus.custom_write(0x09C, 2, (INT_COPER | INT_VERTB) as u64));
-    assert!(!bus.custom_write(0x180, 2, 0x0111));
-    assert_eq!(bus.beam_top_palette[0], 0x0111);
-
-    bus.agnus.vpos = 0xD4;
-    bus.delivered_irq_pending = INT_COPER | INT_VERTB;
-    assert!(!bus.custom_write(0x09C, 2, (INT_COPER | INT_VERTB) as u64));
-    assert!(!bus.custom_write(0x182, 2, 0x0222));
-    assert_eq!(bus.beam_top_palette[1], 0x0222);
-    assert_eq!(bus.beam_bottom_palette[1], 0x0222);
-    assert!(bus.beam_bottom_palette_valid);
-}
-
-#[test]
-fn cpu_copper_irq_palette_events_persist_with_bottom_palette_for_render_replay() {
-    let mut bus = empty_bus();
-
-    bus.agnus.vpos = 0xFA;
-    bus.delivered_irq_pending = INT_COPER;
-    bus.delivered_copper_irq_beam = Some((0xD4, 0x16));
-    assert!(!bus.custom_write(0x09C, 2, INT_COPER as u64));
-    for idx in 0..16 {
-        let value = if idx == 0 {
-            0x0222
-        } else {
-            (0x0200 + idx) & 0x0FFF
-        };
-        assert!(!bus.custom_write(0x180 + idx * 2, 2, value));
-    }
-    assert_eq!(bus.frame_bottom_palette_events().len(), 16);
-    assert_eq!(bus.frame_bottom_palette_events()[0].vpos, 0xD4);
-    assert_eq!(bus.frame_bottom_palette_events()[0].hpos, 0x16);
-    assert_eq!(bus.beam_top_palette[0], 0x0222);
-    assert_eq!(bus.beam_top_palette[15], 0x020F);
-    assert_eq!(bus.beam_bottom_palette[0], 0x0222);
-    assert_eq!(bus.beam_bottom_palette[15], 0x020F);
-
-    bus.agnus.vpos = 0xFA;
-    bus.delivered_irq_pending = INT_COPER;
-    bus.delivered_copper_irq_beam = Some((0x86, 0x10));
-    assert!(!bus.custom_write(0x09C, 2, INT_COPER as u64));
-    for idx in 0..16 {
-        assert!(!bus.custom_write(0x180 + idx * 2, 2, (0x0400 + idx) & 0x0FFF));
-    }
-    assert_eq!(bus.beam_bottom_palette[0], 0x0222);
-    assert_eq!(bus.frame_bottom_palette_events().len(), 16);
-    assert_eq!(bus.frame_bottom_palette_events()[0].vpos, 0xD4);
+    assert_eq!(bus.denise.palette[33], 0x0789, "bank 1 entry");
 
     bus.begin_new_beam_frame();
-    assert_eq!(bus.frame_bottom_palette_events().len(), 16);
-    assert_eq!(bus.frame_bottom_palette_events()[0].vpos, 0xD4);
-    for _ in 0..256 {
-        bus.begin_new_beam_frame();
-    }
-    assert_eq!(bus.frame_bottom_palette_events().len(), 16);
-    assert_eq!(bus.frame_bottom_palette_events()[0].vpos, 0xD4);
+    let base = bus.current_render_base();
+    assert_eq!(base.palette.rgb24(1), 0x14_25_36);
+    assert_eq!(base.palette[33], 0x0789);
 }
 
 #[test]
-fn cpu_copper_irq_high_palette_events_commit_bottom_replay_at_colour31() {
+fn cpu_palette_render_event_uses_actual_write_beam() {
     let mut bus = empty_bus();
 
-    bus.agnus.vpos = 0xFA;
+    // A palette write inside a Copper interrupt handler is an ordinary CPU
+    // write: the render event records it at the write's chip-bus slot plus
+    // the Denise write-effect delay (record_render_write), whatever
+    // interrupt the CPU happens to be serving.
+    bus.agnus.vpos = 0xD4;
     bus.delivered_irq_pending = INT_COPER;
-    bus.delivered_copper_irq_beam = Some((0xD4, 0x16));
-    assert!(!bus.custom_write(0x09C, 2, INT_COPER as u64));
-    for idx in 17..32 {
-        assert!(!bus.custom_write(0x180 + idx * 2, 2, (0x0300 + idx) & 0x0FFF));
-    }
-
-    assert_eq!(bus.frame_bottom_palette_events().len(), 15);
-    assert_eq!(bus.frame_bottom_palette_events()[0].vpos, 0xD4);
-    assert_eq!(bus.frame_bottom_palette_events()[0].hpos, 0x16);
-    assert_eq!(bus.frame_bottom_palette_events()[0].offset, 0x1A2);
-    assert_eq!(bus.frame_bottom_palette_events()[14].offset, 0x1BE);
-    assert_eq!(bus.beam_bottom_palette[31], 0x031F);
-}
-
-#[test]
-fn cpu_copper_irq_render_event_uses_actual_write_beam() {
-    let mut bus = empty_bus();
-
-    bus.delivered_irq_pending = INT_COPER;
-    bus.delivered_copper_irq_beam = Some((0xD4, 0x16));
     assert!(!bus.custom_write(0x09C, 2, INT_COPER as u64));
     bus.agnus.vpos = 0xFA;
     bus.agnus.hpos = 0x40;
     assert!(!bus.custom_write(0x180, 2, 0x0222));
 
-    // The render event records at the write's chip-bus slot plus the
-    // Denise write-effect delay (source-independent, see
-    // record_render_write); the beam-retargeted bottom-palette twin keeps
-    // the delivered-IRQ beam verbatim.
     let render_event = bus.frame_render_events().last().unwrap();
     assert_eq!(render_event.vpos, 0xFA);
     assert_eq!(render_event.hpos, 0x44);
-    assert_eq!(bus.pending_beam_bottom_palette_events[0].vpos, 0xD4);
-    assert_eq!(bus.pending_beam_bottom_palette_events[0].hpos, 0x16);
+    assert_eq!(render_event.source, BeamWriteSource::Cpu);
 }
 
 #[test]
-fn frame_palette_split_uses_completed_frame_snapshot() {
+fn saved_cpu_copper_irq_render_writes_load_as_cpu_writes() {
+    // States saved by 1.3 and earlier tag some CPU palette writes in the
+    // render journal `CpuCopperIrq`. The tag is gone, but those states must
+    // still load, with the writes as the CPU writes they were.
+    use crate::savestate::chunk::{decode, encode};
+
+    // The state dialect stores a unit variant as its name.
+    let mut copper = Vec::new();
+    encode(&BeamWriteSource::Copper, &mut copper).unwrap();
+    let mut copper_name = Vec::new();
+    encode("Copper", &mut copper_name).unwrap();
+    assert_eq!(copper, copper_name);
+
+    let mut retired = Vec::new();
+    encode("CpuCopperIrq", &mut retired).unwrap();
+    assert_eq!(
+        decode::<BeamWriteSource>(&retired).unwrap(),
+        BeamWriteSource::Cpu
+    );
+}
+
+#[test]
+fn palette_written_in_a_copper_interrupt_is_not_replayed_into_later_frames() {
+    // Denise holds one colour table; a COLORxx write lasts until the next
+    // write to that entry, in any frame. A palette a program loads once
+    // just after a Copper interrupt near the display bottom (Planet
+    // Rocklobster's spacecut part setting up its colours) must not come
+    // back in later frames: once a top-of-frame write has replaced it, a
+    // frame with no palette writes of its own shows the replacement on
+    // every line. Issue #1039: such a frame was split at the old
+    // interrupt's line.
     let mut bus = empty_bus();
 
-    bus.beam_top_palette.write_ocs(0, 0x0111);
-    bus.begin_new_beam_frame();
-    bus.beam_top_palette.write_ocs(0, 0x0333);
-    bus.capture_current_frame_display_start();
-    bus.beam_top_palette.write_ocs(0, 0x0555);
-    bus.beam_bottom_palette.write_ocs(0, 0x0222);
-    bus.beam_bottom_palette_valid = true;
+    // Frame 1: the handler acknowledges COPER at the bottom of the display
+    // and the CPU then loads all sixteen colours.
+    bus.agnus.vpos = 0xD4;
+    bus.agnus.hpos = 0x10;
+    bus.delivered_irq_pending = INT_COPER;
+    assert!(!bus.custom_write(0x09C, 2, INT_COPER as u64));
+    for idx in 0..16u64 {
+        let colour = if idx == 0 { 0x0F00 } else { 0x0100 + idx };
+        assert!(!bus.custom_write(0x180 + idx * 2, 2, colour));
+    }
     bus.begin_new_beam_frame();
 
-    bus.beam_top_palette.write_ocs(0, 0x0777);
-    bus.beam_bottom_palette.write_ocs(0, 0x0444);
-    let (top, bottom, valid) = bus.frame_palette_split();
+    // Frame 2: COLOR00 is rewritten in the vertical blank.
+    bus.agnus.vpos = 5;
+    bus.agnus.hpos = 0x10;
+    assert!(!bus.custom_write(0x180, 2, 0x000F));
+    bus.begin_new_beam_frame();
 
-    assert_eq!(top[0], 0x0333);
-    assert_eq!(bottom[0], 0x0222);
-    assert!(valid);
+    // Frame 3: no palette writes at all.
+    bus.begin_new_beam_frame();
+    assert!(bus
+        .frame_render_events()
+        .iter()
+        .all(|event| !matches!(event.offset & 0x01FE, 0x180..=0x1BE)));
+
+    let mut fb = vec![0u32; FB_PIXELS];
+    bitplane::render_from_input(&bitplane::RenderInput::from_bus(&bus), &mut fb);
+
+    // Reference: a machine whose COLOR00 was only ever frame 2's value.
+    let mut reference = empty_bus();
+    assert!(!reference.custom_write(0x180, 2, 0x000F));
+    reference.begin_new_beam_frame();
+    reference.begin_new_beam_frame();
+    let mut expected = vec![0u32; FB_PIXELS];
+    bitplane::render_from_input(&bitplane::RenderInput::from_bus(&reference), &mut expected);
+    assert!(
+        expected.iter().all(|&px| px == expected[0]),
+        "the reference frame is one colour"
+    );
+    assert!(
+        fb == expected,
+        "frame 3 must show frame 2's COLOR00 on every line"
+    );
+}
+
+#[test]
+fn cpu_palette_write_landing_past_the_field_end_shows_from_the_next_field() {
+    // A COLORxx write reaches Denise's palette output four colour clocks
+    // after the chip-bus slot that carried it. A CPU write granted three
+    // slots before the field ends is applied while the beam is still in
+    // that field, but it takes effect on the next field's first line: the
+    // ending field keeps the colour it had, and the next field opens with
+    // the new one.
+    fn solid(colour: u64) -> Vec<u32> {
+        let mut reference = empty_bus();
+        assert!(!reference.custom_write(0x180, 2, colour));
+        reference.begin_new_beam_frame();
+        reference.begin_new_beam_frame();
+        let mut fb = vec![0u32; FB_PIXELS];
+        bitplane::render_from_input(&bitplane::RenderInput::from_bus(&reference), &mut fb);
+        assert!(fb.iter().all(|&px| px == fb[0]), "reference is one colour");
+        fb
+    }
+    let (green, blue) = (0x00F0, 0x000F);
+    let mut bus = empty_bus();
+    assert!(!bus.custom_write(0x180, 2, 0x0F00));
+    bus.begin_new_beam_frame();
+
+    // Field 1: green in the vertical blank, blue from the field's last
+    // slots, the write applied after the bus cycle's tail.
+    bus.agnus.vpos = 5;
+    bus.agnus.hpos = 0x10;
+    assert!(!bus.custom_write(0x180, 2, green));
+    let last_line = bus.agnus.current_frame_lines() - 1;
+    bus.agnus.vpos = last_line;
+    let line_cck = bus.agnus.current_line_cck();
+    bus.cpu_custom_access_slot = Some((last_line, line_cck - 3));
+    bus.agnus.hpos = line_cck - 1;
+    assert!(!bus.custom_write(0x180, 2, blue));
+    bus.cpu_custom_access_slot = None;
+    bus.begin_new_beam_frame();
+
+    let mut field1 = vec![0u32; FB_PIXELS];
+    bitplane::render_from_input(&bitplane::RenderInput::from_bus(&bus), &mut field1);
+    assert!(
+        field1 == solid(green),
+        "the field that carried the write shows the colour it had"
+    );
+    let opening = bus
+        .current_frame_render_events
+        .first()
+        .expect("the held write opens the next field's journal");
+    assert_eq!(
+        (opening.vpos, opening.hpos, opening.value),
+        (0, 1, blue as u16)
+    );
+
+    // Field 2 writes no colours of its own.
+    bus.begin_new_beam_frame();
+    let mut field2 = vec![0u32; FB_PIXELS];
+    bitplane::render_from_input(&bitplane::RenderInput::from_bus(&bus), &mut field2);
+    assert!(
+        field2 == solid(blue),
+        "the next field opens with the new colour"
+    );
 }
 
 #[test]

@@ -438,7 +438,6 @@ fn palette_row_diag() -> Option<PaletteRowDiag> {
 fn beam_write_source_label(source: BeamWriteSource) -> &'static str {
     match source {
         BeamWriteSource::Cpu => "cpu",
-        BeamWriteSource::CpuCopperIrq => "cpu_copper_irq",
         BeamWriteSource::Copper => "copper",
     }
 }
@@ -3122,53 +3121,31 @@ fn apply_render_events_and_collect_display_plan_events_with_visible_line0(
     let mut control = ControlState::from_render_state(state);
     let mut next_base_line = 0usize;
     let mut next_control_line = 0usize;
-    let cpu_palette_beam_timed = cpu_palette_writes_are_beam_timed(events, visible_line0);
-
-    if !cpu_palette_beam_timed {
-        // Lisa decodes each COLORxx write against the BPLCON3 latch standing
-        // at that write: BANK (bits 15-13) selects the block of 32 colour-table
-        // entries and LOCT (bit 9) the nibble half. A palette load that
-        // switches banks between writes therefore has to be resolved write by
-        // write, so carry BPLCON3 through the recorded (beam-ordered) events
-        // rather than resolving the whole frame against its opening value --
-        // otherwise every bank of a CPU-loaded 256-colour table collapses onto
-        // the bank that happened to be selected when the frame began. The
-        // register is a single latch, so a Copper write to it moves the
-        // decode for the CPU's next colour write just as the CPU's own does.
-        let mut bplcon3 = state.bplcon3;
-        for event in events {
-            let off = event.offset & 0x01FE;
-            if off == 0x106 {
-                bplcon3 = event.value;
-            } else if matches!(event.source, BeamWriteSource::Cpu) && matches!(off, 0x180..=0x1BE) {
-                let idx = ((off - 0x180) / 2) as usize;
-                if idx < 32 {
-                    let value = color_register_value(event.value);
-                    let (entry, loct) = palette_entry_for_write(bplcon3, control.aga(), idx);
-                    palette.write_entry(usize::from(entry), loct, value);
-                    state.palette.write_entry(usize::from(entry), loct, value);
-                }
-            }
-        }
-    }
-
     for event in events {
         let off = event.offset & 0x01FE;
-        if matches!(
-            event.source,
-            BeamWriteSource::Cpu | BeamWriteSource::CpuCopperIrq
-        ) && matches!(off, 0x180..=0x1BE)
-            && (event.vpos as i32) <= visible_line0
+        // A colour write that lands above the first captured line, from the
+        // CPU or the Copper, has reached the palette before that row's first
+        // pixel: it belongs to the row's starting palette, folded in beam
+        // order so a later write to an entry wins over an earlier one. (A
+        // change at the row's left edge would instead override writes made
+        // after it.) A write on that line in the horizontal-blank tail
+        // belongs to the line above it, so it folds too. Lisa decodes each
+        // write against the BPLCON3 bank and LOCT standing at the write,
+        // which the beam-ordered replay carries in `control`.
+        if matches!(off, 0x180..=0x1BE)
+            && ((event.vpos as i32) < visible_line0
+                || ((event.vpos as i32) == visible_line0
+                    && color_write_wraps_to_previous_output_line(event.hpos)))
         {
             let idx = ((off - 0x180) / 2) as usize;
             if idx < 32 {
                 let value = color_register_value(event.value);
-                let (entry, loct) = palette_entry_for_write(state.bplcon3, control.aga(), idx);
+                let (entry, loct) = palette_entry_for_write(control.bplcon3, control.aga(), idx);
                 palette.write_entry(usize::from(entry), loct, value);
                 state.palette.write_entry(usize::from(entry), loct, value);
-                // An earlier event of the same (or an earlier) beam line
-                // may already have seeded row 0's base palette; this write
-                // still precedes row 0's first pixel, so patch it in.
+                // An earlier event above the capture may already have
+                // seeded row 0's base palette; this write still precedes
+                // row 0's first pixel, so patch it in.
                 for base in &mut base_palettes[..next_base_line] {
                     base.write_entry(usize::from(entry), loct, value);
                 }
@@ -3205,13 +3182,6 @@ fn apply_render_events_and_collect_display_plan_events_with_visible_line0(
         }
         fill_base_palettes(base_palettes, &mut next_base_line, line, palette);
         fill_base_controls(base_controls, &mut next_control_line, line, control);
-
-        if matches!(event.source, BeamWriteSource::Cpu)
-            && matches!(off, 0x180..=0x1BE)
-            && !cpu_palette_beam_timed
-        {
-            continue;
-        }
 
         if let 0x180..=0x1BE = off {
             let idx = ((off - 0x180) / 2) as usize;
@@ -3404,14 +3374,6 @@ fn apply_render_events_and_collect_display_plan_events_with_visible_line0(
         base_controls.len().saturating_sub(1),
         control,
     );
-}
-
-fn cpu_palette_writes_are_beam_timed(events: &[BeamRegisterWrite], visible_line0: i32) -> bool {
-    events.iter().any(|event| {
-        matches!(event.source, BeamWriteSource::Cpu)
-            && matches!(event.offset & 0x01FE, 0x180..=0x1BE)
-            && (event.vpos as i32) > visible_line0
-    })
 }
 
 #[cfg_attr(not(test), allow(dead_code))]
@@ -4299,157 +4261,6 @@ fn apply_move(state: &mut RenderState, off: u16, val: u16) {
     }
 }
 
-fn projected_primary_bitplane_pointer(mut ptr: u32, events: &[BeamRegisterWrite]) -> u32 {
-    for event in events {
-        match event.offset & 0x01FE {
-            0x0E0 => {
-                ptr = (ptr & 0x0000_FFFF) | ((event.value as u32 & 0x001F) << 16);
-            }
-            0x0E2 => {
-                ptr = (ptr & 0x00FF_0000) | (event.value as u32 & 0xFFFE);
-            }
-            _ => {}
-        }
-    }
-    ptr
-}
-
-fn primary_bitplane_buffer_carries_forward(
-    completed_bpl0: u32,
-    completed_events: &[BeamRegisterWrite],
-    current_bpl0: u32,
-    current_events: &[BeamRegisterWrite],
-) -> bool {
-    let completed = projected_primary_bitplane_pointer(completed_bpl0, completed_events);
-    let current = projected_primary_bitplane_pointer(current_bpl0, current_events);
-    completed != 0 && completed == current
-}
-
-fn is_cpu_copper_irq_palette_event(event: &BeamRegisterWrite) -> bool {
-    matches!(event.offset & 0x01FE, 0x180..=0x1BE)
-        && matches!(event.source, BeamWriteSource::CpuCopperIrq)
-}
-
-fn has_non_irq_beam_palette_events(events: &[BeamRegisterWrite], visible_line0: i32) -> bool {
-    events.iter().any(|event| {
-        if !matches!(event.offset & 0x01FE, 0x180..=0x1BE) {
-            return false;
-        }
-        match event.source {
-            BeamWriteSource::Copper => true,
-            BeamWriteSource::Cpu => (event.vpos as i32) > visible_line0,
-            BeamWriteSource::CpuCopperIrq => false,
-        }
-    })
-}
-
-#[cfg_attr(not(test), allow(dead_code))]
-fn should_replay_bottom_palette_events(
-    frame_events: &[BeamRegisterWrite],
-    frame_cpu_copper_palette_events: &[BeamRegisterWrite],
-    bottom_palette_replay_events: &[BeamRegisterWrite],
-    beam_bottom_palette_valid: bool,
-) -> bool {
-    should_replay_bottom_palette_events_with_visible_line0(
-        frame_events,
-        frame_cpu_copper_palette_events,
-        bottom_palette_replay_events,
-        beam_bottom_palette_valid,
-        PAL_VISIBLE_LINE0,
-    )
-}
-
-fn should_replay_bottom_palette_events_with_visible_line0(
-    frame_events: &[BeamRegisterWrite],
-    frame_cpu_copper_palette_events: &[BeamRegisterWrite],
-    bottom_palette_replay_events: &[BeamRegisterWrite],
-    beam_bottom_palette_valid: bool,
-    visible_line0: i32,
-) -> bool {
-    if bottom_palette_replay_events.is_empty() || !beam_bottom_palette_valid {
-        return false;
-    }
-    if palette_event_sequences_equivalent(
-        bottom_palette_replay_events,
-        frame_cpu_copper_palette_events,
-    ) {
-        return true;
-    }
-    frame_cpu_copper_palette_events.is_empty()
-        && !has_non_irq_beam_palette_events(frame_events, visible_line0)
-}
-
-/// Decide whether the copper-interrupt-positioned bottom-palette replay events
-/// must be injected into this frame's render events.
-///
-/// They are needed only in the carry-forward case: the bottom palette was
-/// established by a copper interrupt in an earlier frame, and this frame carries
-/// no raw CpuCopperIrq palette writes of its own to position from. When the
-/// frame does contain those raw writes (the same-frame case), they already carry
-/// beam-accurate positions from the cycle-stepped CPU. Injecting the replay
-/// events as well would apply each write a second time at the copper interrupt's
-/// trigger beam position, which precedes the 68000 interrupt latency before the
-/// handler's MOVE executes. That double-application recolors the scanline on
-/// which the copper raised the interrupt, one line ahead of where the palette
-/// truly changes.
-fn should_inject_bottom_palette_replay_events_with_visible_line0(
-    frame_events: &[BeamRegisterWrite],
-    frame_cpu_copper_palette_events: &[BeamRegisterWrite],
-    bottom_palette_replay_events: &[BeamRegisterWrite],
-    beam_bottom_palette_valid: bool,
-    visible_line0: i32,
-) -> bool {
-    frame_cpu_copper_palette_events.is_empty()
-        && should_replay_bottom_palette_events_with_visible_line0(
-            frame_events,
-            frame_cpu_copper_palette_events,
-            bottom_palette_replay_events,
-            beam_bottom_palette_valid,
-            visible_line0,
-        )
-}
-
-#[cfg(test)]
-fn should_inject_bottom_palette_replay_events(
-    frame_events: &[BeamRegisterWrite],
-    frame_cpu_copper_palette_events: &[BeamRegisterWrite],
-    bottom_palette_replay_events: &[BeamRegisterWrite],
-    beam_bottom_palette_valid: bool,
-) -> bool {
-    should_inject_bottom_palette_replay_events_with_visible_line0(
-        frame_events,
-        frame_cpu_copper_palette_events,
-        bottom_palette_replay_events,
-        beam_bottom_palette_valid,
-        PAL_VISIBLE_LINE0,
-    )
-}
-
-fn append_bottom_palette_replay_events(
-    out: &mut Vec<BeamRegisterWrite>,
-    events: &[BeamRegisterWrite],
-    bottom_palette: Palette,
-) {
-    for event in events {
-        let off = event.offset & 0x01FE;
-        let idx = ((off - 0x180) / 2) as usize;
-        if idx < bottom_palette.len() {
-            let mut replay = *event;
-            replay.value = bottom_palette[idx];
-            out.push(replay);
-        }
-    }
-}
-
-fn palette_event_sequences_equivalent(a: &[BeamRegisterWrite], b: &[BeamRegisterWrite]) -> bool {
-    !a.is_empty()
-        && a.len() == b.len()
-        && a.iter().zip(b).all(|(a, b)| {
-            (a.offset & 0x01FE) == (b.offset & 0x01FE)
-                && color_register_value(a.value) == color_register_value(b.value)
-        })
-}
-
 /// Everything `render_from_input` needs to paint a completed frame, owned so
 /// it can outlive the `Bus` borrow (and, with the render-thread pipeline, be
 /// moved to a worker). It is a snapshot of the just-finished frame: the bus
@@ -4464,13 +4275,8 @@ pub struct RenderInput {
     /// ([`crate::bus::Bus::frame_presentation_v_window`]).
     presentation_v_window: Option<(i32, u32)>,
     visible_start_vpos: u32,
-    palette_split: (Palette, Palette, bool),
     render_base: RenderRegisterSnapshot,
     frame_render_events: Vec<BeamRegisterWrite>,
-    current_render_base: RenderRegisterSnapshot,
-    current_render_events: Vec<BeamRegisterWrite>,
-    bottom_palette_events: Vec<BeamRegisterWrite>,
-    top_palette_end: Palette,
     chip_ram: std::sync::Arc<Vec<u8>>,
     chip_ram_writes: Vec<BeamChipRamWrite>,
     captured_bitplane_rows: std::sync::Arc<Vec<Option<CapturedBitplaneRow>>>,
@@ -4515,13 +4321,8 @@ struct RenderContentPrefix {
     presentation_h_window: Option<(i32, u32)>,
     presentation_v_window: Option<(i32, u32)>,
     visible_start_vpos: u32,
-    palette_split: (Palette, Palette, bool),
     render_base: RenderRegisterSnapshot,
     frame_render_events: Vec<BeamRegisterWrite>,
-    current_render_base: RenderRegisterSnapshot,
-    current_render_events: Vec<BeamRegisterWrite>,
-    bottom_palette_events: Vec<BeamRegisterWrite>,
-    top_palette_end: Palette,
     chip_ram_len: usize,
     sprite_dma_observed: bool,
     frame_lines: u32,
@@ -4541,13 +4342,8 @@ impl RenderContentPrefix {
             presentation_h_window: input.presentation_h_window,
             presentation_v_window: input.presentation_v_window,
             visible_start_vpos: input.visible_start_vpos,
-            palette_split: input.palette_split,
             render_base: input.render_base,
             frame_render_events: input.frame_render_events.clone(),
-            current_render_base: input.current_render_base,
-            current_render_events: input.current_render_events.clone(),
-            bottom_palette_events: input.bottom_palette_events.clone(),
-            top_palette_end: input.top_palette_end,
             chip_ram_len: input.chip_ram.len(),
             sprite_dma_observed: input.sprite_dma_observed,
             frame_lines: input.frame_lines,
@@ -4573,13 +4369,8 @@ impl RenderContentPrefix {
         different!(presentation_h_window);
         different!(presentation_v_window);
         different!(visible_start_vpos);
-        different!(palette_split);
         different!(render_base);
         different!(frame_render_events);
-        different!(current_render_base);
-        different!(current_render_events);
-        different!(bottom_palette_events);
-        different!(top_palette_end);
         if self.chip_ram_len != input.chip_ram.len() {
             return Some("chip_ram_len");
         }
@@ -4735,13 +4526,8 @@ impl RenderInput {
             presentation_h_window: bus.frame_presentation_h_window(),
             presentation_v_window: bus.frame_presentation_v_window(),
             visible_start_vpos: bus.frame_visible_start_vpos(),
-            palette_split: bus.frame_palette_split(),
             render_base: bus.frame_render_base(),
             frame_render_events: bus.frame_render_events().to_vec(),
-            current_render_base: bus.current_render_base(),
-            current_render_events: bus.current_render_events().to_vec(),
-            bottom_palette_events: bus.frame_bottom_palette_events().to_vec(),
-            top_palette_end: bus.frame_top_palette_end(),
             chip_ram: bus.frame_chip_ram_shared(),
             chip_ram_writes: bus.frame_chip_ram_writes().to_vec(),
             captured_bitplane_rows: bus.frame_captured_bitplane_rows_shared(),
@@ -4809,14 +4595,8 @@ impl RenderInput {
             presentation_h_window: parts.presentation_h_window,
             presentation_v_window: parts.presentation_v_window,
             visible_start_vpos: parts.visible_start_vpos + skip as u32,
-            palette_split: parts.palette_split,
             render_base: parts.render_base,
             frame_render_events,
-            // Nothing of the following frame exists yet.
-            current_render_base: parts.render_base,
-            current_render_events: Vec::new(),
-            bottom_palette_events: parts.bottom_palette_events.to_vec(),
-            top_palette_end: parts.top_palette_end,
             chip_ram: std::sync::Arc::new(parts.chip_ram.to_vec()),
             chip_ram_writes: parts.chip_ram_writes.to_vec(),
             captured_bitplane_rows: std::sync::Arc::new(
@@ -4872,16 +4652,8 @@ impl RenderInput {
         self.presentation_h_window = bus.frame_presentation_h_window();
         self.presentation_v_window = bus.frame_presentation_v_window();
         self.visible_start_vpos = bus.frame_visible_start_vpos();
-        self.palette_split = bus.frame_palette_split();
         self.render_base = bus.frame_render_base();
         copy_into(&mut self.frame_render_events, bus.frame_render_events());
-        self.current_render_base = bus.current_render_base();
-        copy_into(&mut self.current_render_events, bus.current_render_events());
-        copy_into(
-            &mut self.bottom_palette_events,
-            bus.frame_bottom_palette_events(),
-        );
-        self.top_palette_end = bus.frame_top_palette_end();
         self.chip_ram = bus.frame_chip_ram_shared();
         copy_into(&mut self.chip_ram_writes, bus.frame_chip_ram_writes());
         self.captured_bitplane_rows = bus.frame_captured_bitplane_rows_shared();
@@ -4924,9 +4696,6 @@ impl RenderInput {
         self.chip_ram = chip_ram;
         std::sync::Arc::make_mut(&mut rows).clone_from(&self.captured_bitplane_rows);
         self.captured_bitplane_rows = rows;
-        // Taken at the wrap, the bus's in-progress events are the whole next
-        // frame; a render of this field when it was current saw none of them.
-        self.current_render_events.clear();
     }
 
     /// Show every bitplane and sprite, whatever the debugger's layer
@@ -5098,9 +4867,6 @@ struct RenderScratch {
     base_controls: Vec<ControlState>,
     control_segments: Vec<Vec<ControlSegment>>,
     manual_bpl_segments: Vec<ManualBplSegment>,
-    frame_cpu_copper_palette_events: Vec<BeamRegisterWrite>,
-    current_cpu_copper_palette_events: Vec<BeamRegisterWrite>,
-    merged_render_events: Vec<BeamRegisterWrite>,
     playfield_mask: Vec<u8>,
     sprite_subpixels: SpriteSubpixelState,
     collision_pixels: Vec<CollisionPixel>,
@@ -5686,92 +5452,11 @@ fn render_from_input_with_scratch(
     let rows = geometry.visible_lines.min(fb.len() / out_w);
     debug_assert!(fb.len() >= out_w * rows);
     let visible_line0 = input.visible_start_vpos as i32;
-    let (beam_top_palette, beam_bottom_palette, beam_bottom_palette_valid) = input.palette_split;
-    let frame_render_events = input.frame_render_events.as_slice();
-    let current_render_base = input.current_render_base;
-    let current_render_events = input.current_render_events.as_slice();
-    let primary_buffer_carries_forward = primary_bitplane_buffer_carries_forward(
-        state.bplpt[0],
-        frame_render_events,
-        current_render_base.bplpt[0],
-        current_render_events,
-    );
-    let mut frame_cpu_copper_palette_events =
-        std::mem::take(&mut scratch.frame_cpu_copper_palette_events);
-    frame_cpu_copper_palette_events.clear();
-    frame_cpu_copper_palette_events.extend(
-        frame_render_events
-            .iter()
-            .copied()
-            .filter(is_cpu_copper_irq_palette_event),
-    );
-    let mut current_cpu_copper_palette_events =
-        std::mem::take(&mut scratch.current_cpu_copper_palette_events);
-    current_cpu_copper_palette_events.clear();
-    let bottom_palette_replay_events = input.bottom_palette_events.as_slice();
-    let mut merged_render_events = std::mem::take(&mut scratch.merged_render_events);
-    merged_render_events.clear();
-    let render_events = if should_inject_bottom_palette_replay_events_with_visible_line0(
-        frame_render_events,
-        &frame_cpu_copper_palette_events,
-        bottom_palette_replay_events,
-        beam_bottom_palette_valid,
-        visible_line0,
-    ) {
-        // Carry-forward case: the bottom palette was established by a copper
-        // interrupt in an earlier frame, so this frame contains no raw
-        // CpuCopperIrq palette writes of its own. Replay the bottom-palette
-        // writes at the copper interrupt beam position to reconstruct the
-        // palette for this frame.
-        merged_render_events.extend_from_slice(frame_render_events);
-        append_bottom_palette_replay_events(
-            &mut merged_render_events,
-            bottom_palette_replay_events,
-            beam_bottom_palette,
-        );
-        merged_render_events.sort_by_key(|event| (event.vpos, event.hpos));
-        merged_render_events.as_slice()
-    } else if should_replay_bottom_palette_events_with_visible_line0(
-        frame_render_events,
-        &frame_cpu_copper_palette_events,
-        bottom_palette_replay_events,
-        beam_bottom_palette_valid,
-        visible_line0,
-    ) {
-        // Same-frame case: this frame already contains the raw CpuCopperIrq
-        // palette writes that produced the bottom palette, and those raw writes
-        // now carry beam-accurate positions because the CPU is cycle-stepped.
-        // Re-injecting the replay events would apply each write a second time at
-        // the copper interrupt's trigger position, which precedes the 68000
-        // interrupt latency before the handler's MOVE executes, recoloring the
-        // scanline on which the copper raised the interrupt one line ahead of
-        // where the palette truly changes. Use the raw beam-accurate writes.
-        frame_render_events
-    } else if frame_cpu_copper_palette_events.is_empty() && primary_buffer_carries_forward {
-        current_cpu_copper_palette_events.extend(
-            current_render_events
-                .iter()
-                .copied()
-                .filter(is_cpu_copper_irq_palette_event),
-        );
-        if !current_cpu_copper_palette_events.is_empty() {
-            merged_render_events.extend_from_slice(frame_render_events);
-            merged_render_events.extend_from_slice(&current_cpu_copper_palette_events);
-            merged_render_events.sort_by_key(|event| (event.vpos, event.hpos));
-            merged_render_events.as_slice()
-        } else {
-            frame_render_events
-        }
-    } else {
-        frame_render_events
-    };
-    if beam_bottom_palette_valid {
-        state.palette = if primary_buffer_carries_forward {
-            input.top_palette_end
-        } else {
-            beam_top_palette
-        };
-    }
+    // The frame opens with Denise's palette as it stood at the wrap
+    // (`render_base`), and every COLORxx write of the frame, CPU or Copper,
+    // is replayed at the beam slot where it landed. Nothing is carried in
+    // from other frames: a palette stays what the last write left it.
+    let render_events = input.frame_render_events.as_slice();
     let frame_start_bplpt = state.bplpt;
     let frame_start_bpldat = state.bpldat;
     let frame_start_control = ControlState::from_render_state(&state);
@@ -6688,9 +6373,6 @@ fn render_from_input_with_scratch(
     scratch.base_controls = base_controls;
     scratch.control_segments = control_segments;
     scratch.manual_bpl_segments = manual_bpl_segments;
-    scratch.frame_cpu_copper_palette_events = frame_cpu_copper_palette_events;
-    scratch.current_cpu_copper_palette_events = current_cpu_copper_palette_events;
-    scratch.merged_render_events = merged_render_events;
     scratch.playfield_mask = playfield_mask;
     scratch.sprite_subpixels = sprite_subpixels;
     scratch.collision_pixels = collision_pixels;
