@@ -243,6 +243,13 @@ impl LiveFieldCache {
     }
 }
 
+/// Render inputs recycled between the bus and a video-slot device. Each
+/// one is handed over as a `Box` ([`VideoSlotDevice::field_render_input`]),
+/// possibly to the device's own thread, so the pool keeps the boxes rather
+/// than moving the bundles in and out of fresh allocations.
+#[allow(clippy::vec_box)]
+pub type RenderInputPool = Vec<Box<crate::video::bitplane::RenderInput>>;
+
 pub trait VideoSlotDevice: Send {
     /// Short name for logs and the UI.
     fn name(&self) -> &'static str;
@@ -280,11 +287,7 @@ pub trait VideoSlotDevice: Send {
 
     /// Render inputs the device is done with, moved into `pool` for the
     /// bus to refill.
-    fn take_spent_render_inputs(
-        &mut self,
-        _pool: &mut Vec<Box<crate::video::bitplane::RenderInput>>,
-    ) {
-    }
+    fn take_spent_render_inputs(&mut self, _pool: &mut RenderInputPool) {}
 
     /// Drive the parallel data pins for one guest read of `$BFE101`.
     /// `Some(byte)` replaces what the guest reads (before the parallel-port

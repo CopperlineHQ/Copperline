@@ -415,7 +415,6 @@ pub(super) fn maybe_log_manual_sprite_intervals(
 fn manual_sprite_source_name(source: BeamWriteSource) -> &'static str {
     match source {
         BeamWriteSource::Cpu => "cpu",
-        BeamWriteSource::CpuCopperIrq => "cpu_copper_irq",
         BeamWriteSource::Copper => "copper",
     }
 }

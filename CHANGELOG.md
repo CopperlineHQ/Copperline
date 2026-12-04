@@ -141,6 +141,19 @@ for the earlier release notes.
   AGA's levels did this (#1024). Hi-res and super-hi-res keep their
   current placement until their timing is measured.
 
+- Planet Rocklobster by Oxyron no longer flickers in its logo-and-cubes
+  part, where every other frame lost the logo and recoloured the lower
+  cube. Each frame now starts with the palette as the last write left it,
+  and every colour register write, from the CPU or the Copper, shows from
+  the beam position where it landed. Copperline instead remembered a set of
+  colours a Copper interrupt handler had written low on the screen and
+  painted them over the bottom of every later frame that wrote no colours
+  of its own, long after the program had moved on. The same bookkeeping
+  also pulled colours written below the picture up over the whole frame, a
+  frame early: DESiRE's Inside the Machine now fades out on the frame the
+  monitor would show it
+  ([#1039](https://github.com/CopperlineHQ/Copperline/issues/1039)).
+
 ## 1.3.0 - 2026-11-28
 
 ### Added
