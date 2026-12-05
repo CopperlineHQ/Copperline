@@ -74,6 +74,13 @@ for the earlier release notes.
   time it was saved. `tools/pgo-build.sh` makes the same build from source
   (docs/guide/getting-started.md, "Profile-guided builds"). The libretro
   cores and the Homebrew formula are built as before.
+- The Homebrew formula installs `copperline`, `copperline-ctl` and
+  `copperline-import-uae`, the programs every other package ships, and no
+  longer builds `flyerclip`, `flyer-convert` or `copperline-net-helper`.
+  Each release binary is linked with whole-program optimisation, which
+  takes a lot of memory and time; the extra three made a source install
+  take over an hour on GitHub's 7 GB macOS runner. The Flyer clip tools
+  still come with a source build (docs/guide/getting-started.md).
 
 ### Fixed
 

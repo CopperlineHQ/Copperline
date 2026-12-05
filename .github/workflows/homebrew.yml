@@ -25,7 +25,11 @@ jobs:
   audit:
     name: Style and audit
     runs-on: macos-latest
-    timeout-minutes: 60
+    # The install step is an uncached fat-LTO release build of three
+    # binaries on a 7 GB runner: the macOS disk image's slice of the same
+    # three takes 35 to 55 minutes there even with a warm crate cache, and
+    # Homebrew's build starts cold.
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v7
       # Pinned to a commit: the action has no release tags.

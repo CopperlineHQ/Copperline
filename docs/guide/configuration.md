@@ -1170,8 +1170,8 @@ it starts with, and its Alt-F keys from `REXX:CG`), `Assign HIIP:
 Toaster:Programs/Hiip_Support` (the image loaders and savers) and, for
 ToasterPaint and older CG pages, `Assign ToasterFonts: Toaster:PSFonts`.
 
-**Flyer clips.** The `flyerclip` program (built from source and Homebrew
-with Copperline) converts
+**Flyer clips.** The `flyerclip` program (built with Copperline from
+source) converts
 between video files and NewTek Video Flyer clips, the Flyer's own format:
 VTASC-coded NTSC composite fields and 16-bit stereo sound
 (`crates/flyerclip`, transcribed from NewTek's Flyer sources; the format is
@@ -1193,8 +1193,8 @@ with 3:2 pulldown, 60 frame video keeps every frame), and the four fields
 of each colour frame take the lines of four pictures in turn. The sound is
 resampled to the Flyer's 44.056 kHz.
 
-**The clip converter.** `flyer-convert` (built from source and Homebrew with
-Copperline; invoked standalone as `flyer-convert [--media DIR] [FILE|FOLDER...]`)
+**The clip converter.** `flyer-convert` (built with Copperline from source;
+invoked standalone as `flyer-convert [--media DIR] [FILE|FOLDER...]`)
 is the same conversion in a window of its own, drawn in the Toaster's style. With a
 Flyer fitted, a windowed Copperline starts it beside the machine, pointed
 at `media` (`converter = false` stops that); it runs on its own, can stay
