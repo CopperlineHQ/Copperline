@@ -18,7 +18,9 @@ for the earlier release notes.
   breaks up the phosphors, and bright areas glow. It draws the same tube
   face as **CRT (1084)**, so both monitor bezels fit it. Pick it from
   *Video Settings -> CRT Shader* or the launcher's *CRT shader* row (see
-  docs/guide/configuration.md).
+  docs/guide/configuration.md). `tools/publish-web` accepts `tv` in a
+  shared game manifest, and custom WGSL shaders now get the picture's
+  width in hi-res pixels in `params2.y`.
 
 - Dragging a file over the emulator window now splits the display into two
   drop zones and lights the one under the pointer (#1033). **Insert disk**

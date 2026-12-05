@@ -174,6 +174,10 @@ class Manifest(unittest.TestCase):
 
     def test_display_and_features(self):
         self.reject(MANIFEST + '\n[display]\nshader = "plasma"\n', "shader must be one of")
+        for shader in ("none", "scanlines", "mask", "crt", "tv"):
+            with self.subTest(shader=shader):
+                manifest = manifest_dict(MANIFEST + f'\n[display]\nshader = "{shader}"\n')
+                self.assertEqual(manifest["display"]["shader"], shader)
         self.reject(MANIFEST + '\n[display]\nbezel = "wood"\n', "bezel must be one of")
         self.reject(MANIFEST + '\n[display]\nfullscreen = "yes"\n', "fullscreen must be")
         self.reject(MANIFEST + '\n[features]\nsave_states = 1\n', "save_states must be")

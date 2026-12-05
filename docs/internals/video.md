@@ -2008,11 +2008,16 @@ pixels, the 3 MHz and 1 MHz of a set's luma path and decoder), on the
 gamma-encoded signal rather than on light. The taps are a hi-res pixel
 apart whatever the texture resolution: the presentation texture is
 supersampled on high-density screens, so `uniforms_for` is told the canvas
-width in hi-res pixels and passes it in `params2.y`, a lane only this
-preset reads (`uniforms_for_rect` passes the crop's width). The
-scanline beam is a Gaussian per channel whose spread grows with that
-channel's drive, divided by its own area so widening moves light rather
-than adding it; a slot mask replaces the grille. Halation adds 7% of a
+width in hi-res pixels and passes it in `params2.y` (`uniforms_for_rect`
+passes the crop's width). Every shader gets that lane, a custom one
+included, so a copy of `tv.wgsl` keeps its scale. The scanline beam is a
+unit-area Gaussian per channel whose spread grows with that channel's
+drive, so widening moves light rather than adding it. It is averaged over
+the fragment's height (a difference of error functions per line) rather
+than read at the fragment centre: point-sampled, a spot that narrow beats
+against the pixel rows once a row covers most of a line, painting wide
+bands over a flat field, while the average fades to the flat line mean
+as a row reaches a whole line. A slot mask replaces the grille. Halation adds 7% of a
 Gaussian-weighted 16-tap golden-angle disc around the fragment, turned per
 pixel by interleaved gradient noise so the few taps leave grain rather
 than ghost copies of a bright edge.

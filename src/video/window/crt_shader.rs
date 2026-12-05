@@ -602,18 +602,18 @@ pub(super) fn uniforms_for(
             display_fraction(texture_extent.1 as f32),
         ],
         params: [strength, scanlines, mask, curvature],
-        params2: look_params2(kind, vignette, canvas_columns as f32),
+        params2: look_params2(vignette, canvas_columns as f32),
     };
     (uniforms, viewport)
 }
 
-/// `params2` for a preset: the vignette, and for the TV preset alone the
-/// hi-res pixels the source rect spans, which scale its composite blur and
-/// halation to the Amiga's pixels whatever the texture resolution. Every
-/// other preset leaves the reserved lanes zero, as a custom shader sees
-/// them.
-fn look_params2(kind: ShaderKind, vignette: f32, columns: f32) -> [f32; 4] {
-    let columns = if kind == ShaderKind::Tv { columns } else { 0.0 };
+/// `params2`: the preset's vignette, then the hi-res pixels the source
+/// rect spans. The column count is frame geometry, like `size`, so every
+/// shader gets it, a custom one included: the TV preset scales its
+/// composite blur and halation by it, which the texture's own texel count
+/// cannot give on a high-density screen, and a copy of it loaded as a
+/// custom shader must keep that scale.
+fn look_params2(vignette: f32, columns: f32) -> [f32; 4] {
     [vignette, columns, 0.0, 0.0]
 }
 
@@ -675,7 +675,7 @@ pub(super) fn uniforms_for_rect(
             sh as f32 * texture_extent.1 as f32 / ch,
         ],
         params: [strength, scanlines, mask, curvature],
-        params2: look_params2(kind, vignette, sw as f32),
+        params2: look_params2(vignette, sw as f32),
     };
     (uniforms, viewport)
 }
@@ -987,28 +987,29 @@ fn fs_main() -> @location(0) vec4<f32> {
             )
             .0
         };
+        // Every shader is told the canvas width in hi-res pixels.
         let scan = get(ShaderKind::Scanlines);
         assert_eq!(scan.params, [0.5, 537.0, 0.0, 0.0]);
-        assert_eq!(scan.params2, [0.0; 4]);
+        assert_eq!(scan.params2, [0.0, 716.0, 0.0, 0.0]);
 
         let mask = get(ShaderKind::Mask);
         assert_eq!(mask.params, [0.5, 537.0, 2.0, 0.0]);
-        assert_eq!(mask.params2, [0.0; 4]);
+        assert_eq!(mask.params2, [0.0, 716.0, 0.0, 0.0]);
 
         let crt = get(ShaderKind::Crt);
         assert_eq!(crt.params, [0.5, 537.0, 1.0, 0.30]);
-        assert_eq!(crt.params2, [0.15, 0.0, 0.0, 0.0]);
+        assert_eq!(crt.params2, [0.15, 716.0, 0.0, 0.0]);
 
-        // The TV preset draws the CRT preset's face, and alone is told the
-        // canvas width in hi-res pixels.
+        // The TV preset draws the CRT preset's face.
         let tv = get(ShaderKind::Tv);
         assert_eq!(tv.params, [0.5, 537.0, 3.0, 0.30]);
         assert_eq!(tv.params2, [0.22, 716.0, 0.0, 0.0]);
 
         let custom = get(ShaderKind::Custom);
         assert_eq!(custom.params, [0.5, 537.0, 0.0, 0.0]);
-        assert_eq!(custom.params2, [0.0; 4]);
-        // The frame geometry a user shader still needs is filled in.
+        // The frame geometry a user shader still needs is filled in: the
+        // look lanes are zero, the canvas width is not.
+        assert_eq!(custom.params2, [0.0, 716.0, 0.0, 0.0]);
         assert_eq!(custom.src_rect, scan.src_rect);
         assert_eq!(custom.size, scan.size);
     }
@@ -1861,6 +1862,94 @@ fn fs_main() -> @location(0) vec4<f32> {
             near > far + 0.003,
             "the black beside a bright block should glow: {near:.4} near vs {far:.4} far"
         );
+    }
+
+    /// The beam is averaged over each pixel row, not read at its centre.
+    /// Point-sampled, a window near one pixel row per line beats against
+    /// the raster: at exactly one row per line every sample lands on a
+    /// beam centre, and a line fewer drifts the samples into the gaps and
+    /// back, painting bands over a flat field. Averaged, both are flat at
+    /// the line mean, so the two renders match row for row. The slot mask,
+    /// vignette and halation are the same in both and cancel.
+    #[test]
+    fn the_tv_beam_does_not_band_near_one_row_per_line() {
+        let Some(gpu) = gpu() else {
+            return;
+        };
+        let (device, queue) = (gpu.device(), gpu.queue());
+        let mut shader = CrtShader::new(device, FORMAT);
+        let src = grey_source(device, queue);
+        let rows_of = |shader: &mut CrtShader, lines: u32| {
+            let frame = render_preset(
+                device,
+                queue,
+                shader,
+                &src,
+                ShaderKind::Tv,
+                1.0,
+                lines as f32,
+                1,
+            );
+            assert_eq!(frame.rows, DISPLAY_ROWS);
+            (8..DISPLAY_ROWS - 8)
+                .map(|y| {
+                    let c = frame.linear_mean(8..TEX - 8, y..y + 1);
+                    0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+                })
+                .collect::<Vec<f32>>()
+        };
+        let on_pitch = rows_of(&mut shader, DISPLAY_ROWS);
+        let off_pitch = rows_of(&mut shader, DISPLAY_ROWS - 1);
+        for (i, (a, b)) in on_pitch.iter().zip(&off_pitch).enumerate() {
+            let ratio = a / b;
+            assert!(
+                (ratio - 1.0).abs() < 0.03,
+                "row {}: one row per line gave {a:.4}, a line fewer {b:.4}",
+                i + 8
+            );
+        }
+    }
+
+    /// The composite taps and the halo are measured in hi-res pixels,
+    /// which every shader is told in `params2.y`. A copy of `tv.wgsl`
+    /// loaded as a custom shader, as the configuration guide suggests,
+    /// keeps the built-in preset's scale: a one-pixel bright stripe comes
+    /// out as bright either way, not smeared across the picture. Measured
+    /// near the centre, where the custom copy's missing vignette and
+    /// curvature make no difference.
+    #[test]
+    fn a_copy_of_the_tv_preset_keeps_its_scale_as_a_custom_shader() {
+        let Some(gpu) = gpu() else {
+            return;
+        };
+        let (device, queue) = (gpu.device(), gpu.queue());
+        let mut shader = CrtShader::new(device, FORMAT);
+        let dir = temp_dir("tv-custom");
+        let copy = dir.join("tv.wgsl");
+        std::fs::write(&copy, TV_WGSL).expect("write");
+        shader
+            .load_custom(device, FORMAT, &copy)
+            .expect("the TV preset must load as a custom shader");
+        let src = pattern_source(device, queue, |x, _| {
+            if x == TEX / 2 {
+                [255, 255, 255, 255]
+            } else {
+                [0, 0, 0, 255]
+            }
+        });
+        let stripe = |shader: &mut CrtShader, kind: ShaderKind| {
+            let frame = render_preset(device, queue, shader, &src, kind, 1.0, 16.0, 3);
+            let x = TEX / 2 * 3;
+            frame.linear_mean(x..x + 3, 54..90)[1]
+        };
+        let preset = stripe(&mut shader, ShaderKind::Tv);
+        let custom = stripe(&mut shader, ShaderKind::Custom);
+        assert!(preset > 0.2, "the stripe vanished: {preset:.4}");
+        assert!(
+            (custom / preset - 1.0).abs() < 0.05,
+            "the custom copy drew the stripe at {custom:.4}, the preset at {preset:.4}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// `pixels` recreates its backing texture whenever the buffer is

@@ -1880,7 +1880,8 @@ struct CrtUniforms {
     // x: strength, 0 (no-op) to 1 (full). y: scanline count across the
     // display height. zw: preset-internal, do not rely on them.
     params: vec4<f32>,
-    // Preset-internal and reserved; zero for a custom shader.
+    // y: hi-res pixels across the display rect. x and zw: preset-internal
+    // and reserved, zero for a custom shader.
     params2: vec4<f32>,
 };
 
@@ -1941,9 +1942,14 @@ Notes:
   half-texel inset is what keeps the status bar's separator hairline out of
   the bottom of a magnified picture.
 - Of the uniforms, a custom shader can count on `src_rect`, `size`,
-  `params.x` (strength) and `params.y` (scanline count). `params.z`,
-  `params.w` and `params2` carry the built-in presets' own look parameters,
-  are zero for a custom shader, and are reserved for future use.
+  `params.x` (strength), `params.y` (scanline count) and `params2.y` (the
+  picture's width in hi-res pixels, which `size.z` is not on a
+  high-density screen, where the window supersamples the texture).
+  `params.z`, `params.w`, `params2.x` and `params2.zw` carry the built-in
+  presets' own look parameters, are zero for a custom shader, and are
+  reserved for future use. A copy of `crt.wgsl` or `tv.wgsl` therefore
+  draws a flat face with no corner falloff; write the curvature and
+  vignette into the copy as constants to keep them.
 - Making strength `0.0` a visual no-op is a convention, not something the
   loader enforces, but the *Shader strength* control and
   `COPPERLINE_SHADER_STRENGTH` are only useful if you honour it.

@@ -29,8 +29,8 @@ struct CrtUniforms {
     // y: scanline count across the display height.
     // z: mask kind. w: curvature.
     params: vec4<f32>,
-    // x: vignette, 0 to 1. y: hi-res pixels across the display rect
-    // (TV preset). zw: reserved. All zero for a custom shader.
+    // x: vignette, 0 to 1, zero for a custom shader. y: hi-res pixels
+    // across the display rect, for every shader. zw: reserved.
     params2: vec4<f32>,
 };
 
@@ -75,7 +75,7 @@ fn sample_display(uv: vec2<f32>) -> vec4<f32> {
 // --- end shared contract ---
 
 const TAU: f32 = 6.283185307179586;
-const SQRT_TAU: f32 = 2.5066282746310002;
+const SQRT_2: f32 = 1.4142135623730951;
 const GOLDEN_ANGLE: f32 = 2.399963229728653;
 
 // Composite video. The set has to pull luma and chroma apart again from
@@ -101,9 +101,9 @@ const VIDEO_GAMMA: f32 = 2.2;
 // and bright lines swell until they all but meet -- the scanlines of a
 // domestic set come and go with the picture. Each gun drives its own
 // beam, so the spread follows each channel. The spot carries constant
-// energy (it is divided by its own area, sigma sqrt(2 pi) of a line), so
-// widening redistributes light along the line pitch rather than adding
-// any: on average a line is as bright as its signal, thin or swollen.
+// energy (each line's Gaussian has unit area), so widening redistributes
+// light along the line pitch rather than adding any: on average a line is
+// as bright as its signal, thin or swollen.
 const BEAM_DIM: f32 = 0.20;
 const BEAM_BRIGHT: f32 = 0.42;
 
@@ -148,6 +148,37 @@ fn warp(uv: vec2<f32>, k: f32, aspect: f32) -> vec2<f32> {
     let bowed = c * (1.0 + k * r2 * 0.25);
     let m = vec2<f32>(1.0 + k * 0.25, 1.0 + k * 0.25 * aspect * aspect);
     return (bowed / m) * 0.5 + vec2<f32>(0.5);
+}
+
+// The Gauss error function, which WGSL lacks: Abramowitz and Stegun
+// 7.1.26, within 1.5e-7 of the true value.
+fn erf3(x: vec3<f32>) -> vec3<f32> {
+    let a = abs(x);
+    let t = vec3<f32>(1.0) / (vec3<f32>(1.0) + 0.3275911 * a);
+    let poly = t * (0.254829592 + t * (-0.284496736 + t * (1.421413741
+        + t * (-1.453152027 + t * 1.061405429))));
+    return sign(x) * (vec3<f32>(1.0) - poly * exp(-a * a));
+}
+
+// The beam profile averaged over a fragment's height, not read at its
+// centre. `t` is the fragment centre in lines, with line centres on whole
+// numbers; `foot` is the fragment's height in lines. A spot this narrow,
+// point-sampled, aliases once a pixel row covers most of a line: the
+// samples drift from beam centres to the gaps between them and back down
+// the screen, painting wide bands over a flat picture. Each line's unit
+// Gaussian averaged over the row is a difference of two error functions,
+// summed over the lines near enough to reach it. Once a row spans a whole
+// line the average is the line pitch's mean, flat, which is what a pixel
+// that size shows; magnified, it tends to the point sample.
+fn beam_profile(t: f32, foot: f32, sigma: vec3<f32>) -> vec3<f32> {
+    let e = t - round(t);
+    let k = vec3<f32>(1.0) / (sigma * SQRT_2);
+    var sum = vec3<f32>(0.0);
+    for (var j = -2; j <= 2; j++) {
+        let c = e - f32(j);
+        sum += erf3((c + 0.5 * foot) * k) - erf3((c - 0.5 * foot) * k);
+    }
+    return sum * (0.5 / foot);
 }
 
 fn to_video(light: vec3<f32>) -> vec3<f32> {
@@ -235,15 +266,16 @@ fn fs_main(in: VOut) -> @location(0) vec4<f32> {
     let video = composite(uv);
     let picture = mix(base.rgb, to_light(video), strength);
 
-    // Scanlines follow the raster. d is the distance to the nearest line
-    // centre, in lines; the next line over is 1 - d away, and its beam
-    // reaches into this gap as well. Both carry this fragment's colour.
+    // Scanlines follow the raster. t counts lines down the display, with
+    // their centres on whole numbers, and foot is one physical pixel row
+    // in lines; a pixel row taller than a line averages a whole one. The
+    // lines either side reach into this gap too, and every one carries
+    // this fragment's colour.
     let lines = max(u.params.y, 1.0);
-    let d = abs(fract(uv.y * lines) - 0.5);
+    let t = uv.y * lines - 0.5;
+    let foot = clamp(lines / max(u.size.y, 1.0), 1e-3, 1.0);
     let sigma = mix(vec3<f32>(BEAM_DIM), vec3<f32>(BEAM_BRIGHT), clamp(video, vec3<f32>(0.0), vec3<f32>(1.0)));
-    let spread = 2.0 * sigma * sigma;
-    let beam = (exp(-vec3<f32>(d * d) / spread) + exp(-vec3<f32>((1.0 - d) * (1.0 - d)) / spread))
-        / (sigma * SQRT_TAU);
+    let beam = beam_profile(t, foot, sigma);
 
     let px = uv * u.size.xy;
     let col = i32(floor(px.x));
