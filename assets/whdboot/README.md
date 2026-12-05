@@ -10,10 +10,12 @@ WHDLoad boot (`--whdload`, `[whdload]` in the configuration,
   is distributed free of charge from whdload.de. Copperline redistributes
   the archive unmodified and extracts only `WHDLoad/C/WHDLoad` into the
   staged boot volume.
-- `skick346.lha` -- the Soft-Kicker package by Toni Wilen, from Aminet
-  (<https://aminet.net/util/boot/skick346.lha>), whose `Kickstarts/*.RTB`
-  relocation tables accompany the raw Kickstart images WHDLoad loads into
-  expansion memory.
+- `skick346.lha` -- SKick 3.46 by Pavel Troller, maintained by
+  Jean-François Fabre since version 3.44. The original distribution is
+  available from [Aminet](https://aminet.net/package/util/boot/skick346).
+  Copperline hosts the [unchanged archive](https://copperline.dev/assets/third-party/skick/3.46/skick346.lha).
+  Its `Kickstarts/*.RTB` relocation tables accompany the raw Kickstart
+  images WHDLoad loads into expansion memory.
 
 The archives themselves are not committed (this README is); they are
 fetched with pinned checksums by `tools/fetch-whdload.sh` for development
