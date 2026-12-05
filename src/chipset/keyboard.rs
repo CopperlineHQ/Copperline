@@ -946,6 +946,40 @@ mod tests {
     }
 
     #[test]
+    fn polled_sdr_only_shows_whole_bytes() {
+        // Software that polls SDR instead of waiting for the SP interrupt
+        // (a bootblock menu reading F-keys straight from $BFEC01) sees
+        // only whole bytes. Releasing F5 shifts $56 in behind its $57
+        // press code; a visible shifter would read $5D (F2's press code)
+        // two bits in.
+        let mut cia = unmasked_cia();
+        let mut mcu = idle_mcu(&mut cia);
+        let press = encode_keyboard_byte(0x54, true);
+        let release = encode_keyboard_byte(0x54, false);
+        assert_eq!((press, release), (0x57, 0x56));
+        mcu.key_transition(0x54, true);
+        assert!((mcu.tick(2 * BYTE_CCK, &mut cia) | cia.settle_irq_pin()));
+        assert_eq!(cia.read(REG_SDR), press);
+        cia.read(REG_ICR);
+        handshake(&mut mcu, &mut cia, HANDSHAKE_MIN_CCK as u32);
+
+        mcu.key_transition(0x54, false);
+        let mut reads = Vec::new();
+        for _ in 0..1000 {
+            let irq = mcu.tick(BIT_CCK / 4, &mut cia) | cia.settle_irq_pin();
+            reads.push(cia.read(REG_SDR));
+            if irq {
+                break;
+            }
+        }
+        assert_eq!(reads.last(), Some(&release), "release never arrived");
+        assert!(
+            reads.iter().all(|&sdr| sdr == press || sdr == release),
+            "partial byte visible in SDR: {reads:02x?}"
+        );
+    }
+
+    #[test]
     fn one_large_tick_spans_a_whole_byte() {
         let mut cia = unmasked_cia();
         let mut mcu = idle_mcu(&mut cia);
