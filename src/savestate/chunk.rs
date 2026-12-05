@@ -86,6 +86,9 @@ pub(crate) struct ChunkSpec {
 //     states simply lack it.
 //   CIAA, CIAB v2: corrected pulse-output semantics. v1 payloads are
 //     upgraded by `migrate_cia_pulse_v1`.
+//   CIAA, CIAB v3: the serial input shift register (`sdr_shift_in`) is
+//     separate from SDR, which now holds only complete bytes. v2 payloads
+//     are upgraded by `migrate_cia_sdr_v2`.
 //   BROM v1: the identities of the built-in board firmware the machine
 //     maps (`board_rom`), added after DCAC (additive: a state without it
 //     loads unchecked, with a warning).
@@ -146,8 +149,8 @@ pub(crate) const BROM: ChunkSpec = ChunkSpec {
     required: false,
 };
 pub(crate) const MEM: ChunkSpec = bus(b"MEM ", 1, "memory", &["mem", "ram_init"], true);
-pub(crate) const CIAA: ChunkSpec = bus(b"CIAA", 2, "CIA-A", &["cia_a"], true);
-pub(crate) const CIAB: ChunkSpec = bus(b"CIAB", 2, "CIA-B", &["cia_b"], true);
+pub(crate) const CIAA: ChunkSpec = bus(b"CIAA", 3, "CIA-A", &["cia_a"], true);
+pub(crate) const CIAB: ChunkSpec = bus(b"CIAB", 3, "CIA-B", &["cia_b"], true);
 pub(crate) const PAUL: ChunkSpec = bus(b"PAUL", 1, "Paula", &["paula"], true);
 pub(crate) const AGNS: ChunkSpec = bus(b"AGNS", 1, "Agnus", &["agnus"], true);
 pub(crate) const COPR: ChunkSpec = bus(b"COPR", 1, "Copper", &["copper"], true);
@@ -715,7 +718,46 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         from: 1,
         apply: migrate_cia_pulse_v1,
     },
+    Migration {
+        tag: CIAA.tag,
+        from: 2,
+        apply: migrate_cia_sdr_v2,
+    },
+    Migration {
+        tag: CIAB.tag,
+        from: 2,
+        apply: migrate_cia_sdr_v2,
+    },
 ];
+
+/// Split a v2 SDR into SDR and the input shift register. Version 2
+/// shifted serial input straight into SDR, so mid-byte it holds the bits
+/// received so far, under the low bits of the previous byte; the high bits
+/// of that byte are already gone and cannot be rebuilt. The bits move to
+/// the shift register, so the byte completes as it would have, and SDR
+/// keeps the saved value, which software could already read at the save
+/// point, until the eighth edge loads the whole byte. Between bytes the
+/// shift register's contents are shifted out before the next byte
+/// completes, so copying SDR there is harmless.
+fn migrate_cia_sdr_v2(value: &mut rmpv::Value) -> Result<()> {
+    let rmpv::Value::Map(entries) = value else {
+        bail!("CIA v2 payload is not a map")
+    };
+    if let Some((_, cia)) = entries
+        .iter_mut()
+        .find(|(k, _)| matches!(k.as_str(), Some("cia_a" | "cia_b")))
+    {
+        return migrate_cia_sdr_v2(cia);
+    }
+    let sdr = entries
+        .iter()
+        .find(|(k, _)| k.as_str() == Some("sdr"))
+        .and_then(|(_, v)| v.as_u64())
+        .context("CIA v2 sdr missing")?;
+    entries.retain(|(k, _)| k.as_str() != Some("sdr_shift_in"));
+    entries.push(("sdr_shift_in".into(), sdr.into()));
+    Ok(())
+}
 
 /// Preserve the saved physical PB level on load. Version 1 stored the
 /// active-low pulse in output_high; version 2 has a separate active-high mux.
@@ -802,7 +844,72 @@ pub(crate) fn upgrade(
 #[cfg(test)]
 mod cia_migration_tests {
     use super::*;
-    use crate::chipset::cia::{Cia, Which, REG_CRA, REG_CRB};
+    use crate::chipset::cia::{Cia, Which, REG_CRA, REG_CRB, REG_SDR};
+
+    /// Encode `cia` as a Bus chunk payload, letting `edit` turn the device
+    /// map into an older version's shape first.
+    fn old_payload(
+        cia: &Cia,
+        which: Which,
+        edit: impl FnOnce(&mut Vec<(rmpv::Value, rmpv::Value)>),
+    ) -> Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        encode(cia, &mut bytes)?;
+        let mut value = rmpv::decode::read_value(&mut bytes.as_slice())?;
+        let rmpv::Value::Map(ref mut entries) = value else {
+            unreachable!()
+        };
+        edit(entries);
+        let field = if which == Which::A { "cia_a" } else { "cia_b" };
+        let mut old = Vec::new();
+        rmpv::encode::write_value(&mut old, &rmpv::Value::Map(vec![(field.into(), value)]))?;
+        Ok(old)
+    }
+
+    /// Decode the device out of an upgraded Bus chunk payload.
+    fn restore(payload: &[u8]) -> Result<Cia> {
+        let wrapped = rmpv::decode::read_value(&mut &payload[..])?;
+        let rmpv::Value::Map(entries) = wrapped else {
+            unreachable!()
+        };
+        let mut device = Vec::new();
+        rmpv::encode::write_value(&mut device, &entries[0].1)?;
+        decode(&device)
+    }
+
+    #[test]
+    fn cia_v2_mid_byte_serial_input_completes_the_byte() -> Result<()> {
+        // A v2 state saved two CNT edges into $56, behind a complete $57,
+        // holds ($57 << 2) | %01 = $5D in SDR and has no shift register.
+        for which in [Which::A, Which::B] {
+            let mut cia = Cia::new(which);
+            for i in (0..8).rev() {
+                cia.shift_sdr_input_bit(0x57 >> i & 1 != 0);
+            }
+            for i in [7, 6] {
+                cia.shift_sdr_input_bit(0x56 >> i & 1 != 0);
+            }
+            let old = old_payload(&cia, which, |entries| {
+                entries.retain(|(k, _)| k.as_str() != Some("sdr_shift_in"));
+                entries
+                    .iter_mut()
+                    .find(|(k, _)| k.as_str() == Some("sdr"))
+                    .unwrap()
+                    .1 = 0x5Du8.into();
+            })?;
+            let spec = if which == Which::A { &CIAA } else { &CIAB };
+            let mut restored = restore(&upgrade(spec, 2, old, MIGRATIONS)?)?;
+            // SDR shows the saved value until the byte completes, never a
+            // new partial byte, then the whole byte.
+            for i in (1..6).rev() {
+                restored.shift_sdr_input_bit(0x56 >> i & 1 != 0);
+                assert_eq!(restored.read(REG_SDR), 0x5D);
+            }
+            restored.shift_sdr_input_bit(false);
+            assert_eq!(restored.read(REG_SDR), 0x56);
+        }
+        Ok(())
+    }
 
     #[test]
     fn cia_v1_pulse_migration_preserves_saved_pin_then_expires() -> Result<()> {

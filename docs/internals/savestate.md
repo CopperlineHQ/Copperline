@@ -519,7 +519,8 @@ Three things are versioned, at three rates:
   reordered fields, and widened integers. Unknown chunks are skipped, so a
   build may add a chunk without invalidating its states for older builds.
 
-The CIA-A, CIA-B and ZORR chunks are version 2. Loading a version 1
+The CIA-A and CIA-B chunks are version 3 and the ZORR chunk is version 2.
+Loading a version 1
 ZORR chunk selects the earlier machine without expansion arbitration.
 An older CPU chunk without a 68040/68060 ATC field starts with an empty
 translation cache.
@@ -529,7 +530,16 @@ level on load, then lets an inherited high expire on the next E edge under
 the corrected output model. Toggle output latches retain their saved values.
 States saved by intermediate, unreleased timing prototypes at CIA version 1
 cannot be distinguished from released version-1 states; recreate those
-investigation checkpoints. `chunk::MIGRATIONS` registers both CIA upgrades.
+investigation checkpoints.
+The version 3 CIA migration splits the serial input shift register out of
+SDR. Version 2 shifted input bits straight into SDR, so a state saved
+mid-byte holds the bits received so far under the low bits of the previous
+byte, whose high bits are lost. The migration moves the saved value into
+the shift register, so the byte completes as it would have, and leaves SDR
+showing the saved value until the eighth edge loads the whole byte. A guest
+polling SDR therefore sees nothing it could not already read at the save
+point. `chunk::MIGRATIONS` registers the CIA upgrades from both earlier
+versions.
 
 The rule for a change to a serialized struct is therefore:
 

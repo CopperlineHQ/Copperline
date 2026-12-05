@@ -99,11 +99,10 @@ pub struct Cia {
     /// Input shift register behind SDR. In input mode the SP bits shift
     /// in here on CNT rising edges, and only the completed byte is
     /// copied to SDR on the eighth edge, so a read of SDR mid-byte still
-    /// returns the previous byte. `None` in states saved before the
-    /// register was modelled, when SDR itself held the bits shifted so
-    /// far; the next edge picks those up from SDR.
-    #[serde(default)]
-    sdr_shift_in: Option<u8>,
+    /// returns the previous byte. Added in CIA chunk v3; v2 states held
+    /// the bits shifted so far in SDR, and `migrate_cia_sdr_v2` moves
+    /// them here.
+    sdr_shift_in: u8,
     sdr_out: Option<u8>,
     /// One pending output byte; active SDR writes do not restart the shifter.
     #[serde(default)]
@@ -272,7 +271,7 @@ impl Cia {
             icr_read_race: false,
             icr_mask: 0,
             sdr: 0,
-            sdr_shift_in: Some(0),
+            sdr_shift_in: 0,
             sdr_out: None,
             sdr_pending: None,
             sdr_shift_count: 0,
@@ -1440,8 +1439,8 @@ impl Cia {
         if self.regs[REG_CRA] & CRA_SPMODE != 0 {
             return false;
         }
-        let shifted = (self.sdr_shift_in.unwrap_or(self.sdr) << 1) | u8::from(bit);
-        self.sdr_shift_in = Some(shifted);
+        let shifted = (self.sdr_shift_in << 1) | u8::from(bit);
+        self.sdr_shift_in = shifted;
         self.sdr_shift_count = self.sdr_shift_count.saturating_add(1);
         if self.sdr_shift_count < 8 {
             return false;
@@ -2245,22 +2244,6 @@ mod tests {
         let reads = shift_in_byte(&mut cia, 0x56);
         assert_eq!(reads[..7], [0x57; 7], "partial byte visible in SDR");
         assert_eq!(reads[7], 0x56);
-    }
-
-    #[test]
-    fn state_saved_mid_byte_before_the_shift_register_completes_the_byte() {
-        // States from before the input shift register was modelled hold
-        // the bits shifted so far in SDR; the rest of the byte follows them.
-        let mut cia = Cia::new(Which::A);
-        cia.sdr_shift_in = None;
-        cia.sdr = 0b101;
-        cia.sdr_shift_count = 3;
-        for bit in [false, false, true, false, true] {
-            let _ = cia.cnt_rising_edge(bit);
-            cia.cnt_falling_edge();
-        }
-        assert_eq!(cia.read(REG_SDR), 0xA5);
-        assert_eq!(cia.sdr_shift_count, 0);
     }
 
     #[test]
