@@ -634,6 +634,27 @@ Three vertical edge cases the replay honours:
   BPLCON0/DMACON writes line by line, so only lines where bitplane DMA
   was actually enabled consume a row -- the CDTV boot screen opens its
   window at line 5 but raises BPLCON0 from 0 to 6 planes at line 24.
+  BPLxPT writes replay in the same beam order, because a reload replaces
+  the live counter and discards the rows fetched before it. Krypton Force's
+  6 Days opens its window at line 1 with BPLEN on across the frame wrap
+  and reloads the pointers at line 25; counting the 24 vertical-blank
+  lines before the reload lifted its picture 24 rows (issue #1051). On its
+  own line a write lands between its plane's fetch slots, from the slot
+  sequence the live fetch uses: a BPL1PT write past DDFSTRT but before
+  BPL1's slot (the unit's eighth cycle in lores) is still in time for the
+  whole row, one mid-row keeps the fetches after it, and the modulos are
+  added with the line's last fetch. DDFSTRT/DDFSTOP replay from the frame's
+  start too, a write reaching its own line only before that line's
+  DDFSTRT comparator fires, so a DDF rewrite after a clipped line's fetch
+  run does not move that line's slots. The DMA capture
+  (`Bus::advance_display_dma_for_clipped_rows`) and the renderer's fallback
+  replay share the rule and the slot helper
+  (`agnus::bitplane_dma_line_progress`). Tests:
+  `clipped_rows_advance_bitplane_dma_only_after_vblank_pointer_reload`,
+  `clipped_rows_render_fallback_starts_after_vblank_pointer_reload`,
+  `clipped_rows_land_pointer_write_before_plane_slot_ahead_of_the_row`,
+  `clipped_rows_land_pointer_write_between_fetch_slots_mid_row`,
+  `clipped_rows_fetch_with_the_ddf_window_active_on_their_line`.
 - DIWSTRT=0 is not a sentinel. If DIWSTOP is non-zero, the replay opens the
   display window at beam zero and clips the overscan rows/pixels that fall
   before the captured framebuffer; only DIWSTRT=DIWSTOP=0 falls back to the

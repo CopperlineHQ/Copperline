@@ -1368,13 +1368,7 @@ impl Bus {
                     // last-written latch, so software that rewrites only
                     // BPLxPTL keeps the DMA-advanced high half (a common
                     // Copper-bandwidth trick on 8-bitplane AGA screens).
-                    self.denise.bplpt[idx] = self.display_dma_bplpt[idx];
-                    if off & 2 == 0 {
-                        self.denise.set_bplpt_high(idx, val);
-                    } else {
-                        self.denise.set_bplpt_low(idx, val);
-                    }
-                    self.display_dma_bplpt[idx] = self.denise.bplpt[idx];
+                    self.merge_display_dma_bplpt_write(off & 0x01FE, val);
                     if off & 2 != 0 && crate::envcfg::flag("COPPERLINE_DIAG_BPLPT") {
                         log::info!(
                             "bplpt f={} v={} h={} src={} BPL{}PT={:#08X} cop1lc={:#08X} coppc={:#08X}",
