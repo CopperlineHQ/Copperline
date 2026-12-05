@@ -3972,6 +3972,60 @@ fn transient_debug_observers_block_runahead() {
     );
 }
 
+/// Run-ahead used to count CPU-budget quanta (shorter than a field) as
+/// frames and to restore its anchor the way a save-state load does, which
+/// blocks the field in progress. Within a few refreshes a burst ended with
+/// no completed field to present, or on the field already shown, and
+/// run-ahead turned itself off: "speculative frame was not renderable"
+/// (#1065). Every burst now looks whole fields ahead, presents each future
+/// field once and in order, and leaves run-ahead on.
+#[test]
+fn runahead_bursts_present_each_future_field_once_and_stay_enabled() {
+    for level in [1u8, 2, 4] {
+        let mut app = test_app();
+        app.emu.set_paced(true);
+        app.emu.bus_mut().set_rtc_present(false);
+        app.run_ahead_frames = level;
+        assert_eq!(app.runahead_effective_frames(), level);
+
+        let mut presented = Vec::new();
+        for pass in 0..12 {
+            match app.step_local_burst(false) {
+                Some(true) => presented.push(app.last_rendered_emulated_frame.unwrap()),
+                Some(false) => {}
+                None => panic!("level {level}: a burst left presentation to the generic renderer"),
+            }
+            assert_eq!(app.run_ahead_frames, level, "run-ahead stays enabled");
+            assert_eq!(
+                app.last_rendered_emulated_frame,
+                Some(app.emu.bus().emulated_frames() + u64::from(level)),
+                "level {level}, pass {pass}: the display is that many fields ahead of the \
+                 committed machine"
+            );
+        }
+        assert!(
+            presented.windows(2).all(|pair| pair[1] == pair[0] + 1),
+            "level {level}: each future field is presented once, in order: {presented:?}"
+        );
+    }
+}
+
+/// The committed quantum is shorter than a field, so some bursts end on the
+/// field the display already shows, and right after a reset none has
+/// completed yet. Neither is a rendering failure that should disable
+/// run-ahead; the display just keeps its image.
+#[test]
+fn runahead_future_with_nothing_new_is_unchanged_not_unrenderable() {
+    use super::app_session::RunAheadFuture;
+    let mut app = test_app();
+    assert!(!app.emu.bus().frame_render_available());
+    assert_eq!(app.present_runahead_future(), RunAheadFuture::Unchanged);
+
+    app.emu.step_runahead_frame().unwrap();
+    assert_eq!(app.present_runahead_future(), RunAheadFuture::Presented);
+    assert_eq!(app.present_runahead_future(), RunAheadFuture::Unchanged);
+}
+
 #[test]
 fn incomplete_speculative_burst_restores_anchor_before_disabling_runahead() {
     let mut app = test_app();

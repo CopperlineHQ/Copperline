@@ -769,14 +769,26 @@ recordings, debugger step, and run-to-PC output use the requested
 emulated frame.
 
 Run-ahead (`[emulation] run_ahead_frames`) sits above this pipeline. A burst
-first retires one committed anchor frame, snapshots the machine, and then
-retires `n` speculative frames with per-frame pacing suppressed. Every
-speculative frame is silent: `AudioMux` drops all master/source/channel fanout,
-and Paula withholds completed serial words from both its sink and observer.
-The final future frame is synchronously rendered while its bus is still live;
+first retires one committed anchor quantum (the ordinary paced `step_frame`),
+snapshots the machine, and then retires `n` speculative frames with per-frame
+pacing suppressed. A speculative frame is a whole field
+(`Emulator::step_runahead_frame` runs to the next field boundary), not a
+desktop quantum: the quantum is a CPU budget of about 1/60 s, shorter than a
+PAL or NTSC field, so counting quanta would look less far ahead than
+configured and could end a burst without completing a field. The anchor
+usually falls inside a field, so the snapshot is the rollback form netplay
+uses (`write_rollback_state`), which keeps that field's render capture
+across the restore; the save-state form would block it. Every speculative
+frame is silent: `AudioMux` drops all master/source/channel fanout, and Paula
+withholds completed serial words from both its sink and observer.
+The final future field is synchronously rendered while its bus is still live;
 only then is the anchor restored. Rendering after restore would present the
 past, and merely submitting a worker job before restore would race the
-fallback renderer. One `pace_runahead_burst` call at the end uses the anchor's
+fallback renderer. When the burst ends on the field already presented (an
+anchor quantum that crossed no field boundary) or no field has completed
+since a reset, the display keeps its image, as an ordinary quantum that
+completes no field does, and the generic renderer still stays out of it.
+One `pace_runahead_burst` call at the end uses the anchor's
 emulated time, so snapshot, speculation, rendering, and restore all share one
 display-period budget. Speculative frames contribute host busy time but not
 the committed-frame counter.

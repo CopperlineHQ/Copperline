@@ -108,6 +108,16 @@ for the earlier release notes.
   left armed, which then repeated their last line down the screen
   ([#1059](https://github.com/CopperlineHQ/Copperline/issues/1059)).
 
+- Run-ahead no longer switches itself off within a second of being
+  enabled, logging "speculative frame was not renderable". Its future
+  frames were desktop stepping quanta, shorter than a field, and each
+  rewind blocked the field in progress, so a burst soon ended with no new
+  field to show. A future frame is now a whole field, the rewind keeps the
+  field it lands in, and a refresh whose future field is already on screen
+  keeps the picture instead of counting as a failure. Each level now looks
+  exactly that many fields ahead
+  ([#1065](https://github.com/CopperlineHQ/Copperline/issues/1065)).
+
 - Software that reads the keyboard by polling CIA-A's serial data
   register, instead of waiting for its interrupt, sees whole keys only.
   The register showed each byte as its bits arrived, so a key code passed

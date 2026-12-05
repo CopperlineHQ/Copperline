@@ -1782,11 +1782,19 @@ impl Emulator {
     /// zlib/magic framing -- snapshots are same-process and need no format
     /// versioning, see `timetravel`).
     fn snapshot_blob(&self) -> Result<Vec<u8>> {
+        self.sized_snapshot(|machine, buf| machine.write_state(buf))
+    }
+
+    /// Write a same-process snapshot into a buffer sized from the last one.
+    fn sized_snapshot(
+        &self,
+        write: impl FnOnce(&cpu::M68kMachine, &mut Vec<u8>) -> Result<()>,
+    ) -> Result<Vec<u8>> {
         use std::sync::atomic::Ordering;
         let hint = self.snapshot_size_hint.load(Ordering::Relaxed);
         // A little over the last one: the machine's size barely changes.
         let mut buf = Vec::with_capacity(hint + hint / 16);
-        self.machine.write_state(&mut buf)?;
+        write(&self.machine, &mut buf)?;
         self.snapshot_size_hint.store(buf.len(), Ordering::Relaxed);
         Ok(buf)
     }
@@ -1839,11 +1847,38 @@ impl Emulator {
         }
     }
 
-    /// Serialize the machine at a run-ahead anchor boundary. Same-process
-    /// bincode like the reverse-debug ring (no framing), taken at a frame
-    /// boundary where `M68kMachine::write_state` is consistent.
+    /// Serialize the machine at a run-ahead anchor. Same-process bincode
+    /// like the reverse-debug ring (no framing). The anchor ends a desktop
+    /// CPU-budget quantum, so it usually falls inside a field; this is the
+    /// rollback form netplay uses, which keeps the renderer's capture of
+    /// that field so it is still presentable after [`Self::runahead_restore`].
     pub fn runahead_snapshot(&self) -> Result<Vec<u8>> {
-        self.snapshot_blob()
+        self.sized_snapshot(|machine, buf| machine.write_rollback_state(buf))
+    }
+
+    /// Advance one speculative run-ahead frame: to the next hardware field
+    /// boundary. [`Self::step_frame`] retires a desktop CPU-budget quantum,
+    /// which is shorter than a PAL or NTSC field, so a burst that counted
+    /// quanta as frames would look less far ahead than configured and could
+    /// end without completing a field to present. Stepping is the same as
+    /// the committed quantum's; pacing and committed-frame statistics stay
+    /// with the anchor, as they do for `step_frame` during a burst.
+    pub fn step_runahead_frame(&mut self) -> Result<()> {
+        let busy_started = Instant::now();
+        let frame = self.bus().emulated_frames();
+        let mut cpu_idle = false;
+        self.begin_wait_quantum();
+        let skipping = self.wait_skip_active();
+        while self.bus().emulated_frames() == frame && !self.machine.ui_debug_stop_pending() {
+            if skipping {
+                self.run_one_step_skipping(&mut cpu_idle, INSTRUCTIONS_PER_REALTIME_SLICE)?;
+            } else {
+                self.run_one_step(&mut cpu_idle, INSTRUCTIONS_PER_REALTIME_SLICE)?;
+            }
+        }
+        self.end_wait_loop();
+        self.stats.busy += busy_started.elapsed();
+        Ok(())
     }
 
     /// Capture a same-process rollback checkpoint, including CPU pipeline state.
@@ -1866,11 +1901,15 @@ impl Emulator {
     }
 
     /// Restore an anchor snapshot produced by [`Self::runahead_snapshot`].
-    /// Unlike [`Self::restore_blob`] this deliberately does NOT reset the
-    /// live audio stream or re-anchor real-time pacing: the audible
-    /// timeline continues uninterrupted across the rewind, and the pacing
-    /// coordinate keeps marching forward while emulated time oscillates
-    /// within the burst. Host-side Paula settings survive as usual.
+    /// Like a netplay rollback, the field in progress at the anchor keeps
+    /// its render capture and stays presentable; a save-state load would
+    /// clear that capture and block the field. Unlike
+    /// [`Self::restore_blob`] this deliberately does NOT
+    /// reset the live audio stream or re-anchor real-time pacing: the
+    /// audible timeline continues uninterrupted across the rewind, and the
+    /// pacing coordinate keeps marching forward while emulated time
+    /// oscillates within the burst. Host-side Paula settings survive as
+    /// usual.
     pub fn runahead_restore(&mut self, blob: &[u8]) -> Result<()> {
         let uaelib_file_authority = self
             .bus()
@@ -1878,7 +1917,7 @@ impl Emulator {
             .as_ref()
             .and_then(crate::uaelib::UaeLib::file_authority);
         let mut cursor = std::io::Cursor::new(blob);
-        self.machine.apply_state(&mut cursor)?;
+        self.machine.apply_rollback_state(&mut cursor)?;
         if let Some(uaelib) = self.bus_mut().uaelib.as_mut() {
             uaelib.set_file_authority(uaelib_file_authority);
         }
@@ -7236,6 +7275,57 @@ mod tests {
             emu.retired_instructions >= retired_at_anchor,
             "the position coordinate stays monotonic across an anchor restore"
         );
+    }
+
+    /// The run-ahead anchor ends a CPU-budget quantum, so it sits inside a
+    /// field. A restore that rebuilt the capture the way a save-state load
+    /// does blocked that field, so a one-frame burst often ended with no
+    /// completed field to present (#1065). The rollback form keeps it.
+    #[test]
+    fn runahead_restore_keeps_the_anchor_field_presentable() {
+        let mut emu = emulator_with_audio(Box::new(crate::audio::NullSink));
+        emu.step_runahead_frame().unwrap();
+        emu.step_frame().unwrap();
+        assert!(emu.bus().frame_render_available());
+        assert_ne!(
+            emu.bus().agnus.vpos,
+            0,
+            "the anchor must fall inside a field"
+        );
+        let anchor_field = emu.bus().emulated_frames();
+        let blob = emu.runahead_snapshot().unwrap();
+
+        emu.step_runahead_frame().unwrap();
+        emu.runahead_restore(&blob).unwrap();
+        assert!(
+            emu.bus().frame_render_available(),
+            "the last completed field survives the restore"
+        );
+
+        emu.step_runahead_frame().unwrap();
+        assert_eq!(emu.bus().emulated_frames(), anchor_field + 1);
+        assert!(
+            emu.bus().frame_render_available(),
+            "the field in progress at the anchor completes presentable"
+        );
+    }
+
+    /// A speculative run-ahead frame is a whole field, not a CPU-budget
+    /// quantum: it ends in the slice that crossed the next field boundary.
+    #[test]
+    fn runahead_frame_step_ends_just_past_the_next_field_boundary() {
+        let mut emu = emulator_with_audio(Box::new(crate::audio::NullSink));
+        emu.step_frame().unwrap();
+        for _ in 0..3 {
+            let field = emu.bus().emulated_frames();
+            emu.step_runahead_frame().unwrap();
+            assert_eq!(emu.bus().emulated_frames(), field + 1);
+            assert_eq!(
+                emu.bus().agnus.vpos,
+                0,
+                "the step stops on the first line of the new field"
+            );
+        }
     }
 
     /// Paula's host output preferences: volume percent, mono, stereo
