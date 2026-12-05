@@ -34,7 +34,7 @@ model = "CD32"               # A1000, A500, A500OCS, A500+, A2000, A600, A1200, 
 # slow = "512K"
 
 [display]
-shader = "crt"               # Default CRT shader: none, scanlines, mask, crt
+shader = "crt"               # Default CRT shader: none, scanlines, mask, crt, tv
 bezel = "1084"               # Default bezel: off, 1084, classic
 fullscreen = true            # Launch in fullscreen
 

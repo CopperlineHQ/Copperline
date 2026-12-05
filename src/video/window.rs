@@ -6899,6 +6899,7 @@ impl ApplicationHandler for App {
                                     present_height(),
                                     window_present_height(),
                                     texture_extent,
+                                    FB_WIDTH,
                                     scanlines,
                                 ),
                             };

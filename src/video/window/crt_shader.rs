@@ -14,8 +14,8 @@
 //! headless runs never go through it, so captures stay comparable
 //! whatever preset is selected.
 //!
-//! The three presets are WGSL sources in `shaders/`, embedded at build
-//! time. All three -- and any user shader loaded with
+//! The four presets are WGSL sources in `shaders/`, embedded at build
+//! time. All four -- and any user shader loaded with
 //! [`CrtShader::load_custom`] -- share one binding layout: a display
 //! texture, a linear sampler, and a 64-byte [`CrtUniforms`] block.
 //!
@@ -40,6 +40,7 @@ use zerocopy::{Immutable, IntoBytes};
 const SCANLINES_WGSL: &str = include_str!("shaders/scanlines.wgsl");
 const MASK_WGSL: &str = include_str!("shaders/mask.wgsl");
 const CRT_WGSL: &str = include_str!("shaders/crt.wgsl");
+const TV_WGSL: &str = include_str!("shaders/tv.wgsl");
 
 /// Largest custom shader accepted from disk. A window shader is a few
 /// kilobytes of WGSL; anything past a megabyte is a mistyped path.
@@ -64,7 +65,8 @@ pub(super) struct CrtUniforms {
     pub(super) size: [f32; 4],
     /// x: strength 0..1. y: scanline count. z: mask kind. w: curvature.
     pub(super) params: [f32; 4],
-    /// x: vignette 0..1. yzw: reserved.
+    /// x: vignette 0..1. y: hi-res pixels across the display rect (the
+    /// TV preset's composite and halation scale). zw: reserved.
     pub(super) params2: [f32; 4],
 }
 
@@ -88,12 +90,14 @@ impl CrtUniforms {
 pub(super) const FACE_CORNER_RADIUS: f32 = 0.0826;
 
 /// How hard a preset bows its picture, 0 for the ones that draw it flat.
-/// Only the full CRT preset shapes a face at all; the others leave the
-/// picture square, so nothing of it is lost to a corner. The overlays read
-/// this to keep clear of the face they get.
+/// Only the two tube presets shape a face at all, and they share one: the
+/// TV preset draws the CRT preset's glass, so the bezels, whose opening
+/// follows this outline, fit either. The others leave the picture square,
+/// so nothing of it is lost to a corner. The overlays read this to keep
+/// clear of the face they get.
 pub(super) fn face_curvature(kind: ShaderKind) -> f32 {
     match kind {
-        ShaderKind::Crt => 0.30,
+        ShaderKind::Crt | ShaderKind::Tv => 0.30,
         ShaderKind::Scanlines | ShaderKind::Mask | ShaderKind::None | ShaderKind::Custom => 0.0,
     }
 }
@@ -102,6 +106,7 @@ pub(super) fn face_curvature(kind: ShaderKind) -> f32 {
 const PRESET_SCANLINES: usize = 0;
 const PRESET_MASK: usize = 1;
 const PRESET_CRT: usize = 2;
+const PRESET_TV: usize = 3;
 
 /// The CRT pass: one pipeline per preset, plus a user shader if one was
 /// loaded, and the bindings they share.
@@ -109,7 +114,7 @@ pub(super) struct CrtShader {
     bind_group_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     uniforms: wgpu::Buffer,
-    presets: [wgpu::RenderPipeline; 3],
+    presets: [wgpu::RenderPipeline; 4],
     custom: Option<wgpu::RenderPipeline>,
     bind_group: Option<wgpu::BindGroup>,
     /// The texture the current bind group views, compared by identity:
@@ -323,6 +328,13 @@ impl CrtShader {
                 "crt_shader_crt",
                 target_format,
             ),
+            build_pipeline(
+                device,
+                &bind_group_layout,
+                TV_WGSL,
+                "crt_shader_tv",
+                target_format,
+            ),
         ];
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("crt_shader_sampler"),
@@ -360,6 +372,7 @@ impl CrtShader {
             ShaderKind::Scanlines => Some(&self.presets[PRESET_SCANLINES]),
             ShaderKind::Mask => Some(&self.presets[PRESET_MASK]),
             ShaderKind::Crt => Some(&self.presets[PRESET_CRT]),
+            ShaderKind::Tv => Some(&self.presets[PRESET_TV]),
             ShaderKind::Custom => self.custom.as_ref(),
         }
     }
@@ -551,10 +564,13 @@ pub(super) fn validate_wgsl_source(src: &str) -> Result<(), String> {
 /// display height and the whole composited buffer height, so their ratio
 /// is the fraction of the buffer (and of the clip rect) the display
 /// occupies, with the status bar making up the rest. `texture_extent` is
-/// the `pixels` backing texture size in texels.
+/// the `pixels` backing texture size in texels, and `canvas_columns` the
+/// canvas width in logical (hi-res) pixels, which the texture's own width
+/// cannot give: the window supersamples it on a high-density screen.
 ///
 /// Pure arithmetic: no GPU state is touched, so the mapping is unit
 /// testable on its own.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn uniforms_for(
     kind: ShaderKind,
     strength: f32,
@@ -562,6 +578,7 @@ pub(super) fn uniforms_for(
     present_h: usize,
     window_present_h: usize,
     texture_extent: (u32, u32),
+    canvas_columns: usize,
     scanlines: f32,
 ) -> (CrtUniforms, (f32, f32, f32, f32)) {
     let (cx, cy, cw, ch) = clip;
@@ -585,9 +602,19 @@ pub(super) fn uniforms_for(
             display_fraction(texture_extent.1 as f32),
         ],
         params: [strength, scanlines, mask, curvature],
-        params2: [vignette, 0.0, 0.0, 0.0],
+        params2: look_params2(kind, vignette, canvas_columns as f32),
     };
     (uniforms, viewport)
+}
+
+/// `params2` for a preset: the vignette, and for the TV preset alone the
+/// hi-res pixels the source rect spans, which scale its composite blur and
+/// halation to the Amiga's pixels whatever the texture resolution. Every
+/// other preset leaves the reserved lanes zero, as a custom shader sees
+/// them.
+fn look_params2(kind: ShaderKind, vignette: f32, columns: f32) -> [f32; 4] {
+    let columns = if kind == ShaderKind::Tv { columns } else { 0.0 };
+    [vignette, columns, 0.0, 0.0]
 }
 
 /// The preset look table: mask kind, curvature, vignette.
@@ -601,6 +628,9 @@ fn preset_look(kind: ShaderKind) -> (f32, f32, f32) {
         // datasheet (Philips M34EAQ10X) under crt.wgsl's aspect-weighted
         // warp; the derivation is with the warp function.
         ShaderKind::Crt => (1.0, face_curvature(kind), 0.15),
+        // 3: slot mask, on the same bowed face, with a deeper corner
+        // falloff than the monitor preset: a less even picture overall.
+        ShaderKind::Tv => (3.0, face_curvature(kind), 0.22),
         // A user shader gets the frame geometry and the two knobs it can
         // sensibly honour; the preset look table means nothing to it.
         ShaderKind::None | ShaderKind::Custom => (0.0, 0.0, 0.0),
@@ -645,7 +675,7 @@ pub(super) fn uniforms_for_rect(
             sh as f32 * texture_extent.1 as f32 / ch,
         ],
         params: [strength, scanlines, mask, curvature],
-        params2: [vignette, 0.0, 0.0, 0.0],
+        params2: look_params2(kind, vignette, sw as f32),
     };
     (uniforms, viewport)
 }
@@ -687,6 +717,7 @@ mod tests {
             537,
             581,
             (1432, 1162),
+            716,
             270.0,
         );
         let (rect, _) = uniforms_for_rect(
@@ -700,12 +731,26 @@ mod tests {
         );
         assert_eq!(rect.params[2..], classic.params[2..]);
         assert_eq!(rect.params2, classic.params2);
+
+        // The TV preset scales its composite and halation to hi-res
+        // pixels: the crop's own width, not the canvas's or the texture's.
+        let (tv, _) = uniforms_for_rect(
+            ShaderKind::Tv,
+            0.5,
+            (76, 170, 1280, 800),
+            (38, 71, 640, 400),
+            (716, 581),
+            (1432, 1162),
+            200.0,
+        );
+        assert_eq!(tv.params2[1], 640.0);
     }
 
-    const PRESET_SOURCES: [(&str, &str); 3] = [
+    const PRESET_SOURCES: [(&str, &str); 4] = [
         ("scanlines", SCANLINES_WGSL),
         ("mask", MASK_WGSL),
         ("crt", CRT_WGSL),
+        ("tv", TV_WGSL),
     ];
 
     fn temp_dir(tag: &str) -> std::path::PathBuf {
@@ -853,6 +898,7 @@ fn fs_main() -> @location(0) vec4<f32> {
             537,
             581,
             (716, 581),
+            716,
             537.0,
         );
         assert_eq!(viewport, (0.0, 0.0, 716.0, 581.0 * 537.0 / 581.0));
@@ -872,6 +918,7 @@ fn fs_main() -> @location(0) vec4<f32> {
             537,
             581,
             (716, 581),
+            716,
             537.0,
         );
         assert_eq!(viewport.0, 12.0);
@@ -892,6 +939,7 @@ fn fs_main() -> @location(0) vec4<f32> {
                 537,
                 581,
                 (716 * scale, 581 * scale),
+                716,
                 537.0,
             )
         };
@@ -916,6 +964,7 @@ fn fs_main() -> @location(0) vec4<f32> {
             581,
             581,
             (716, 581),
+            716,
             581.0,
         );
         assert_eq!(u.src_rect, [0.0, 0.0, 1.0, 1.0]);
@@ -925,7 +974,19 @@ fn fs_main() -> @location(0) vec4<f32> {
 
     #[test]
     fn each_preset_gets_its_own_look_parameters() {
-        let get = |kind| uniforms_for(kind, 0.5, (0, 0, 716, 581), 537, 581, (716, 581), 537.0).0;
+        let get = |kind| {
+            uniforms_for(
+                kind,
+                0.5,
+                (0, 0, 716, 581),
+                537,
+                581,
+                (716, 581),
+                716,
+                537.0,
+            )
+            .0
+        };
         let scan = get(ShaderKind::Scanlines);
         assert_eq!(scan.params, [0.5, 537.0, 0.0, 0.0]);
         assert_eq!(scan.params2, [0.0; 4]);
@@ -937,6 +998,12 @@ fn fs_main() -> @location(0) vec4<f32> {
         let crt = get(ShaderKind::Crt);
         assert_eq!(crt.params, [0.5, 537.0, 1.0, 0.30]);
         assert_eq!(crt.params2, [0.15, 0.0, 0.0, 0.0]);
+
+        // The TV preset draws the CRT preset's face, and alone is told the
+        // canvas width in hi-res pixels.
+        let tv = get(ShaderKind::Tv);
+        assert_eq!(tv.params, [0.5, 537.0, 3.0, 0.30]);
+        assert_eq!(tv.params2, [0.22, 716.0, 0.0, 0.0]);
 
         let custom = get(ShaderKind::Custom);
         assert_eq!(custom.params, [0.5, 537.0, 0.0, 0.0]);
@@ -1156,6 +1223,7 @@ fn fs_main() -> @location(0) vec4<f32> {
             DISPLAY_ROWS as usize,
             TEX as usize,
             (TEX, TEX),
+            TEX as usize,
             scanlines,
         );
         let rows = DISPLAY_ROWS * scale;
@@ -1254,7 +1322,12 @@ fn fs_main() -> @location(0) vec4<f32> {
         let src = grey_source(device, queue);
         let mut shader = CrtShader::new(device, FORMAT);
 
-        for kind in [ShaderKind::Scanlines, ShaderKind::Mask, ShaderKind::Crt] {
+        for kind in [
+            ShaderKind::Scanlines,
+            ShaderKind::Mask,
+            ShaderKind::Crt,
+            ShaderKind::Tv,
+        ] {
             let label = kind.label();
             // Strength 0 leaves the shader arithmetic an identity, so a
             // 1:1 pass reproduces the flat grey exactly.
@@ -1281,7 +1354,12 @@ fn fs_main() -> @location(0) vec4<f32> {
         let src = grey_source(device, queue);
         let mut shader = CrtShader::new(device, FORMAT);
 
-        for kind in [ShaderKind::Scanlines, ShaderKind::Mask, ShaderKind::Crt] {
+        for kind in [
+            ShaderKind::Scanlines,
+            ShaderKind::Mask,
+            ShaderKind::Crt,
+            ShaderKind::Tv,
+        ] {
             let label = kind.label();
             let frame = render_preset(device, queue, &mut shader, &src, kind, 0.0, 16.0, 2);
             assert_eq!((frame.dim, frame.rows), (TEX * 2, DISPLAY_ROWS * 2));
@@ -1292,12 +1370,13 @@ fn fs_main() -> @location(0) vec4<f32> {
         }
     }
 
-    /// The CRT preset's face silhouette runs coordinates past the bottom
+    /// The tube presets' face silhouette runs coordinates past the bottom
     /// of the display rect, and the picture itself must be sampled
     /// straight. If a regression routed sampling back through the warped
     /// frame, at full strength the off-face pixels are blacked out anyway,
     /// but at an intermediate strength they are only partly dimmed, so
-    /// anything the clamp picked up shows through.
+    /// anything the clamp picked up shows through. The TV preset's
+    /// composite and halation taps reach well past the fragment as well.
     #[test]
     fn the_crt_warp_never_reaches_the_status_bar() {
         let Some(gpu) = gpu() else {
@@ -1307,26 +1386,23 @@ fn fs_main() -> @location(0) vec4<f32> {
         let src = grey_source(device, queue);
         let mut shader = CrtShader::new(device, FORMAT);
 
-        for scale in [1, 2] {
-            let frame = render_preset(
-                device,
-                queue,
-                &mut shader,
-                &src,
-                ShaderKind::Crt,
-                0.5,
-                16.0,
-                scale,
-            );
+        for (kind, scale) in [
+            (ShaderKind::Crt, 1),
+            (ShaderKind::Crt, 2),
+            (ShaderKind::Tv, 1),
+            (ShaderKind::Tv, 2),
+        ] {
+            let label = kind.label();
+            let frame = render_preset(device, queue, &mut shader, &src, kind, 0.5, 16.0, scale);
             for y in 0..frame.rows {
                 for x in 0..frame.dim {
                     let p = frame.at(x, y);
-                    // The grille lifts exactly one channel per column, so
+                    // Both masks lift exactly one channel per column, so
                     // red and blue can never both run ahead of green.
                     // Status-bar magenta is the only thing that does.
                     assert!(
                         !(p[0] as i32 > p[1] as i32 + 25 && p[2] as i32 > p[1] as i32 + 25),
-                        "crt at {scale}x: status-bar magenta at ({x}, {y}): {p:?}"
+                        "{label} at {scale}x: status-bar magenta at ({x}, {y}): {p:?}"
                     );
                 }
             }
@@ -1450,45 +1526,39 @@ fn fs_main() -> @location(0) vec4<f32> {
     }
 
     #[test]
-    fn the_crt_preset_darkens_the_corners() {
+    fn the_tube_presets_darken_the_corners() {
         let Some(gpu) = gpu() else {
             return;
         };
         let (device, queue) = (gpu.device(), gpu.queue());
         let src = grey_source(device, queue);
         let mut shader = CrtShader::new(device, FORMAT);
-        let frame = render_preset(
-            device,
-            queue,
-            &mut shader,
-            &src,
-            ShaderKind::Crt,
-            1.0,
-            16.0,
-            1,
-        );
+        for kind in [ShaderKind::Crt, ShaderKind::Tv] {
+            let label = kind.label();
+            let frame = render_preset(device, queue, &mut shader, &src, kind, 1.0, 16.0, 1);
 
-        let centre = frame.block_mean(frame.dim / 2 - 3, frame.rows / 2 - 3, 6);
-        for (name, x, y) in [
-            ("top left", 0, 0),
-            ("top right", frame.dim - 6, 0),
-            ("bottom left", 0, frame.rows - 6),
-            ("bottom right", frame.dim - 6, frame.rows - 6),
-        ] {
-            let corner = frame.block_mean(x, y, 6);
-            assert!(
-                corner < centre * 0.7,
-                "{name} corner ({corner:.1}) should be well below the centre ({centre:.1})"
-            );
+            let centre = frame.block_mean(frame.dim / 2 - 3, frame.rows / 2 - 3, 6);
+            for (name, x, y) in [
+                ("top left", 0, 0),
+                ("top right", frame.dim - 6, 0),
+                ("bottom left", 0, frame.rows - 6),
+                ("bottom right", frame.dim - 6, frame.rows - 6),
+            ] {
+                let corner = frame.block_mean(x, y, 6);
+                assert!(
+                    corner < centre * 0.7,
+                    "{label}: {name} corner ({corner:.1}) should be well below the centre ({centre:.1})"
+                );
+            }
         }
     }
 
     /// A CRT's deflection is corrected so the raster is rectilinear on the
     /// curved glass: straight content stays straight to the eye, and only
     /// the face outline bows (the 1084 photo on issue #413). A horizontal
-    /// stripe must therefore peak on the same output row in every lit
+    /// stripe must therefore land on the same output rows in every lit
     /// column -- the face crop may swallow it near the corners, never
-    /// bend it.
+    /// bend it. Both tube presets share that raster.
     #[test]
     fn the_crt_raster_stays_rectilinear() {
         let Some(gpu) = gpu() else {
@@ -1506,46 +1576,49 @@ fn fs_main() -> @location(0) vec4<f32> {
             }
         });
         let mut shader = CrtShader::new(device, FORMAT);
-        let frame = render_preset(
-            device,
-            queue,
-            &mut shader,
-            &src,
-            ShaderKind::Crt,
-            1.0,
-            16.0,
-            2,
-        );
+        for kind in [ShaderKind::Crt, ShaderKind::Tv] {
+            let label = kind.label();
+            let frame = render_preset(device, queue, &mut shader, &src, kind, 1.0, 16.0, 2);
 
-        // Per column, the brightest row in the top half of the display.
-        // Scanlines and the grille modulate brightness but are constant
-        // per row and per column respectively, so the peak row tracks
-        // where the stripe landed. Columns the face crop darkened past
-        // recognition are skipped.
-        let mut peaks: Vec<u32> = Vec::new();
-        for x in 0..frame.dim {
-            let mut best = (0.0f32, 0u32);
-            for y in 0..frame.rows / 2 {
-                let l = Frame::luma(frame.at(x, y));
-                if l > best.0 {
-                    best = (l, y);
+            // Per column, the centroid of the rows lit to at least half the
+            // column's peak in the top half of the display. Scanlines and
+            // the masks modulate brightness row by row and column by
+            // column, but the same way in every column (the TV preset's
+            // slot web shifts the centroid by about a fifth of a row
+            // between staggered triads), so the centroid tracks where the
+            // stripe landed. The half-peak cut keeps the TV preset's
+            // halation tails out of it. Columns the face crop darkened past
+            // recognition are skipped.
+            let mut centroids: Vec<f32> = Vec::new();
+            for x in 0..frame.dim {
+                let lumas: Vec<f32> = (0..frame.rows / 2)
+                    .map(|y| Frame::luma(frame.at(x, y)))
+                    .collect();
+                let peak = lumas.iter().copied().fold(0.0f32, f32::max);
+                if peak <= 60.0 {
+                    continue;
                 }
+                let (mut sum, mut moment) = (0.0f32, 0.0f32);
+                for (y, &l) in lumas.iter().enumerate() {
+                    if l >= peak * 0.5 {
+                        sum += l;
+                        moment += l * y as f32;
+                    }
+                }
+                centroids.push(moment / sum);
             }
-            if best.0 > 60.0 {
-                peaks.push(best.1);
-            }
+            assert!(
+                centroids.len() > (frame.dim / 2) as usize,
+                "{label}: the stripe should stay lit across most of the face, got {} columns",
+                centroids.len()
+            );
+            let lo = centroids.iter().copied().fold(f32::INFINITY, f32::min);
+            let hi = centroids.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+            assert!(
+                hi - lo <= 1.0,
+                "{label}: a horizontal stripe bowed: centroid rows span {lo:.2}..={hi:.2}"
+            );
         }
-        assert!(
-            peaks.len() > (frame.dim / 2) as usize,
-            "the stripe should stay lit across most of the face, got {} columns",
-            peaks.len()
-        );
-        let lo = *peaks.iter().min().unwrap();
-        let hi = *peaks.iter().max().unwrap();
-        assert!(
-            hi - lo <= 1,
-            "a horizontal stripe bowed: peak rows span {lo}..={hi}"
-        );
     }
 
     /// The tube face ends at a hard edge: what the bow pushed off it is
@@ -1564,37 +1637,230 @@ fn fs_main() -> @location(0) vec4<f32> {
         // rather than a slightly-off grey.
         let src = source_texture(device, queue, [200, 60, 200, 255]);
         let mut shader = CrtShader::new(device, FORMAT);
+        // The TV preset's halation spreads that colour toward the corners
+        // too; the face edge must cut it off just the same.
+        for kind in [ShaderKind::Crt, ShaderKind::Tv] {
+            let label = kind.label();
+            let frame = render_preset(device, queue, &mut shader, &src, kind, 0.7, 16.0, 1);
+
+            // At 0.7 the bow carries the extreme corners about 5% of the
+            // face past its edge, far outside the one-pixel antialias band.
+            for (name, x, y) in [
+                ("top left", 0, 0),
+                ("top right", frame.dim - 1, 0),
+                ("bottom left", 0, frame.rows - 1),
+                ("bottom right", frame.dim - 1, frame.rows - 1),
+            ] {
+                let p = frame.at(x, y);
+                for (c, v) in p[..3].iter().enumerate() {
+                    assert!(
+                        *v <= 4,
+                        "{label}: {name} corner is off the face and must be black, channel {c} is {v}: {p:?}"
+                    );
+                }
+            }
+            // The picture itself is still lit: the edge treatment must not
+            // have taken the whole frame down with it.
+            let centre = frame.block_mean(frame.dim / 2 - 3, frame.rows / 2 - 3, 6);
+            assert!(
+                centre > 30.0,
+                "{label}: the picture went dark too: {centre:.1}"
+            );
+        }
+    }
+
+    /// An sRGB byte as linear light, for measurements that have to add up.
+    fn linear(v: u8) -> f32 {
+        let c = v as f32 / 255.0;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    }
+
+    impl Frame {
+        /// Mean linear light of each channel over a block of the output.
+        fn linear_mean(&self, cols: std::ops::Range<u32>, rows: std::ops::Range<u32>) -> [f32; 3] {
+            let mut sum = [0.0f32; 3];
+            let n = (cols.len() * rows.len()) as f32;
+            for y in rows {
+                for x in cols.clone() {
+                    let p = self.at(x, y);
+                    for c in 0..3 {
+                        sum[c] += linear(p[c]);
+                    }
+                }
+            }
+            sum.map(|v| v / n)
+        }
+    }
+
+    /// Rows over which the TV preset's beam and slot web both average out
+    /// in a 3x render of 16 scanlines: 9 rows per line and a 4-row slot
+    /// pitch repeat together every 36 rows, so a whole number of those,
+    /// clear of the top and bottom of the face.
+    const TV_NEUTRAL_ROWS_3X: std::ops::Range<u32> = 36..108;
+
+    /// The composite signal path: the set's colour-difference channels
+    /// have a third of the luma's bandwidth, so colour smears across
+    /// several pixels while detail stays fairly crisp. A black-to-white
+    /// edge (luma only) makes most of its step within one hi-res pixel; a
+    /// grey-to-red edge of matched luma (chroma only) spreads its step
+    /// over several.
+    #[test]
+    fn the_tv_preset_bleeds_colour_further_than_detail() {
+        let Some(gpu) = gpu() else {
+            return;
+        };
+        let (device, queue) = (gpu.device(), gpu.queue());
+        let mut shader = CrtShader::new(device, FORMAT);
+        // At 3x a hi-res pixel (one texel of the miniature canvas, which
+        // `render_preset` tells the preset is TEX hi-res pixels wide) is
+        // one whole mask triad, so per-pixel means are mask-neutral.
+        let mut steepest_step = |left: [u8; 4], right: [u8; 4], metric: fn([f32; 3]) -> f32| {
+            let src = pattern_source(
+                device,
+                queue,
+                move |x, _| {
+                    if x < TEX / 2 {
+                        left
+                    } else {
+                        right
+                    }
+                },
+            );
+            let frame = render_preset(
+                device,
+                queue,
+                &mut shader,
+                &src,
+                ShaderKind::Tv,
+                1.0,
+                16.0,
+                3,
+            );
+            let values: Vec<f32> = (TEX / 2 - 8..TEX / 2 + 8)
+                .map(|t| metric(frame.linear_mean(t * 3..t * 3 + 3, TV_NEUTRAL_ROWS_3X)))
+                .collect();
+            let total = (values[values.len() - 1] - values[0]).abs();
+            assert!(total > 0.05, "the edge vanished: {values:?}");
+            let step = values
+                .windows(2)
+                .map(|w| (w[1] - w[0]).abs())
+                .fold(0.0f32, f32::max);
+            step / total
+        };
+        let luma = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+        let red_minus_green = |c: [f32; 3]| c[0] - c[1];
+
+        let detail = steepest_step([0, 0, 0, 255], [255, 255, 255, 255], luma);
+        // Grey and red at the same video luma (0.299 R' + 0.587 G' +
+        // 0.114 B' = 0.48), so only the colour-difference signals change.
+        let colour = steepest_step([123, 123, 123, 255], [200, 90, 90, 255], red_minus_green);
+        assert!(
+            detail > 0.45,
+            "a luma edge should make most of its step in one pixel, made {detail:.2}"
+        );
+        assert!(
+            colour < 0.3,
+            "a chroma edge should spread over several pixels, made {colour:.2} in one"
+        );
+    }
+
+    /// The beam's spot grows with its drive: dim lines are thin with dark
+    /// gaps between them, bright lines swell until they all but close
+    /// the gap. So the gap between two lines keeps a much larger share of
+    /// the line centre's light on a bright field than on a dim one.
+    #[test]
+    fn the_tv_beam_swells_on_bright_lines() {
+        let Some(gpu) = gpu() else {
+            return;
+        };
+        let (device, queue) = (gpu.device(), gpu.queue());
+        let mut shader = CrtShader::new(device, FORMAT);
+        let mut gap_share = |level: u8| {
+            let src = source_texture(device, queue, [level, level, level, 255]);
+            // 4x and 16 scanlines: 12 output rows per line, its centre
+            // between rows 5 and 6 and its gaps between rows 11 and 12.
+            // Each pair holds one row of each slot-web phase, and the
+            // middle half of the columns is a whole number of triads of
+            // both stagger parities, so the mask cancels in the ratio.
+            let frame = render_preset(
+                device,
+                queue,
+                &mut shader,
+                &src,
+                ShaderKind::Tv,
+                1.0,
+                16.0,
+                4,
+            );
+            let cols = frame.dim / 4..frame.dim * 3 / 4;
+            let luma = |r: std::ops::Range<u32>| {
+                let c = frame.linear_mean(cols.clone(), r);
+                0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+            };
+            let (mut gaps, mut centres) = (0.0, 0.0);
+            for line in 3..13 {
+                centres += luma(line * 12 + 5..line * 12 + 7);
+                gaps += luma(line * 12 + 11..line * 12 + 13);
+            }
+            gaps / centres
+        };
+        let dim = gap_share(80);
+        let bright = gap_share(230);
+        assert!(
+            bright > dim + 0.25,
+            "the gap should fill in on a bright field: gap/centre {bright:.2} bright vs {dim:.2} dim"
+        );
+    }
+
+    /// Halation: light scattered in the face glass glows around anything
+    /// bright, well past the reach of the composite blur. Beside a white
+    /// block the black picks up light; further out than the halo reaches
+    /// it is back to the bare glass.
+    #[test]
+    fn the_tv_halation_glows_past_a_bright_edge() {
+        let Some(gpu) = gpu() else {
+            return;
+        };
+        let (device, queue) = (gpu.device(), gpu.queue());
+        let mut shader = CrtShader::new(device, FORMAT);
+        // A 16x16 white block in the middle of the display, black around.
+        let src = pattern_source(device, queue, |x, y| {
+            if (24..40).contains(&x) && (16..32).contains(&y) {
+                [255, 255, 255, 255]
+            } else {
+                [0, 0, 0, 255]
+            }
+        });
         let frame = render_preset(
             device,
             queue,
             &mut shader,
             &src,
-            ShaderKind::Crt,
-            0.7,
+            ShaderKind::Tv,
+            1.0,
             16.0,
-            1,
+            3,
         );
-
-        // At 0.7 the bow carries the extreme corners about 5% of the face
-        // past its edge, far outside the one-pixel antialias band.
-        for (name, x, y) in [
-            ("top left", 0, 0),
-            ("top right", frame.dim - 1, 0),
-            ("bottom left", 0, frame.rows - 1),
-            ("bottom right", frame.dim - 1, frame.rows - 1),
-        ] {
-            let p = frame.at(x, y);
-            for (c, v) in p[..3].iter().enumerate() {
-                assert!(
-                    *v <= 4,
-                    "{name} corner is off the face and must be black, channel {c} is {v}: {p:?}"
-                );
-            }
-        }
-        // The picture itself is still lit: the edge treatment must not
-        // have taken the whole frame down with it.
-        let centre = frame.block_mean(frame.dim / 2 - 3, frame.rows / 2 - 3, 6);
-        assert!(centre > 30.0, "the picture went dark too: {centre:.1}");
+        let luma_at = |texel: u32| {
+            let c = frame.linear_mean(texel * 3..texel * 3 + 3, TV_NEUTRAL_ROWS_3X);
+            0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+        };
+        // Six hi-res pixels right of the block: past every composite tap,
+        // inside the halo. Eighteen: past the halo too.
+        let near = luma_at(46);
+        let far = luma_at(58);
+        assert!(
+            far < 0.02,
+            "out of the halo's reach only the glass reflection is left, got {far:.4}"
+        );
+        assert!(
+            near > far + 0.003,
+            "the black beside a bright block should glow: {near:.4} near vs {far:.4} far"
+        );
     }
 
     /// `pixels` recreates its backing texture whenever the buffer is

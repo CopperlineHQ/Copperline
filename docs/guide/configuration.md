@@ -1325,7 +1325,7 @@ scaling = "smooth"    # "smooth" (default, aspect fit) or "integer" (whole multi
 autocrop = false      # crop the window to the programmed display window (default false)
 deinterlace = true    # motion-adaptive interlace weaving (default true)
 phosphor = 0.0        # CRT persistence fraction, 0.0 (off) to 0.95
-shader = "none"       # "none" (default), "scanlines", "mask", "crt", or a .wgsl file
+shader = "none"       # "none" (default), "scanlines", "mask", "crt", "tv", or a .wgsl file
 shader_strength = 1.0 # how strongly the shader is mixed in, 0.0-1.0
 bezel = "off"         # monitor front: "off" (default), "1084", or "classic"
 # bezel_stickers = "stickers"  # folder of PNG stickers for the bezel (default: none)
@@ -1581,7 +1581,7 @@ default so screenshots and frame dumps stay frame-exact.
 `COPPERLINE_PHOSPHOR=0.4` overrides the config for a single run.
 
 `shader` runs a GPU shader pass over the window's picture, for the tube
-look a phosphor trail on its own cannot give. Three presets are built in:
+look a phosphor trail on its own cannot give. Four presets are built in:
 
 - `"scanlines"` -- the line structure a 15 kHz set leaves between beam
   passes: a raised-cosine gap at the pitch of the emulated lines, with the
@@ -1605,6 +1605,17 @@ look a phosphor trail on its own cannot give. Three presets are built in:
   outline deepening the crop toward the rounded corners. A faint glass
   glow (the room light a real tube reflects) lifts on-face black, so the
   face keeps its silhouette even when the picture is dark.
+- `"tv"` -- an Amiga on a living-room television, through its RF modulator
+  or composite output: a less clean picture than the RGB monitor's. The
+  set rebuilds colour from a single signal, giving the colour-difference
+  channels about a third of the luma's bandwidth, so detail softens
+  slightly and colour runs a couple of pixels past its edges. The beam
+  swells with brightness, so the scanlines show in dark areas and all but
+  close up in bright ones. A slot mask replaces the grille, and light
+  scattered inside the thick face glass leaves a soft glow around anything
+  bright (halation, the "bloom" of a real tube). It draws the same bowed
+  glass as `"crt"`, so both bezels fit it, and like it keeps the raster
+  straight.
 
 `"none"` (the default; `"off"` is accepted for the same thing) presents the
 picture untouched, and any value ending in `.wgsl` is the path of a shader
@@ -1671,8 +1682,8 @@ rounded corners crop into that border instead of into the picture, which
 the extra border keeps clear of the arcs.
 
 The bezel is independent of `shader` and composes with any preset: with
-`"crt"` the bowed tube face sits inside the opening for the full monitor
-look. Cmd+M (macOS) / Alt+M turns it off and back on to whichever front is
+`"crt"` (or `"tv"`) the bowed tube face sits inside the opening for the
+full monitor look. Cmd+M (macOS) / Alt+M turns it off and back on to whichever front is
 chosen and *Video Settings -> Monitor Bezel* picks the front, both
 [remembered like any menu setting](ui.md#menu-settings-persist); the
 launcher's *Monitor bezel* row (*A/V & Emu*, *Video*) sets it too, and
@@ -1853,10 +1864,10 @@ runs on a second worker, so the main thread's redraw ends at hand-off;
 
 Pointing `shader` at a `.wgsl` file loads a fragment shader of your own into
 the same pass. The quickest start is to copy one of the presets --
-`src/video/window/shaders/scanlines.wgsl`, `mask.wgsl` or `crt.wgsl` in the
-source tree -- and edit its `fs_main`. The block between the
-`--- begin shared contract ---` and `--- end shared contract ---` markers in
-those files is the contract, and is byte-identical in all three.
+`src/video/window/shaders/scanlines.wgsl`, `mask.wgsl`, `crt.wgsl` or
+`tv.wgsl` in the source tree -- and edit its `fs_main`. The block between
+the `--- begin shared contract ---` and `--- end shared contract ---`
+markers in those files is the contract, and is byte-identical in all four.
 
 A shader must declare exactly these bindings and both entry points:
 

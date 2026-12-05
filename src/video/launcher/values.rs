@@ -607,6 +607,7 @@ impl MachineSetup {
             ShaderMode::Scanlines,
             ShaderMode::Mask,
             ShaderMode::Crt,
+            ShaderMode::Tv,
         ];
         if let Some(path) = &self.shader_custom {
             options.push(ShaderMode::Custom(path.clone()));

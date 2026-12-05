@@ -1916,10 +1916,11 @@ pub(crate) fn parse_shader(s: &str) -> Result<ShaderMode> {
         "scanlines" => Ok(ShaderMode::Scanlines),
         "mask" => Ok(ShaderMode::Mask),
         "crt" => Ok(ShaderMode::Crt),
+        "tv" => Ok(ShaderMode::Tv),
         lower if lower.ends_with(".wgsl") => Ok(ShaderMode::Custom(PathBuf::from(s))),
         _ => Err(anyhow!(
             "[display] shader must be \"none\", \"scanlines\", \"mask\", \"crt\", \
-             or a \".wgsl\" file path, got {:?}",
+             \"tv\", or a \".wgsl\" file path, got {:?}",
             s
         )),
     }

@@ -6676,6 +6676,7 @@ fn shader_name(shader: &ShaderMode) -> String {
         ShaderMode::Scanlines => "scanlines".to_string(),
         ShaderMode::Mask => "mask".to_string(),
         ShaderMode::Crt => "crt".to_string(),
+        ShaderMode::Tv => "tv".to_string(),
         ShaderMode::Custom(path) => path_string(path),
     }
 }

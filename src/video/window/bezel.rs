@@ -539,6 +539,7 @@ mod tests {
             537,
             581,
             (716, 581),
+            716,
             537.0,
         );
         let opening = opening_rect(BezelStyle::Model1084, viewport);
@@ -571,6 +572,7 @@ mod tests {
             537,
             581,
             (716, 581),
+            716,
             537.0,
         );
         let opening = opening_rect(BezelStyle::Model1084, viewport);
@@ -823,6 +825,7 @@ mod tests {
             DISPLAY_ROWS as usize,
             TEX as usize,
             (TEX, TEX),
+            716,
             DISPLAY_ROWS as f32,
         );
         assert_eq!(viewport, (0.0, 0.0, dim as f32, rows as f32));
@@ -1251,6 +1254,7 @@ mod tests {
             rows as usize,
             rows as usize,
             (dim, rows),
+            716,
             1.0,
         )
         .0
@@ -1353,11 +1357,11 @@ mod tests {
         }
     }
 
-    /// The moulding must cover the preset's face: `crt.wgsl` states the
-    /// radius it clips that face to and `crt_shader` mirrors it for the
-    /// bezel to open to, so the two must agree -- and the bezel's own
-    /// aperture must be the tighter of the pair for opening to it to mean
-    /// anything.
+    /// The moulding must cover the preset's face: `crt.wgsl` and `tv.wgsl`
+    /// state the radius they clip that face to and `crt_shader` mirrors it
+    /// for the bezel to open to, so the three must agree -- and the
+    /// bezel's own aperture must be the tighter of the pair for opening to
+    /// it to mean anything.
     #[test]
     fn the_aperture_is_never_tighter_than_the_face_it_covers() {
         let face = shader_constant(
@@ -1369,6 +1373,23 @@ mod tests {
             face,
             crt_shader::FACE_CORNER_RADIUS,
             "crt.wgsl's face radius and the constant the bezel opens to drifted apart"
+        );
+        // The TV preset draws the same glass, warped the same way.
+        let tv = include_str!("shaders/tv.wgsl");
+        assert_eq!(
+            shader_constant(tv, "CORNER_RADIUS", "tv.wgsl"),
+            face,
+            "tv.wgsl's face radius and crt.wgsl's drifted apart"
+        );
+        let warp_of = |src: &'static str| {
+            let start = src.find("fn warp(").expect("warp function");
+            let end = start + src[start..].find("\n}\n").expect("end of warp");
+            &src[start..end]
+        };
+        assert_eq!(
+            warp_of(tv),
+            warp_of(include_str!("shaders/crt.wgsl")),
+            "tv.wgsl bows its face differently from crt.wgsl, which the bezel opening follows"
         );
         // The plastic overlaps the glass. An aperture tighter than the
         // face it covers would cut inside it and leave the preset's own
@@ -1632,6 +1653,7 @@ mod tests {
             DISPLAY_ROWS as usize,
             TEX as usize,
             (TEX, TEX),
+            716,
             DISPLAY_ROWS as f32,
         );
         let opening = opening_rect(style, viewport);
@@ -1692,13 +1714,17 @@ mod tests {
     /// COPPERLINE_BEZEL_PREVIEW_OUT names the output file; with
     /// COPPERLINE_BEZEL_PREVIEW_SRC set, that PNG becomes the picture
     /// (its full height, no status bar), otherwise a test card is used.
-    /// Setting COPPERLINE_BEZEL_PREVIEW_SHADER (to any value) adds the
-    /// preset pass; COPPERLINE_BEZEL_PREVIEW_BARE instead renders the
-    /// preset alone over the full frame, no bezel, for eyeballing the
-    /// preset's own face geometry. COPPERLINE_BEZEL_PREVIEW_STYLE names
-    /// the front to draw, defaulting to 1084, and
-    /// COPPERLINE_BEZEL_PREVIEW_STICKERS names a sticker folder to lay
-    /// over it, the [display] bezel_stickers pass.
+    /// Setting COPPERLINE_BEZEL_PREVIEW_SHADER adds the preset pass: a
+    /// preset name ("tv", "scanlines", ...) picks that preset, any other
+    /// value the CRT preset. COPPERLINE_BEZEL_PREVIEW_BARE instead renders
+    /// the preset alone over the full frame, no bezel, for eyeballing the
+    /// preset's own look and face geometry. COPPERLINE_BEZEL_PREVIEW_SCALE
+    /// magnifies the output by a whole factor, the way a window larger
+    /// than the canvas does -- the masks are keyed to output pixels, so a
+    /// 1:1 render shows them far coarser than a real window would.
+    /// COPPERLINE_BEZEL_PREVIEW_STYLE names the front to draw, defaulting
+    /// to 1084, and COPPERLINE_BEZEL_PREVIEW_STICKERS names a sticker
+    /// folder to lay over it, the [display] bezel_stickers pass.
     #[test]
     #[ignore = "preview dump; set COPPERLINE_BEZEL_PREVIEW_OUT"]
     fn dump_bezel_preview_png() {
@@ -1710,7 +1736,21 @@ mod tests {
             return;
         };
         let (device, queue) = (gpu.device(), gpu.queue());
-        let with_crt = std::env::var("COPPERLINE_BEZEL_PREVIEW_SHADER").is_ok();
+        let preset = std::env::var("COPPERLINE_BEZEL_PREVIEW_SHADER")
+            .ok()
+            .map(
+                |name| match crate::config::parse_shader(&name).map(|m| m.kind()) {
+                    Ok(kind @ (ShaderKind::Scanlines | ShaderKind::Mask | ShaderKind::Tv)) => kind,
+                    _ => ShaderKind::Crt,
+                },
+            );
+        let with_crt = preset.is_some();
+        let kind = preset.unwrap_or(ShaderKind::Crt);
+        let scale: u32 = std::env::var("COPPERLINE_BEZEL_PREVIEW_SCALE")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .filter(|&s| s >= 1)
+            .unwrap_or(1);
         let style = std::env::var("COPPERLINE_BEZEL_PREVIEW_STYLE")
             .ok()
             .and_then(|s| crate::config::parse_bezel(&s).ok())
@@ -1757,11 +1797,12 @@ mod tests {
                 )
             }
         };
+        let (out_w, out_h) = (w * scale, h * scale);
         let target = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("bezel_preview_target"),
             size: wgpu::Extent3d {
-                width: w,
-                height: h,
+                width: out_w,
+                height: out_h,
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
@@ -1776,15 +1817,16 @@ mod tests {
             device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
         let (crt_uniforms, viewport) = crt_shader::uniforms_for(
             if with_crt || bare {
-                ShaderKind::Crt
+                kind
             } else {
                 ShaderKind::None
             },
             1.0,
-            (0, 0, w, h),
+            (0, 0, out_w, out_h),
             h as usize,
             h as usize,
             (w, h),
+            716,
             (h / 2) as f32,
         );
         let opening = opening_rect(style, viewport);
@@ -1797,7 +1839,7 @@ mod tests {
                 &mut encoder,
                 &view,
                 viewport,
-                ShaderKind::Crt,
+                kind,
                 crt_uniforms,
             );
         } else {
@@ -1810,7 +1852,7 @@ mod tests {
                     &mut encoder,
                     &view,
                     opening,
-                    ShaderKind::Crt,
+                    kind,
                     crt_uniforms.with_viewport(opening),
                 );
             }
@@ -1833,9 +1875,9 @@ mod tests {
                 decals.render(device, queue, &mut encoder, &view, viewport, opening);
             }
         }
-        let px = read_back(device, queue, encoder, &target, (w, h));
+        let px = read_back(device, queue, encoder, &target, (out_w, out_h));
         let file = std::fs::File::create(&out).expect("create preview");
-        let mut enc = png::Encoder::new(std::io::BufWriter::new(file), w, h);
+        let mut enc = png::Encoder::new(std::io::BufWriter::new(file), out_w, out_h);
         enc.set_color(png::ColorType::Rgba);
         enc.set_depth(png::BitDepth::Eight);
         let mut writer = enc.write_header().expect("png header");
