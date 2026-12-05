@@ -46,7 +46,7 @@ class Copperline < Formula
   end
 
   resource "skick" do
-    url "https://aminet.net/util/boot/skick346.lha", using: :nounzip
+    url "https://copperline.dev/assets/third-party/skick/3.46/skick346.lha", using: :nounzip
     sha256 "02b4d01852d12ab391c6469064f917221a0f7319fd0b3ba6c359403ec1d59f96"
   end
 
