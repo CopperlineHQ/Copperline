@@ -151,10 +151,11 @@ converter](import-uae.md). Where they land depends on the package:
 | AppImage | The separate `Copperline-X.Y.Z-<arch>-tools.tar.gz` release asset. Unpack it anywhere; set `COPPERLINE_BIN` to the AppImage path so `copperline-ctl` can launch the emulator. |
 
 `copperline-ctl` launches the `copperline` beside it when one is there; the
-[DAP chapter](../debugger/dap.md) lists the full lookup order. Source and
-Homebrew builds also install `flyerclip` and `flyer-convert` (for
-`[video_slot]` Video Flyer clips) and `copperline-net-helper` (for bridged
-networking on Linux).
+[DAP chapter](../debugger/dap.md) lists the full lookup order. Source
+builds also produce `flyerclip` and `flyer-convert` (for `[video_slot]`
+Video Flyer clips) and `copperline-net-helper` (for bridged networking on
+Linux); the Homebrew formula installs only the three programs above, like
+the other packages.
 
 ## Building from source
 

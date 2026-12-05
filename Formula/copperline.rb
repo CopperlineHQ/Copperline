@@ -53,7 +53,20 @@ class Copperline < Formula
   def install
     # Cargo.lock is committed; std_cargo_args passes --locked so the build
     # uses the pinned dependency graph.
-    system "cargo", "install", *std_cargo_args
+    #
+    # Only the programs every other package ships (the macOS disk image, the
+    # Windows ZIP, the AppImage and its tools tarball). The release profile
+    # links each binary with fat LTO and one codegen unit, a link can take
+    # close to 8 GB, and Cargo runs them side by side, so every extra binary
+    # costs time and memory. A bare `cargo install` would also link the
+    # other default-feature binaries (flyer-convert, a second GUI program,
+    # flyerclip, and copperline-net-helper, which only does anything on
+    # Linux); with them this build ran past an hour on the 7 GB GitHub
+    # runner.
+    system "cargo", "install", *std_cargo_args,
+           "--bin", "copperline",
+           "--bin", "copperline-ctl",
+           "--bin", "copperline-import-uae"
 
     # Older stable source archives predate the shared inspector UI.
     if (buildpath/"assets/egui/THIRD_PARTY_FONTS.txt").exist?
