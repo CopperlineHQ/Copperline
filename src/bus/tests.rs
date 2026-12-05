@@ -8646,6 +8646,95 @@ fn sprite_dma_compares_ten_vertical_bits_on_ecs_agnus() {
     assert_eq!((state.vstrt, state.vstop), (0x010, 0x012));
 }
 
+/// The vertical blank's last line (PAL $19, NTSC $14) fetches each
+/// channel's first control words, but the sprite comparators still treat it
+/// as blank: a VSTART naming that line matches neither when the fetched CTL
+/// lands nor at a later line start, so the channel fetches no data and its
+/// pointer stays on the next control-word pair until VSTOP matches. The
+/// next line is the first a sprite can display. A garbage sprite list whose
+/// first pair started the channel there instead walked SPRxPT a whole field
+/// of data further, and a later DMA switch-off left it armed as a
+/// full-height bar (A.S.S. by Essence, issue 1059).
+#[test]
+fn sprite_vstart_on_the_vertical_blank_last_line_never_starts_dma() {
+    for (standard, blank_last) in [(VideoStandard::Pal, 0x19u16), (VideoStandard::Ntsc, 0x14)] {
+        // VSTART on the reset line: idle until VSTOP refetches the list.
+        let mut bus = empty_bus();
+        bus.set_video_standard(standard);
+        let sprite_ptr = 0x0100usize;
+        let (pos, ctl) = sprite_control_words(blank_last, 0x40, 0x0083);
+        let (next_pos, next_ctl) = sprite_control_words(0x60, 0x61, 0x0090);
+        write_chip_word(&mut bus, sprite_ptr, pos);
+        write_chip_word(&mut bus, sprite_ptr + 2, ctl);
+        write_chip_word(&mut bus, sprite_ptr + 4, next_pos);
+        write_chip_word(&mut bus, sprite_ptr + 6, next_ctl);
+        bus.agnus.dmacon = DMACON_DMAEN | DMACON_SPREN;
+        bus.denise.sprpt[0] = sprite_ptr as u32;
+        bus.display_dma_sprpt[0] = sprite_ptr as u32;
+
+        for sprite in 0..8 {
+            let _ = bus.captured_sprite_line_at(sprite, u32::from(blank_last));
+        }
+        let state = bus.display_dma_sprite_state[0];
+        assert_eq!(
+            (state.vstrt, state.vstop, state.dma_enabled),
+            (i32::from(blank_last), 0x40, false),
+            "{standard:?}: the reset line's CTL fetch must not start DMA"
+        );
+        for line in u32::from(blank_last) + 1..0x40 {
+            assert!(
+                bus.captured_sprite_line_at(0, line).is_none(),
+                "{standard:?}: no data on line {line:#x}"
+            );
+        }
+        assert_eq!(
+            bus.display_dma_sprpt[0],
+            sprite_ptr as u32 + 4,
+            "{standard:?}"
+        );
+        // VSTOP still matches outside the blank and loads the next pair.
+        assert!(bus.captured_sprite_line_at(0, 0x40).is_none());
+        let state = bus.display_dma_sprite_state[0];
+        assert_eq!((state.vstrt, state.vstop), (0x60, 0x61), "{standard:?}");
+        assert_eq!(
+            bus.display_dma_sprpt[0],
+            sprite_ptr as u32 + 8,
+            "{standard:?}"
+        );
+
+        // The line after the blank is the first one a sprite displays.
+        let mut bus = empty_bus();
+        bus.set_video_standard(standard);
+        let (pos, ctl) = sprite_control_words(blank_last + 1, blank_last + 2, 0x0083);
+        write_chip_word(&mut bus, sprite_ptr, pos);
+        write_chip_word(&mut bus, sprite_ptr + 2, ctl);
+        write_chip_word(&mut bus, sprite_ptr + 4, 0x1111);
+        write_chip_word(&mut bus, sprite_ptr + 6, 0x2222);
+        bus.agnus.dmacon = DMACON_DMAEN | DMACON_SPREN;
+        bus.denise.sprpt[0] = sprite_ptr as u32;
+        bus.display_dma_sprpt[0] = sprite_ptr as u32;
+        for sprite in 0..8 {
+            let _ = bus.captured_sprite_line_at(sprite, u32::from(blank_last));
+        }
+        let first = bus
+            .captured_sprite_line_at(0, u32::from(blank_last) + 1)
+            .expect("the first line after the blank displays");
+        assert_eq!((first.data, first.datb), (0x1111, 0x2222), "{standard:?}");
+
+        // A Copper or CPU write on the reset line is held off the same way.
+        let mut bus = empty_bus();
+        bus.set_video_standard(standard);
+        let (pos, ctl) = sprite_control_words(blank_last, 0x40, 0x0083);
+        let line = u32::from(blank_last);
+        bus.poke_display_sprite_control_at(0, ctl, SpriteControlRegisterWrite::Ctl, line);
+        bus.poke_display_sprite_control_at(0, pos, SpriteControlRegisterWrite::Pos, line);
+        assert!(
+            !bus.display_dma_sprite_state[0].dma_enabled,
+            "{standard:?}: a reset-line poke must not start DMA"
+        );
+    }
+}
+
 /// A SPRxPOS write after SPRxCTL keeps both CTL-supplied start bits
 /// (SV8 and SV9) and replaces only the low eight.
 #[test]

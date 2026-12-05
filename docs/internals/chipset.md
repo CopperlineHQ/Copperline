@@ -201,7 +201,16 @@ the two slots is seen by DATB but not DATA. The vertical-blank reset
 (PAL line $19, NTSC line $14 -- sprite DMA is inhibited above it) forces
 every channel's vstop to that line, which is how each field's first
 control-word fetch happens; software reloads SPRxPT each vblank to point
-it at the sprite list. An "inverted" pair (vstop before vstart, or a
+it at the sprite list. The reset line itself is still vertical blank for
+the comparators: a VSTART or VSTOP equal to it matches neither when a
+control word fetched or written on that line lands nor at a later line
+start, so PAL line $1A (NTSC $15) is the first a sprite can display, and
+a first pair naming the reset line fetches no data and waits, pointer
+parked on its next pair, for its VSTOP (vAmiga's `inVBlankArea`, the
+Minimig sprite DMA engine's `vbl` term; `timing-test/sprprobe-vblankline`).
+Starting the channel there instead read a field's worth of the list as
+sprite data and, with SPRxPT left to walk, put the walk out of step. An
+"inverted" pair (vstop before vstart, or a
 $0000/$0000 terminator) simply parks the comparators on values the beam
 has passed or never shows: the terminator decodes to vstart=vstop=0 and
 the channel stays silent until the next field's reset.

@@ -84,6 +84,18 @@ for the earlier release notes.
 
 ### Fixed
 
+- The circles part of A.S.S. by Essence no longer shows a narrow grey
+  bar down the screen. The last line of the vertical blank (PAL line
+  $19, NTSC $14) fetches each sprite's first control words of the field,
+  but it is still blank for the sprite position comparators, so a sprite
+  whose start line names it never starts there; the first line a sprite
+  can show is the one after. Copperline started the sprite on that line.
+  The demo runs sprite DMA over a garbage sprite list without reloading
+  its pointers, and starting one entry early put the walk out of step
+  with the hardware, so the part switched sprite DMA off with sprites
+  left armed, which then repeated their last line down the screen
+  ([#1059](https://github.com/CopperlineHQ/Copperline/issues/1059)).
+
 - Software that reads the keyboard by polling CIA-A's serial data
   register, instead of waiting for its interrupt, sees whole keys only.
   The register showed each byte as its bits arrived, so a key code passed

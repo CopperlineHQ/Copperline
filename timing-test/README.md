@@ -940,7 +940,16 @@ every line, and at v=$10 the Copper moves both edges out of the counter's
 reach (H $01 / $1E8). The window stays closed, playfield and both sprite
 bars red border, until a DIWSTRT H $C8 write at v=$90 reopens it and the
 unreachable stop carries it open from the next line. vAmiga-verified on
-OCS, ECS and A500+), and
+OCS, ECS and A500+),
+`sprprobe-vblankline` (the vertical-blank reset line, PAL $19, fetches
+each channel's first control words but is still blank for the sprite
+vertical comparators: a SPR0 pair with VSTART $19 fetches no data and
+parks on its next pair until its VSTOP $60, which loads the pair that
+draws a red block at v=$80..$BF; a green SPR2 bar from VSTART $1A, the
+first displayable line, runs to v=$EF; and Copper writes of SPR4CTL and
+SPR4POS naming line $19, made on that line, start nothing, so no cyan
+appears. The A.S.S. circles-part bar, issue #1059; vAmiga-verified on
+OCS and ECS), and
 `sprprobe-dpfpri` (dual-playfield sprite priority: four sprite bars, one
 per pair, cross a playfield whose 4-px columns cycle background / PF1-only
 / PF2-only / both-opaque while the Copper steps BPLCON2 through seven
