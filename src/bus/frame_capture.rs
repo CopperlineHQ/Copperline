@@ -6,6 +6,7 @@
 //! this is the same `Bus`, with full access to its private state.
 
 use super::*;
+use crate::chipset::agnus::{anchor_bitplane_fetch_start, bitplane_dma_line_progress};
 
 impl Bus {
     /// Before the wrap replaces the completed-frame snapshot, keep it as the
@@ -458,9 +459,10 @@ impl Bus {
         // path has already merged every pointer write journaled so far into
         // `display_dma_bplpt`, without the clipped lines' advance in front of
         // it, so rebuild the counters from the frame's start: replay the
-        // writes in beam order with the per-line advance, each fetching line
-        // taking the writes that land before its DDF start (the renderer's
-        // clipped-row replay does the same). Adding the whole span's advance
+        // writes in beam order with the per-line advance, each one landing
+        // between its plane's fetch slots on its own line, with the modulos
+        // added at the line's last fetch (the renderer's clipped-row replay
+        // does the same). Adding the whole span's advance
         // on top of the merged value ran a window opened in vertical blank
         // ahead by every DMA line before the Copper's reload: a DIWSTRT.V of
         // 1 with BPLEN left on across the frame wrap and the pointers
@@ -469,6 +471,9 @@ impl Bus {
         let base = self.current_frame_render_base;
         let mut bplcon0 = base.bplcon0;
         let mut dmacon = base.dmacon;
+        let mut ddfstrt = base.ddfstrt;
+        let mut ddfstop = base.ddfstop;
+        let fmode = self.agnus.fmode();
         let first_vpos = visible_start.saturating_sub(rows as u32);
         // Writes landing before the line's hard fetch start still govern
         // that line's fetch; later ones take effect from the next line.
@@ -477,6 +482,16 @@ impl Bus {
             .current_render_events()
             .iter()
             .filter(|w| matches!(w.offset, 0x096 | 0x100) && w.vpos < visible_start)
+            .map(|w| (w.vpos, w.hpos, w.offset, w.value))
+            .collect();
+        // The DDF registers in Denise have absorbed every write so far,
+        // including ones made after a clipped line's fetches: replay them
+        // from the frame's start too. A write reaches its own line only
+        // while that line's DDFSTRT comparator has not yet fired.
+        let ddf_writes: Vec<(u32, u32, u16, u16)> = self
+            .current_render_events()
+            .iter()
+            .filter(|w| matches!(w.offset, 0x092 | 0x094) && w.vpos < visible_start)
             .map(|w| (w.vpos, w.hpos, w.offset, w.value))
             .collect();
         let pointer_writes: Vec<(u32, u32, u16, u16)> = self
@@ -488,6 +503,7 @@ impl Bus {
         self.display_dma_bplpt = base.bplpt;
         let mut pointer_idx = 0;
         let mut idx = 0;
+        let mut ddf_idx = 0;
         for vpos in first_vpos..visible_start {
             while idx < writes.len()
                 && (writes[idx].0 < vpos
@@ -507,41 +523,86 @@ impl Bus {
                 }
                 idx += 1;
             }
-            if dmacon & (DMACON_DMAEN | DMACON_BPLEN) != (DMACON_DMAEN | DMACON_BPLEN) {
-                continue;
+            let revision = self.agnus.revision();
+            let harddis = self.harddis_for(bplcon0);
+            let ddf_window = |ddfstrt, ddfstop| {
+                effective_ddf_window(revision, bplcon0, ddfstrt, ddfstop, harddis)
+            };
+            while let Some(&(write_vpos, write_hpos, offset, value)) = ddf_writes.get(ddf_idx) {
+                let line_start = ddf_window(ddfstrt, ddfstop)
+                    .map_or(fetch_gate_hpos, |(start, _)| u32::from(start));
+                if write_vpos > vpos || (write_vpos == vpos && write_hpos > line_start) {
+                    break;
+                }
+                if offset == 0x092 {
+                    ddfstrt = value;
+                } else {
+                    ddfstop = value;
+                }
+                ddf_idx += 1;
             }
-            let nplanes =
-                bitplane_dma_planes_for_fmode(bplcon0, self.agnus.fmode(), self.aga_enabled());
-            if nplanes == 0 {
-                continue;
-            }
-            let Some((ddf_start_hpos, _)) = effective_ddf_window(
-                self.agnus.revision(),
-                bplcon0,
-                self.denise.ddfstrt,
-                self.denise.ddfstop,
-                self.harddis_for(bplcon0),
-            ) else {
+            let nplanes = bitplane_dma_planes_for_fmode(bplcon0, fmode, self.aga_enabled());
+            let fetching = dmacon & (DMACON_DMAEN | DMACON_BPLEN) == (DMACON_DMAEN | DMACON_BPLEN)
+                && nplanes != 0;
+            let Some((ddf_start, _)) = ddf_window(ddfstrt, ddfstop).filter(|_| fetching) else {
+                // No fetch on this line: its pointer writes simply land.
+                while let Some(&(write_vpos, _, offset, value)) = pointer_writes.get(pointer_idx) {
+                    if write_vpos > vpos {
+                        break;
+                    }
+                    self.merge_display_dma_bplpt_write(offset, value);
+                    pointer_idx += 1;
+                }
                 continue;
             };
-            while pointer_idx < pointer_writes.len()
-                && (pointer_writes[pointer_idx].0 < vpos
-                    || (pointer_writes[pointer_idx].0 == vpos
-                        && pointer_writes[pointer_idx].1 <= u32::from(ddf_start_hpos)))
+            let ddf_start = u32::from(anchor_bitplane_fetch_start(
+                ddf_start,
+                bitplane_fetch_unit(bplcon0, fmode),
+            ));
+            let words_per_row =
+                bitplane_words_per_row(revision, bplcon0, fmode, ddfstrt, ddfstop, harddis);
+            // Walk the line's fetch slots, merging each pointer write into
+            // its plane's counter between the fetches either side of it.
+            let mut fetched = [0usize; 8];
+            let mut modulos_added = false;
+            let mut advance_to = |bus: &mut Self, hpos: u32| {
+                if modulos_added {
+                    return;
+                }
+                let mut line_done = false;
+                for (plane, done) in fetched.iter_mut().enumerate().take(nplanes.min(8)) {
+                    let (words, last) = bitplane_dma_line_progress(
+                        bplcon0,
+                        fmode,
+                        ddf_start,
+                        words_per_row,
+                        nplanes,
+                        plane,
+                        hpos,
+                    );
+                    bus.display_dma_bplpt[plane] =
+                        bus.display_dma_bplpt[plane].wrapping_add(2 * (words - *done) as u32);
+                    *done = words;
+                    line_done |= last;
+                }
+                if line_done {
+                    bus.advance_display_dma_modulos(nplanes, words_per_row, vpos);
+                    modulos_added = true;
+                }
+            };
+            while let Some(&(write_vpos, write_hpos, offset, value)) =
+                pointer_writes.get(pointer_idx)
             {
-                let (_, _, offset, value) = pointer_writes[pointer_idx];
+                if write_vpos > vpos {
+                    break;
+                }
+                if write_vpos == vpos {
+                    advance_to(self, write_hpos);
+                }
                 self.merge_display_dma_bplpt_write(offset, value);
                 pointer_idx += 1;
             }
-            let words_per_row = bitplane_words_per_row(
-                self.agnus.revision(),
-                bplcon0,
-                self.agnus.fmode(),
-                self.denise.ddfstrt,
-                self.denise.ddfstop,
-                self.harddis_for(bplcon0),
-            );
-            self.advance_display_dma_ptrs(1, nplanes, words_per_row, vpos);
+            advance_to(self, u32::MAX);
         }
         for &(_, _, offset, value) in &pointer_writes[pointer_idx..] {
             self.merge_display_dma_bplpt_write(offset, value);
@@ -1654,22 +1715,6 @@ impl Bus {
                 break;
             }
             self.bitplane_row_pool.push(row);
-        }
-    }
-
-    pub(super) fn advance_display_dma_ptrs(
-        &mut self,
-        rows: usize,
-        nplanes: usize,
-        words_per_row: usize,
-        first_vpos: u32,
-    ) {
-        for row in 0..rows {
-            for plane in 0..nplanes.min(8) {
-                self.display_dma_bplpt[plane] =
-                    self.display_dma_bplpt[plane].wrapping_add((words_per_row * 2) as u32);
-            }
-            self.advance_display_dma_modulos(nplanes, words_per_row, first_vpos + row as u32);
         }
     }
 

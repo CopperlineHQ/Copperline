@@ -6628,6 +6628,97 @@ fn clipped_rows_render_fallback_starts_after_vblank_pointer_reload() {
     );
 }
 
+/// One-plane OCS lores frame whose display window opens on line 26, two
+/// lines above the captured canvas, so lines 26 and 27 fetch unrecorded.
+/// The frame starts with BPL1PT at $8000; each test journals its own
+/// line-27 writes on top.
+fn clipped_line_one_plane_frame(bus: &mut Bus, ddfstrt: u16, ddfstop: u16) {
+    bus.current_frame_visible_start_vpos = RENDER_MIN_OVERSCAN_START_VPOS;
+    bus.refresh_frame_geometry_visible_start();
+    bus.agnus.dmacon = DMACON_DMAEN | DMACON_BPLEN;
+    bus.denise.diwstrt = 0x1A81;
+    bus.denise.diwstop = 0x37D1;
+    bus.denise.ddfstrt = ddfstrt;
+    bus.denise.ddfstop = ddfstop;
+    bus.denise.bplcon0 = 0x1000;
+    bus.denise.palette.write_ocs(0, 0x0000);
+    bus.denise.palette.write_ocs(1, 0x0F00);
+    bus.denise.bplpt[0] = 0x8000;
+    bus.display_dma_bplpt[0] = 0x8000;
+    bus.current_frame_render_base = bus.capture_render_snapshot();
+}
+
+fn write_at_beam(bus: &mut Bus, vpos: u32, hpos: u32, offset: u16, value: u16) {
+    bus.agnus.vpos = vpos;
+    bus.agnus.hpos = hpos;
+    bus.write_custom_word_from(offset, value, BeamWriteSource::Copper);
+}
+
+/// Bitplane pointer for the first captured line after the clipped span, as
+/// the DMA capture and the renderer's fallback each reconstruct it. The
+/// renderer's is read back from the plane-1 word it fetches: `marker` is
+/// the address expected, holding $FFFF in otherwise empty chip RAM.
+fn clipped_line_first_visible_pointer(bus: &mut Bus, marker: u32) -> (u32, bool) {
+    write_chip_word(bus, marker as usize, 0xFFFF);
+    let mut fb = vec![0; FB_PIXELS];
+    bitplane::render(bus, &mut fb);
+    let rendered = fb[STANDARD_VISIBLE_X0 + 10] == rgb12_to_rgba8(0x0F00);
+    bus.agnus.vpos = RENDER_MIN_OVERSCAN_START_VPOS;
+    bus.agnus.hpos = 0;
+    bus.capture_current_frame_display_start();
+    (bus.display_dma_bplpt[0], rendered)
+}
+
+#[test]
+fn clipped_rows_land_pointer_write_before_plane_slot_ahead_of_the_row() {
+    // DDF $38 lores puts BPL1's first fetch at $3F (the eighth slot of the
+    // unit), so a BPL1PTL write at $3A, past DDFSTRT, still lands ahead of
+    // all 20 of the line's fetches.
+    let mut bus = empty_bus();
+    clipped_line_one_plane_frame(&mut bus, 0x0038, 0x00D0);
+    write_at_beam(&mut bus, 27, 0x10, 0x0E0, 0x0000);
+    write_at_beam(&mut bus, 27, 0x3A, 0x0E2, 0x2000);
+
+    assert_eq!(
+        clipped_line_first_visible_pointer(&mut bus, 0x2000 + 40),
+        (0x2000 + 40, true)
+    );
+}
+
+#[test]
+fn clipped_rows_land_pointer_write_between_fetch_slots_mid_row() {
+    // A BPL1PTL write at $80 follows BPL1's fetches at $3F..$7F (nine
+    // words) and precedes the remaining eleven, which continue from it.
+    let mut bus = empty_bus();
+    clipped_line_one_plane_frame(&mut bus, 0x0038, 0x00D0);
+    write_at_beam(&mut bus, 27, 0x10, 0x0E0, 0x0000);
+    write_at_beam(&mut bus, 27, 0x80, 0x0E2, 0x2000);
+
+    assert_eq!(
+        clipped_line_first_visible_pointer(&mut bus, 0x2000 + 22),
+        (0x2000 + 22, true)
+    );
+}
+
+#[test]
+fn clipped_rows_fetch_with_the_ddf_window_active_on_their_line() {
+    // Line 27 runs DDF $58..$60, so the pointer reload at $4A lands ahead
+    // of its two fetches. The rewrite to $38..$40 after that run governs
+    // only later lines; taking it for line 27 would put the reload after
+    // the line's fetches.
+    let mut bus = empty_bus();
+    clipped_line_one_plane_frame(&mut bus, 0x0058, 0x0060);
+    write_at_beam(&mut bus, 27, 0x48, 0x0E0, 0x0000);
+    write_at_beam(&mut bus, 27, 0x4A, 0x0E2, 0x2000);
+    write_at_beam(&mut bus, 27, 0x70, 0x092, 0x0038);
+    write_at_beam(&mut bus, 27, 0x72, 0x094, 0x0040);
+
+    assert_eq!(
+        clipped_line_first_visible_pointer(&mut bus, 0x2000 + 4),
+        (0x2000 + 4, true)
+    );
+}
+
 #[test]
 fn ecs_diwstrt_current_line_write_starts_live_bitplane_dma() {
     let mut bus = empty_bus();

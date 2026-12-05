@@ -807,25 +807,12 @@ fn bitplane_dma_fetch_timings(
     words_per_row: usize,
     dma_planes: usize,
 ) -> Vec<BitplaneDmaFetchTiming> {
-    // FMODE>0 moves `quantum` consecutive words per fetch slot; the words of
-    // one group share the slot's hpos. Lores keeps the OCS slot sequence
-    // packed into the first eight cycles of the wider fetch unit.
-    let quantum = bitplane_fetch_quantum(fmode);
-    let period = bitplane_fetch_period(bplcon0, fmode);
-    let unit = bitplane_fetch_unit(bplcon0, fmode);
     let mut timings = Vec::new();
     for word_idx in 0..words_per_row {
-        let group = word_idx as u32 / quantum;
         for plane in 0..dma_planes.min(8) {
-            let order = bitplane_fetch_order(bplcon0, plane);
-            let hpos = if bitplane_hires(bplcon0) || bitplane_shres(bplcon0) {
-                ddfstart + group * period
-            } else {
-                ddfstart + group * unit + order
-            };
             timings.push(BitplaneDmaFetchTiming {
-                hpos,
-                order,
+                hpos: bitplane_fetch_slot_hpos(bplcon0, fmode, ddfstart, word_idx, plane),
+                order: bitplane_fetch_order(bplcon0, plane),
                 word_idx,
                 plane,
             });
@@ -833,6 +820,55 @@ fn bitplane_dma_fetch_timings(
     }
     timings.sort_by_key(|timing| (timing.hpos, timing.order, timing.word_idx));
     timings
+}
+
+/// Colour clock of the DMA slot fetching word `word_idx` of `plane`'s row
+/// on a line whose fetch starts at `ddfstart`. FMODE>0 moves `quantum`
+/// consecutive words per slot, so the words of one group share it; lores
+/// keeps the OCS slot sequence packed into the first eight cycles of the
+/// (possibly wider) fetch unit.
+fn bitplane_fetch_slot_hpos(
+    bplcon0: u16,
+    fmode: u16,
+    ddfstart: u32,
+    word_idx: usize,
+    plane: usize,
+) -> u32 {
+    let group = word_idx as u32 / bitplane_fetch_quantum(fmode);
+    if bitplane_hires(bplcon0) || bitplane_shres(bplcon0) {
+        ddfstart + group * bitplane_fetch_period(bplcon0, fmode)
+    } else {
+        ddfstart
+            + group * bitplane_fetch_unit(bplcon0, fmode)
+            + bitplane_fetch_order(bplcon0, plane)
+    }
+}
+
+/// How far one line's bitplane DMA has got when a register write lands at
+/// `hpos`, on the slots `plan_bitplane_dma_fetches` fetches from: the words
+/// of `plane`'s row already fetched (a write on a slot's own colour clock
+/// lands ahead of that fetch) and whether the end-of-row modulos, which
+/// every plane takes with the line's last fetch, have been added. A
+/// BPLxPT write merges into the counter at exactly this point, so later
+/// fetches and the modulo continue from the written address.
+pub fn bitplane_dma_line_progress(
+    bplcon0: u16,
+    fmode: u16,
+    ddfstart: u32,
+    words_per_row: usize,
+    dma_planes: usize,
+    plane: usize,
+    hpos: u32,
+) -> (usize, bool) {
+    let fetched = (0..words_per_row)
+        .take_while(|&word| bitplane_fetch_slot_hpos(bplcon0, fmode, ddfstart, word, plane) < hpos)
+        .count();
+    let last_fetch = words_per_row.checked_sub(1).and_then(|last_word| {
+        (0..dma_planes.min(8))
+            .map(|p| bitplane_fetch_slot_hpos(bplcon0, fmode, ddfstart, last_word, p))
+            .max()
+    });
+    (fetched, last_fetch.is_some_and(|last| last < hpos))
 }
 
 pub(crate) fn bitplane_fetch_order(bplcon0: u16, plane: usize) -> u32 {

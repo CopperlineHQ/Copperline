@@ -3846,6 +3846,7 @@ fn any_control_matching(
             .any(|segment| predicate(segment.control))
 }
 
+#[cfg(test)]
 fn advance_bitplane_ptrs_for_rows(
     ptrs: &mut [u32; 8],
     rows: usize,
@@ -5701,8 +5702,8 @@ fn render_from_input_with_scratch(
             //
             // BPLxPT is one live counter, so a pointer write inside the span
             // replaces whatever the clipped lines before it fetched: the
-            // writes replay in beam order with the per-line advance, each
-            // fetching line taking the writes that land before its DDF start.
+            // writes replay in beam order with the per-line advance, each one
+            // landing between its plane's fetch slots on its own line.
             // Replaying them all ahead of the span ran a window opened in
             // vertical blank ahead by every DMA line before the Copper's
             // reload (a DIWSTRT.V of 1 with BPLEN left on across the frame
@@ -5710,9 +5711,15 @@ fn render_from_input_with_scratch(
             let mut line_control = control;
             line_control.bplcon0 = frame_start_control.bplcon0;
             line_control.dmacon = frame_start_control.dmacon;
+            // The fetch window the clipped lines ran with, from the frame's
+            // DDFSTRT/DDFSTOP and their writes, not row zero's control.
+            line_control.ddfstrt = frame_start_control.ddfstrt;
+            line_control.ddfstop = frame_start_control.ddfstop;
+            line_control.captured_ddf_window = false;
             let fetch_gate_hpos = u32::from(BITPLANE_DDF_HARD_START);
             let first_line = visible_line0 - clipped_rows as i32;
             let mut event_idx = 0usize;
+            let mut ddf_idx = 0usize;
             for vpos in first_line..visible_line0 {
                 while event_idx < render_events.len()
                     && ((render_events[event_idx].vpos as i32) < vpos
@@ -5733,36 +5740,94 @@ fn render_from_input_with_scratch(
                     }
                     event_idx += 1;
                 }
-                if !line_control.bitplane_dma_enabled() {
-                    continue;
+                // A DDF write reaches its own line only while that line's
+                // DDFSTRT comparator has not yet fired.
+                while let Some(event) = render_events.get(ddf_idx) {
+                    if !matches!(event.offset, 0x092 | 0x094) {
+                        ddf_idx += 1;
+                        continue;
+                    }
+                    let line_start = line_control
+                        .ddf_window()
+                        .map_or(fetch_gate_hpos, |(start, _)| u32::from(start));
+                    if event.vpos as i32 > vpos
+                        || (event.vpos as i32 == vpos && event.hpos > line_start)
+                    {
+                        break;
+                    }
+                    if event.offset == 0x092 {
+                        line_control.ddfstrt = event.value;
+                    } else {
+                        line_control.ddfstop = event.value;
+                    }
+                    ddf_idx += 1;
                 }
                 let nplanes = line_control.dma_planes();
-                if nplanes == 0 {
+                if !line_control.bitplane_dma_enabled()
+                    || nplanes == 0
+                    || line_control.ddf_window().is_none()
+                {
+                    // No fetch on this line: its pointer writes simply land.
+                    replay_bitplane_pointer_events_through_beam(
+                        render_events,
+                        &mut next_bitplane_pointer_event,
+                        vpos as u32,
+                        u32::MAX,
+                        &mut ptrs,
+                    );
                     continue;
                 }
                 let native_w = native_frame_width_for_control(line_control);
                 let words_per_row = line_control.words_per_row(native_w);
-                let ddf_start_hpos = u32::from(effective_ddf_start_hpos(
+                let ddf_start = u32::from(effective_ddf_start_hpos(
                     line_control.agnus_revision,
                     line_control.hires() || line_control.shres(),
                     line_control.ddfstrt,
                 ));
-                replay_bitplane_pointer_events_through_beam(
-                    render_events,
-                    &mut next_bitplane_pointer_event,
-                    vpos as u32,
-                    ddf_start_hpos,
-                    &mut ptrs,
-                );
-                advance_bitplane_ptrs_for_rows(
-                    &mut ptrs,
-                    1,
-                    nplanes,
-                    words_per_row,
-                    &line_control,
-                    vpos,
-                    ram_mask,
-                );
+                // Walk the line's fetch slots, merging each pointer write
+                // into its plane's counter between the fetches either side
+                // of it (the capture side's clipped-row replay does the same).
+                let mut fetched = [0usize; 8];
+                let mut modulos_added = false;
+                let mut advance_to = |ptrs: &mut [u32; 8], hpos: u32| {
+                    if modulos_added {
+                        return;
+                    }
+                    let mut line_done = false;
+                    for (plane, done) in fetched.iter_mut().enumerate().take(nplanes.min(8)) {
+                        let (words, last) = crate::chipset::agnus::bitplane_dma_line_progress(
+                            line_control.bplcon0,
+                            line_control.fmode,
+                            ddf_start,
+                            words_per_row,
+                            nplanes,
+                            plane,
+                            hpos,
+                        );
+                        ptrs[plane] =
+                            ptrs[plane].wrapping_add(2 * (words - *done) as u32) & ram_mask;
+                        *done = words;
+                        line_done |= last;
+                    }
+                    if line_done {
+                        for (plane, ptr) in ptrs.iter_mut().enumerate().take(nplanes.min(8)) {
+                            let modulo = line_control.modulo_for_plane(plane, vpos) as i64;
+                            *ptr = ((*ptr as i64).wrapping_add(modulo) as u32) & ram_mask;
+                        }
+                        modulos_added = true;
+                    }
+                };
+                while let Some(event) = render_events.get(next_bitplane_pointer_event) {
+                    if event.vpos as i32 > vpos {
+                        break;
+                    }
+                    if event.vpos as i32 == vpos && (0x0E0..=0x0FF).contains(&event.offset) {
+                        advance_to(&mut ptrs, event.hpos);
+                    }
+                    apply_bitplane_pointer_write(&mut ptrs, event.offset & 0x01FE, event.value);
+                    next_bitplane_pointer_event += 1;
+                }
+                advance_to(&mut ptrs, u32::MAX);
             }
             replay_bitplane_pointer_events_through_beam(
                 render_events,
