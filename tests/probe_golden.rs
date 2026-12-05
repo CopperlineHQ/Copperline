@@ -930,6 +930,12 @@ probe_tests! {
     // to unreachable edges keep the window closed (playfield and sprites
     // border) until a DIWSTRT write reopens it mid-screen. vAmiga-verified.
     golden_sprprobe_diwvblank => probe("sprprobe-diwvblank", "sprprobe-diwvblank.bin", 16.0);
+    // The vertical blank's last line (PAL $19) fetches the first sprite
+    // control words but is still blank for the vertical comparators: a
+    // VSTART naming it, fetched or poked there, never starts the channel,
+    // which then waits for VSTOP; line $1A is the first that displays (the
+    // A.S.S. circles-part full-height bar regression class, issue #1059).
+    golden_sprprobe_vblankline => probe("sprprobe-vblankline", "sprprobe-vblankline.bin", 16.0);
     // The vertical display window is a set/reset flop: DIWSTOP rewrites
     // behind a closed flop never re-open it, a set/reset tie resets, and
     // an unreachable DIWSTOP holds the window open only to the frame's

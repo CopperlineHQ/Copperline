@@ -411,7 +411,7 @@ impl Bus {
         }
         // TODO: near the end of a line the hardware comparator already sees
         // the next line's counter (vAmiga applies pos.v+1 from cck $E1).
-        if !self.sprite_dma_inhibited_by_vertical_blank_at(vpos) {
+        if !self.sprite_comparators_inhibited_by_vertical_blank_at(vpos) {
             self.display_dma_sprite_state[sprite].reevaluate_comparators_at(beam_y);
         }
     }
@@ -864,6 +864,18 @@ impl Bus {
         vpos < sprite_dma_first_active_vpos(self.agnus.video_standard())
     }
 
+    /// Whether the vertical blank still holds the sprite vertical
+    /// comparators off at `vpos`. The blank's last line (PAL $19, NTSC $14)
+    /// already runs the DMA slots that fetch each channel's first control
+    /// words, but it is still blank for the comparators: a VSTART or VSTOP
+    /// equal to it matches neither at the start of the line nor when a
+    /// control word fetched or written on it lands, so the first line a
+    /// sprite can display is the one after (vAmiga's `inVBlankArea`, the
+    /// Minimig sprite DMA engine's `vbl` term).
+    pub(super) fn sprite_comparators_inhibited_by_vertical_blank_at(&self, vpos: u32) -> bool {
+        vpos <= sprite_dma_first_active_vpos(self.agnus.video_standard())
+    }
+
     pub(super) fn capture_sprite_dma_words_if_due(
         &mut self,
         vpos: u32,
@@ -1160,7 +1172,9 @@ impl Bus {
                     self.fetch_sprite_words(sprite, vpos, SPRITE_DMA_SLOT1_HPOS[sprite], 0x0140)
                 {
                     state.poke_pos(words[0]);
-                    state.reevaluate_comparators_at(beam_y);
+                    if !self.sprite_comparators_inhibited_by_vertical_blank_at(vpos) {
+                        state.reevaluate_comparators_at(beam_y);
+                    }
                     self.denise.dma_write_sprpos(sprite, words[0]);
                 }
             }
@@ -1212,7 +1226,13 @@ impl Bus {
                     self.fetch_sprite_words(sprite, vpos, SPRITE_DMA_SLOT1_HPOS[sprite] + 2, 0x0142)
                 {
                     state.poke_ctl(words[0], self.agnus.revision().sprite_v9());
-                    state.reevaluate_comparators_at(beam_y);
+                    // The first control words of a field land on the
+                    // vertical blank's last line, where the comparators are
+                    // still held off: a VSTART naming that line never starts
+                    // the channel.
+                    if !self.sprite_comparators_inhibited_by_vertical_blank_at(vpos) {
+                        state.reevaluate_comparators_at(beam_y);
+                    }
                     // The CTL fetch is a SPRxCTL write: it disarms the live
                     // display latch. Software relies on the null terminator's
                     // CTL to silence a channel for good (arming it later with
