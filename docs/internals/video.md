@@ -1975,10 +1975,10 @@ unit tested on its own.
 One 64-byte uniform block goes to the GPU per presented frame: the display
 sub-rect in UV, the viewport size in physical pixels and the source region
 in texels, the strength, the scanline count, and the per-preset mask,
-curvature and vignette knobs. Three presets (`shaders/scanlines.wgsl`,
-`mask.wgsl`, `crt.wgsl`) are `include_str!`-embedded and compiled into
-pipelines at window creation, so switching preset at runtime is a pipeline
-selection, not a compile.
+curvature and vignette knobs. Four presets (`shaders/scanlines.wgsl`,
+`mask.wgsl`, `crt.wgsl`, `tv.wgsl`) are `include_str!`-embedded and compiled
+into pipelines at window creation, so switching preset at runtime is a
+pipeline selection, not a compile.
 
 `sample_display` clamps the sample half a texel inside `src_rect` rather
 than to its edge. On the boundary a linear tap is a 50/50 blend with the
@@ -1998,6 +1998,29 @@ back toward the sample instead would leave the region holding a fraction
 of the edge colour the clamp smears there. The boundary is faded to black
 over about one pixel, keyed to `fwidth` of the signed distance to the
 face, so the curve does not staircase.
+
+The `tv` preset draws that same face -- its `warp`, corner radius and
+curvature are pinned to `crt.wgsl`'s by the bezel tests, since both bezels
+open to that outline -- over a picture worked the way a domestic set fed
+composite video shows it. Nine taps along the line low-pass luma and the
+PAL colour-difference signals separately (spreads of 0.63 and 1.9 hi-res
+pixels, the 3 MHz and 1 MHz of a set's luma path and decoder), on the
+gamma-encoded signal rather than on light. The taps are a hi-res pixel
+apart whatever the texture resolution: the presentation texture is
+supersampled on high-density screens, so `uniforms_for` is told the canvas
+width in hi-res pixels and passes it in `params2.y` (`uniforms_for_rect`
+passes the crop's width). Every shader gets that lane, a custom one
+included, so a copy of `tv.wgsl` keeps its scale. The scanline beam is a
+unit-area Gaussian per channel whose spread grows with that channel's
+drive, so widening moves light rather than adding it. It is averaged over
+the fragment's height (a difference of error functions per line) rather
+than read at the fragment centre: point-sampled, a spot that narrow beats
+against the pixel rows once a row covers most of a line, painting wide
+bands over a flat field, while the average fades to the flat line mean
+as a row reaches a whole line. A slot mask replaces the grille. Halation adds 7% of a
+Gaussian-weighted 16-tap golden-angle disc around the fragment, turned per
+pixel by interleaved gradient noise so the few taps leave grain rather
+than ghost copies of a bright edge.
 
 The scanline count is what the window actually shows, not what the
 framebuffer holds (`crt_scanline_count`). The TV-aperture present path

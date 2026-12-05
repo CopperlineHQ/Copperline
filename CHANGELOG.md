@@ -10,6 +10,18 @@ for the earlier release notes.
 
 ### Added
 
+- A **CRT (TV)** shader preset, `[display] shader = "tv"`, shows the window
+  the way an Amiga looked on a living-room television through its RF or
+  composite output, a less clean picture than the 1084 monitor preset
+  (#1036). Detail softens slightly and colour bleeds past its edges, the
+  scanlines show in dark areas and swell shut in bright ones, a slot mask
+  breaks up the phosphors, and bright areas glow. It draws the same tube
+  face as **CRT (1084)**, so both monitor bezels fit it. Pick it from
+  *Video Settings -> CRT Shader* or the launcher's *CRT shader* row (see
+  docs/guide/configuration.md). `tools/publish-web` accepts `tv` in a
+  shared game manifest, and custom WGSL shaders now get the picture's
+  width in hi-res pixels in `params2.y`.
+
 - Dragging a file over the emulator window now splits the display into two
   drop zones and lights the one under the pointer (#1033). **Insert disk**
   inserts it as before; **Insert and reset** puts a floppy image in DF0: (a

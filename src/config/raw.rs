@@ -506,7 +506,7 @@ pub(crate) struct RawDisplay {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) phosphor: Option<f32>,
     /// Window shader pass: "none" (default), "scanlines", "mask", "crt",
-    /// or the path of a `.wgsl` file.
+    /// "tv", or the path of a `.wgsl` file.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) shader: Option<String>,
     /// Shader mix, 0.0 (invisible) to 1.0 (full effect, the default).

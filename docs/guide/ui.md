@@ -607,7 +607,10 @@ the guest. Overlay panels remain modal: their keys and clicks stay in the UI.
 - **CRT Shader**: the GPU tube-emulation pass over the picture --
   **Disabled**, **Scanlines** (the line structure of a 15 kHz set), **Mask**
   (an RGB phosphor shadow mask), **CRT (1084)** (both, plus a bowed tube face
-  and a corner vignette), and **Custom**, greyed unless the config names a
+  and a corner vignette), **CRT (TV)** (a domestic set fed composite: a
+  softer picture with colour bleeding past its edges, scanlines that swell
+  shut on bright lines, a slot mask and a glow around bright areas, on the
+  same tube face), and **Custom**, greyed unless the config names a
   shader of your own, which is re-read from disk each time it is chosen.
   The menu [remembers the choice](#menu-settings-persist); the start-up
   preset, the strength knob, and how to write a custom shader are

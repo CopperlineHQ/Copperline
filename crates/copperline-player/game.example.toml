@@ -56,7 +56,7 @@ model = "CD32"
 [display]
 # Defaults only; the end user can change all of these in the in-game menu,
 # and their choices persist per user.
-shader = "crt"          # none | scanlines | mask | crt
+shader = "crt"          # none | scanlines | mask | crt | tv
 bezel = "1084"          # off | 1084 | classic
 fullscreen = true
 

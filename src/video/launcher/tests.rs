@@ -5736,13 +5736,14 @@ fn shader_cycles_the_presets_and_round_trips_through_raw() {
 
     // With no user shader configured the picker offers the presets only,
     // and wraps straight back to Off.
-    for expected in ["Scanlines", "Mask", "CRT (1084)", "Disabled"] {
+    for expected in ["Scanlines", "Mask", "CRT (1084)", "CRT (TV)", "Disabled"] {
         s.cycle(LauncherField::Shader, true);
         assert_eq!(s.value_label(LauncherField::Shader), expected);
     }
     // Backwards from Off lands on the last preset, not on Custom.
     s.cycle(LauncherField::Shader, false);
-    assert_eq!(s.shader, ShaderMode::Crt);
+    assert_eq!(s.shader, ShaderMode::Tv);
+    assert_eq!(s.to_raw().display.shader.as_deref(), Some("tv"));
 
     s.cycle(LauncherField::Shader, true);
     s.cycle(LauncherField::Shader, true);
@@ -5788,7 +5789,7 @@ fn a_configured_user_shader_stays_in_the_shader_cycle() {
     // back keeps its path.
     s.cycle(LauncherField::Shader, true);
     assert_eq!(s.shader, ShaderMode::None);
-    for _ in 0..4 {
+    for _ in 0..5 {
         s.cycle(LauncherField::Shader, true);
     }
     assert_eq!(s.shader, custom);
@@ -5816,6 +5817,7 @@ fn every_shader_name_parses_back_to_its_own_mode() {
         ShaderMode::Scanlines,
         ShaderMode::Mask,
         ShaderMode::Crt,
+        ShaderMode::Tv,
         ShaderMode::Custom(PathBuf::from("shaders/Aperture.wgsl")),
     ] {
         let name = shader_name(&mode);

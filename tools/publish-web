@@ -71,7 +71,9 @@ CD_MODELS = {"CDTV", "CD32"}
 # AROS ROM from a floppy. Others pack, with a warning.
 VETTED_MODELS = {"A500", "A1200"}
 JOYSTICK_MODES = ("keys", "cd32", "off")
-SHADERS = ("none", "scanlines", "mask", "crt")
+# The desktop player's built-in presets (parse_shader in src/config), so one
+# manifest packs for both targets; the web player draws none of them yet.
+SHADERS = ("none", "scanlines", "mask", "crt", "tv")
 BEZELS = ("off", "1084", "classic")
 
 MANIFEST_KEYS = {

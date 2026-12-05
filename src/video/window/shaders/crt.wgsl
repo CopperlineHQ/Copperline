@@ -24,7 +24,8 @@ struct CrtUniforms {
     // y: scanline count across the display height.
     // z: mask kind. w: curvature.
     params: vec4<f32>,
-    // x: vignette, 0 to 1. yzw: reserved, zero.
+    // x: vignette, 0 to 1, zero for a custom shader. y: hi-res pixels
+    // across the display rect, for every shader. zw: reserved.
     params2: vec4<f32>,
 };
 

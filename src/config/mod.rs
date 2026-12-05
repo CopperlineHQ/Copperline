@@ -671,8 +671,13 @@ pub enum ShaderMode {
     /// like a slot-mask consumer tube.
     Mask,
     /// Scanlines and an aperture-grille phosphor mask together with
-    /// tube curvature and a corner vignette: the full CRT look.
+    /// tube curvature and a corner vignette: the full CRT look, modelled
+    /// on the RGB-fed 1084 monitor.
     Crt,
+    /// A domestic TV fed composite or RF: the CRT preset's tube face with
+    /// a softened, colour-bleeding picture, scanlines that swell on bright
+    /// lines, a slot mask and a glow around bright areas.
+    Tv,
     /// A user WGSL fragment shader loaded from this path at start-up.
     Custom(PathBuf),
 }
@@ -686,6 +691,7 @@ impl ShaderMode {
             ShaderMode::Scanlines => ShaderKind::Scanlines,
             ShaderMode::Mask => ShaderKind::Mask,
             ShaderMode::Crt => ShaderKind::Crt,
+            ShaderMode::Tv => ShaderKind::Tv,
             ShaderMode::Custom(_) => ShaderKind::Custom,
         }
     }
@@ -699,17 +705,19 @@ pub enum ShaderKind {
     Scanlines,
     Mask,
     Crt,
+    Tv,
     Custom,
 }
 
 impl ShaderKind {
     /// Every shader, in the order a picker offers them. `Custom` is last
     /// because it is the one that depends on a file being configured.
-    pub const MENU_ORDER: [ShaderKind; 5] = [
+    pub const MENU_ORDER: [ShaderKind; 6] = [
         ShaderKind::None,
         ShaderKind::Scanlines,
         ShaderKind::Mask,
         ShaderKind::Crt,
+        ShaderKind::Tv,
         ShaderKind::Custom,
     ];
 
@@ -722,6 +730,7 @@ impl ShaderKind {
             ShaderKind::Scanlines => "scanlines",
             ShaderKind::Mask => "mask",
             ShaderKind::Crt => "crt",
+            ShaderKind::Tv => "tv",
             ShaderKind::Custom => "custom",
         }
     }
@@ -735,9 +744,10 @@ impl ShaderKind {
             ShaderKind::None => "Disabled",
             ShaderKind::Scanlines => "Scanlines",
             ShaderKind::Mask => "Mask",
-            // Named for the monitor the preset is modelled on; the path of a
+            // Named for the set each preset is modelled on; the path of a
             // user shader is too long for a value column.
             ShaderKind::Crt => "CRT (1084)",
+            ShaderKind::Tv => "CRT (TV)",
             ShaderKind::Custom => "Custom",
         }
     }
