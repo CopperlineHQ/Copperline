@@ -241,6 +241,10 @@ for the earlier release notes.
   frame early: DESiRE's Inside the Machine now fades out on the frame the
   monitor would show it
   ([#1039](https://github.com/CopperlineHQ/Copperline/issues/1039)).
+- The WebAssembly board host is built with wasmtime 36.0.24, which fixes
+  RUSTSEC-2026-0633, RUSTSEC-2026-0634, RUSTSEC-2026-0637,
+  RUSTSEC-2026-0638, RUSTSEC-2026-0639, RUSTSEC-2026-0640,
+  RUSTSEC-2026-0642, RUSTSEC-2026-0646 and RUSTSEC-2026-0648.
 
 ## 1.3.0 - 2026-11-28
 
