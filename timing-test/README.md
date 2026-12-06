@@ -1091,7 +1091,13 @@ then `WAIT $0801` is evaluated on line 255, where `$FF >= $08`, and turns
 the background red part way along line 255, while `WAIT $FFDF` then
 `WAIT $1001` is evaluated after the wrap and turns it green on line $110;
 a model that holds the first form until the low byte wraps starts red on
-line $108 and never reaches green; vAmiga-verified band lines).
+line $108 and never reaches green; vAmiga-verified band lines), and
+`copprobe-wait255mask` (the WAIT comparator orders masked values:
+`WAIT $FFDF,$FFD6` on line 255 releases at h=$D6, because that position
+keeps every HE bit although the last position $E2 masks to only $C2, and
+turns the background red from there to the bottom; a model that judges
+the WAIT unreachable halts the Copper and leaves it dark -- the A600
+dealer demo black-parts class; vAmiga-verified red start column and line).
 Excluded by design: `ddfprobe-cc5`/`-cc6` sit on deliberate
 race boundaries and would flip on any unrelated timing change, and
 `ddfprobe-cc7` replays a chip-RAM dump of a running demo that is not

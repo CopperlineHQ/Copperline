@@ -1021,6 +1021,12 @@ probe_tests! {
     // for line 256+N. vAmiga-verified: red from line 255, green from
     // line $110.
     golden_copprobe_wait255 => probe("copprobe-wait255", "copprobe-wait255.bin", 16.0);
+    // The WAIT comparator orders masked values: with HE = $D6 the target
+    // $D6 is reached at h=$D6 on line 255 although the last position $E2
+    // masks below it, so WAIT $FFDF,$FFD6 releases and is not an
+    // end-of-list halt (the A600 dealer demo's black-parts class).
+    // vAmiga-verified: red from the same point of line 255 to the bottom.
+    golden_copprobe_wait255mask => probe("copprobe-wait255mask", "copprobe-wait255mask.bin", 16.0);
     // CLR.W COPJMP1 strobes on its read and on its write cycle. The Copper
     // requests the bus for a cycle before fetching, so the second strobe
     // restarts a list whose first MOVE rewrites COP1LC instead of jumping

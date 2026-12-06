@@ -577,6 +577,20 @@ wait for the blitter to go idle.
   `copper_wait_evaluated_on_line_255_is_already_satisfied`,
   `copper_wait_fetched_at_the_end_of_line_255_is_evaluated_after_the_wrap`,
   and the vAmiga-verified `copprobe-wait255` golden render.
+- A WAIT whose masked target lies beyond every masked position of line
+  255 never releases and acts as the list end: the Copper halts until the
+  vertical-blank restart (`CopperWait::is_end_of_list`; `$FFFF,$FFFE` is
+  the usual form). Masking does not keep beam order, so the reachability
+  test takes the largest masked value of *any* position up to `$E2`, not
+  `$E2` masked: with HE `$D6`, `WAIT $FFDF,$FFD6` targets `$D6` and
+  releases at h=`$D6`, although `$E2` masks to only `$C2`. Judging it
+  unreachable halted the Commodore A600 dealer demo's lower-panel list,
+  which carries that WAIT in one of its two buffers, so the Copper never
+  reached the COP1LC rewrite that switches back to the main list and every
+  part behind it rendered black (issue 1068). Tests:
+  `sparse_horizontal_mask_wait_on_line_255_releases_before_line_end`,
+  `masked_unreachable_waits_are_end_of_list`, and the vAmiga-verified
+  `copprobe-wait255mask` golden render.
 - With BFD clear a position-satisfied wait parks while the blitter is
   busy and resumes once the scheduled blit consumes its slots; with BFD
   set it ignores a busy blitter.
