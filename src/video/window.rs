@@ -7366,9 +7366,9 @@ impl ApplicationHandler for App {
             // effective speed is the warp level times the refresh rate, host
             // CPU permitting. Real-time pacing and headless capture stay at one
             // frame per loop.
-            // Run-ahead retires one extra speculative field per configured
-            // level on top of the committed quantum: input sampled this pass
-            // lands that many fields earlier relative to what is on
+            // Run-ahead commits one field per pass and retires one extra
+            // speculative field per configured level: input sampled this
+            // pass lands that many fields earlier relative to what is on
             // screen. The committed anchor supplies audio and host output;
             // later frames are silent speculation, with only the last image
             // presented before the anchor snapshot restores machine state.

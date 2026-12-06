@@ -21,6 +21,11 @@ mod wait_skip;
 
 const INSTRUCTIONS_PER_SLICE: usize = 32_000;
 const INSTRUCTIONS_PER_REALTIME_SLICE: usize = 8_192;
+/// The longest a run-ahead frame step runs without reaching a field
+/// boundary: two of the longest standard fields (a PAL long field of long
+/// lines), about 40 ms. Ordinary fields end well inside it; one that has
+/// not is held back by the guest or programmed slower than any display.
+const RUNAHEAD_FRAME_LIMIT_CCK: u64 = 2 * 313 * 228;
 /// About 72 microseconds of chipset time per spare phase. Occasional OS
 /// register accesses may resume local work, but a polling loop cannot spend
 /// the whole host deadline advancing devices. Checked between instructions,
@@ -1848,28 +1853,42 @@ impl Emulator {
     }
 
     /// Serialize the machine at a run-ahead anchor. Same-process bincode
-    /// like the reverse-debug ring (no framing). The anchor ends a desktop
-    /// CPU-budget quantum, so it usually falls inside a field; this is the
-    /// rollback form netplay uses, which keeps the renderer's capture of
-    /// that field so it is still presentable after [`Self::runahead_restore`].
+    /// like the reverse-debug ring (no framing). The anchor falls inside a
+    /// field: a field step ends in the slice that crossed the boundary, and
+    /// one the guest holds open ends anywhere. This is the rollback form
+    /// netplay uses, which keeps the renderer's capture of that field so it
+    /// is still presentable after [`Self::runahead_restore`].
     pub fn runahead_snapshot(&self) -> Result<Vec<u8>> {
         self.sized_snapshot(|machine, buf| machine.write_rollback_state(buf))
     }
 
-    /// Advance one speculative run-ahead frame: to the next hardware field
-    /// boundary. [`Self::step_frame`] retires a desktop CPU-budget quantum,
-    /// which is shorter than a PAL or NTSC field, so a burst that counted
-    /// quanta as frames would look less far ahead than configured and could
-    /// end without completing a field to present. Stepping is the same as
-    /// the committed quantum's; pacing and committed-frame statistics stay
-    /// with the anchor, as they do for `step_frame` during a burst.
-    pub fn step_runahead_frame(&mut self) -> Result<()> {
+    /// Advance one run-ahead frame, the committed anchor or a speculative
+    /// one: to the next hardware field boundary. [`Self::step_frame`]
+    /// retires a desktop CPU-budget quantum, shorter than a PAL or NTSC
+    /// field, so a burst built from quanta would neither commit one field
+    /// per refresh nor look the configured number of fields ahead, and
+    /// could end without completing a field to present. Stepping and
+    /// bookkeeping are the quantum's; pacing stays with the burst
+    /// (`pace_runahead_burst`).
+    ///
+    /// Returns whether the field ended. The guest can hold the beam back
+    /// with VHPOSW/VPOSW writes, so a field is not guaranteed to end; the
+    /// step gives up after [`RUNAHEAD_FRAME_LIMIT_CCK`] colour clocks rather
+    /// than spin on the window thread.
+    pub fn step_runahead_frame(&mut self) -> Result<bool> {
         let busy_started = Instant::now();
+        self.stats.started_at.get_or_insert(busy_started);
         let frame = self.bus().emulated_frames();
+        let start_cck = self.bus().emulated_cck();
         let mut cpu_idle = false;
+        // A whole field leaves no partial quantum for the next `step_frame`.
+        self.reset_realtime_quantum();
         self.begin_wait_quantum();
         let skipping = self.wait_skip_active();
-        while self.bus().emulated_frames() == frame && !self.machine.ui_debug_stop_pending() {
+        while self.bus().emulated_frames() == frame
+            && !self.machine.ui_debug_stop_pending()
+            && self.bus().emulated_cck() - start_cck < RUNAHEAD_FRAME_LIMIT_CCK
+        {
             if skipping {
                 self.run_one_step_skipping(&mut cpu_idle, INSTRUCTIONS_PER_REALTIME_SLICE)?;
             } else {
@@ -1878,7 +1897,8 @@ impl Emulator {
         }
         self.end_wait_loop();
         self.stats.busy += busy_started.elapsed();
-        Ok(())
+        self.finish_window_step()?;
+        Ok(self.bus().emulated_frames() != frame)
     }
 
     /// Capture a same-process rollback checkpoint, including CPU pipeline state.
@@ -2920,6 +2940,14 @@ impl Emulator {
             self.stats.started_at = Some(crate::timebase::Instant::now());
         }
         let reached = self.step_real_until(pc_outside)?;
+        self.finish_window_step()?;
+        Ok(reached)
+    }
+
+    /// Bookkeeping after every window step, a CPU-budget quantum or a
+    /// run-ahead field: statistics, reverse-debug capture, and the
+    /// committed-frame profile and coverage feeds.
+    fn finish_window_step(&mut self) -> Result<()> {
         if !self.runahead_speculative {
             self.stats.frames += 1;
         }
@@ -2951,7 +2979,7 @@ impl Emulator {
                 self.machine.sr()
             );
         }
-        Ok(reached)
+        Ok(())
     }
 
     fn step_real_until(&mut self, pc_outside: Option<(u32, u32)>) -> Result<bool> {
@@ -7277,14 +7305,15 @@ mod tests {
         );
     }
 
-    /// The run-ahead anchor ends a CPU-budget quantum, so it sits inside a
-    /// field. A restore that rebuilt the capture the way a save-state load
-    /// does blocked that field, so a one-frame burst often ended with no
-    /// completed field to present (#1065). The rollback form keeps it.
+    /// The run-ahead anchor sits inside a field (here a mid-field quantum
+    /// stands in for a step the guest held open, or the slice past a
+    /// boundary). A restore that rebuilt the capture the way a save-state
+    /// load does blocked that field, so a burst could end with no completed
+    /// field to present (#1065). The rollback form keeps it.
     #[test]
     fn runahead_restore_keeps_the_anchor_field_presentable() {
         let mut emu = emulator_with_audio(Box::new(crate::audio::NullSink));
-        emu.step_runahead_frame().unwrap();
+        assert!(emu.step_runahead_frame().unwrap());
         emu.step_frame().unwrap();
         assert!(emu.bus().frame_render_available());
         assert_ne!(
@@ -7295,14 +7324,14 @@ mod tests {
         let anchor_field = emu.bus().emulated_frames();
         let blob = emu.runahead_snapshot().unwrap();
 
-        emu.step_runahead_frame().unwrap();
+        assert!(emu.step_runahead_frame().unwrap());
         emu.runahead_restore(&blob).unwrap();
         assert!(
             emu.bus().frame_render_available(),
             "the last completed field survives the restore"
         );
 
-        emu.step_runahead_frame().unwrap();
+        assert!(emu.step_runahead_frame().unwrap());
         assert_eq!(emu.bus().emulated_frames(), anchor_field + 1);
         assert!(
             emu.bus().frame_render_available(),
@@ -7318,7 +7347,7 @@ mod tests {
         emu.step_frame().unwrap();
         for _ in 0..3 {
             let field = emu.bus().emulated_frames();
-            emu.step_runahead_frame().unwrap();
+            assert!(emu.step_runahead_frame().unwrap());
             assert_eq!(emu.bus().emulated_frames(), field + 1);
             assert_eq!(
                 emu.bus().agnus.vpos,

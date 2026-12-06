@@ -41,7 +41,8 @@ pub(super) enum RunAheadFuture {
     /// A field the display had not shown was rendered from the future Bus.
     Presented,
     /// Nothing newer to show: the display already holds the field the burst
-    /// ended on, or no field has completed since a reset.
+    /// ended on (the guest held a field open), or no field has completed
+    /// since a reset.
     Unchanged,
     /// A new completed field was there but rendering produced nothing.
     Unrenderable,
@@ -1016,8 +1017,9 @@ impl App {
         }
     }
 
-    /// Run one local (non-netplay) scheduler pass: a committed quantum,
-    /// plus warp's output frame skip or run-ahead's speculative frames.
+    /// Run one local (non-netplay) scheduler pass: a committed quantum plus
+    /// warp's output frame skip, or under run-ahead a committed field plus
+    /// its speculative fields.
     /// Returns `Some(rendered)` when a completed run-ahead burst handled
     /// presentation itself, `rendered` saying whether a new image went up;
     /// the caller must then skip its generic render, which would present
@@ -1037,29 +1039,33 @@ impl App {
         loop {
             let speculative = runahead > 0 && frames_done > 0;
             self.emu.set_runahead_speculative(speculative);
-            // The committed step is the ordinary paced quantum, which is
-            // shorter than a field; a speculative frame runs to the next
-            // field boundary so the burst looks the configured number of
-            // fields ahead and always ends on a completed one.
-            let step = if speculative {
+            // Run-ahead steps whole fields, the committed anchor included:
+            // the ordinary paced quantum is shorter than a field, so a burst
+            // of quanta would neither commit one field per refresh nor look
+            // the configured number of fields ahead. Warp and ordinary
+            // passes keep the quantum.
+            let step = if runahead > 0 {
                 self.emu.step_runahead_frame()
             } else {
                 #[cfg(feature = "control")]
                 {
-                    self.control_step_frame()
+                    self.control_step_frame().map(|()| true)
                 }
                 #[cfg(not(feature = "control"))]
                 {
-                    self.emu.step_frame()
+                    self.emu.step_frame().map(|()| true)
                 }
             };
-            if let Err(e) = step {
-                error!("emulator step halted: {e:?}");
-                self.cpu_halted = true;
-                self.sync_live_audio_suspension();
-                burst_complete = false;
-                break;
-            }
+            let field_ended = match step {
+                Ok(ended) => ended,
+                Err(e) => {
+                    error!("emulator step halted: {e:?}");
+                    self.cpu_halted = true;
+                    self.sync_live_audio_suspension();
+                    burst_complete = false;
+                    break;
+                }
+            };
             #[cfg(feature = "control")]
             if !speculative {
                 self.control_emit_events();
@@ -1109,7 +1115,10 @@ impl App {
                 burst_complete = false;
                 break;
             }
-            if frames_done >= total_frames {
+            // A field the guest holds open (VHPOSW/VPOSW writes) does not
+            // end: present what the burst has rather than run more capped
+            // steps on the window thread.
+            if frames_done >= total_frames || !field_ended {
                 break;
             }
             if let Some(budget) = time_budget {
@@ -1150,12 +1159,12 @@ impl App {
     }
 
     /// Present the field a completed speculative burst ended on, while its
-    /// Bus is still live. A field the display already shows is not a
-    /// failure: the committed quantum is shorter than a field, so on some
-    /// refreshes it crosses no field boundary and the burst ends on the
-    /// same field as the last one. Nor is a machine with no completed field
-    /// since a reset. Both leave the display as it is, as a committed
-    /// quantum that completes no field does.
+    /// Bus is still live. Each burst commits one field, so it normally ends
+    /// on a field the display has not shown. One that ends on the field
+    /// already shown (the guest held a field open past the step limit) or
+    /// with no completed field since a reset is not a failure: the display
+    /// keeps its image, as an ordinary quantum that completes no field
+    /// does.
     pub(super) fn present_runahead_future(&mut self) -> RunAheadFuture {
         let target = self.emu.bus().emulated_frames();
         if !self.emu.bus().frame_render_available()

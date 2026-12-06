@@ -3977,8 +3977,10 @@ fn transient_debug_observers_block_runahead() {
 /// blocks the field in progress. Within a few refreshes a burst ended with
 /// no completed field to present, or on the field already shown, and
 /// run-ahead turned itself off: "speculative frame was not renderable"
-/// (#1065). Every burst now looks whole fields ahead, presents each future
-/// field once and in order, and leaves run-ahead on.
+/// (#1065). Every burst now commits one field and looks whole fields
+/// ahead, so every refresh presents a new future field, rendered from the
+/// newest input, once and in order, and run-ahead stays on. A refresh that
+/// kept its picture would show a future computed from older input.
 #[test]
 fn runahead_bursts_present_each_future_field_once_and_stay_enabled() {
     for level in [1u8, 2, 4] {
@@ -3990,11 +3992,12 @@ fn runahead_bursts_present_each_future_field_once_and_stay_enabled() {
 
         let mut presented = Vec::new();
         for pass in 0..12 {
-            match app.step_local_burst(false) {
-                Some(true) => presented.push(app.last_rendered_emulated_frame.unwrap()),
-                Some(false) => {}
-                None => panic!("level {level}: a burst left presentation to the generic renderer"),
-            }
+            assert_eq!(
+                app.step_local_burst(false),
+                Some(true),
+                "level {level}, pass {pass}: every refresh presents a new future field"
+            );
+            presented.push(app.last_rendered_emulated_frame.unwrap());
             assert_eq!(app.run_ahead_frames, level, "run-ahead stays enabled");
             assert_eq!(
                 app.last_rendered_emulated_frame,
@@ -4010,10 +4013,10 @@ fn runahead_bursts_present_each_future_field_once_and_stay_enabled() {
     }
 }
 
-/// The committed quantum is shorter than a field, so some bursts end on the
-/// field the display already shows, and right after a reset none has
-/// completed yet. Neither is a rendering failure that should disable
-/// run-ahead; the display just keeps its image.
+/// A burst can end on the field the display already shows (the guest held
+/// a field open), and right after a reset no field has completed yet.
+/// Neither is a rendering failure that should disable run-ahead; the
+/// display just keeps its image.
 #[test]
 fn runahead_future_with_nothing_new_is_unchanged_not_unrenderable() {
     use super::app_session::RunAheadFuture;
@@ -4021,9 +4024,45 @@ fn runahead_future_with_nothing_new_is_unchanged_not_unrenderable() {
     assert!(!app.emu.bus().frame_render_available());
     assert_eq!(app.present_runahead_future(), RunAheadFuture::Unchanged);
 
-    app.emu.step_runahead_frame().unwrap();
+    assert!(app.emu.step_runahead_frame().unwrap());
     assert_eq!(app.present_runahead_future(), RunAheadFuture::Presented);
     assert_eq!(app.present_runahead_future(), RunAheadFuture::Unchanged);
+}
+
+/// The guest can hold the beam back with VHPOSW writes, so a field need not
+/// end. A run-ahead step that waited for the field to end never returned
+/// and hung the window thread; it now gives up after a bounded emulated
+/// time, the burst ends without speculating, and run-ahead stays on.
+#[test]
+fn runahead_burst_returns_when_the_guest_holds_the_field_open() {
+    // start: move.w #0,$dff02c.l ; bra.s start
+    let mut app = test_app_with_audio_cpu_and_program(
+        Box::new(NullSink),
+        crate::config::CpuModel::M68000,
+        &[0x33fc, 0x0000, 0x00df, 0xf02c, 0x60f6],
+    );
+    app.emu.set_paced(true);
+    app.emu.bus_mut().set_rtc_present(false);
+    app.run_ahead_frames = 2;
+    assert_eq!(app.runahead_effective_frames(), 2);
+    for pass in 0..3 {
+        let start = app.emu.bus().emulated_cck();
+        assert_eq!(
+            app.step_local_burst(false),
+            None,
+            "pass {pass}: no speculation past a field that does not end"
+        );
+        assert!(
+            app.emu.bus().emulated_cck() > start,
+            "the machine still runs"
+        );
+        assert_eq!(
+            app.emu.bus().emulated_frames(),
+            0,
+            "the guest holds field 0 open"
+        );
+        assert_eq!(app.run_ahead_frames, 2, "run-ahead stays enabled");
+    }
 }
 
 #[test]
