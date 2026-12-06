@@ -35,6 +35,19 @@ impl WarpSource {
     }
 }
 
+/// What a completed run-ahead burst could show from its future field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum RunAheadFuture {
+    /// A field the display had not shown was rendered from the future Bus.
+    Presented,
+    /// Nothing newer to show: the display already holds the field the burst
+    /// ended on (the guest held a field open), or no field has completed
+    /// since a reset.
+    Unchanged,
+    /// A new completed field was there but rendering produced nothing.
+    Unrenderable,
+}
+
 /// The programmatic warp holds in force, one slot per source that can
 /// hold one (`Manual` never does). Each holder releases only its own; the
 /// machine re-paces when the last one goes, and the manual toggle or power
@@ -1001,6 +1014,168 @@ impl App {
         }
         if !burst_complete {
             self.drop_run_ahead();
+        }
+    }
+
+    /// Run one local (non-netplay) scheduler pass: a committed quantum plus
+    /// warp's output frame skip, or under run-ahead a committed field plus
+    /// its speculative fields.
+    /// Returns `Some(rendered)` when a completed run-ahead burst handled
+    /// presentation itself, `rendered` saying whether a new image went up;
+    /// the caller must then skip its generic render, which would present
+    /// the rewound anchor's older field. `None` leaves rendering to it.
+    pub(super) fn step_local_burst(&mut self, headless_capture: bool) -> Option<bool> {
+        // Host mouse motion held back by the per-frame limit goes
+        // in now that the frame may have moved on.
+        self.deliver_host_mouse_motion();
+        self.update_warp_input_yield();
+        let (total_frames, runahead, time_budget) = self.burst_frames(headless_capture);
+        let burst_start = Instant::now();
+        let mut frames_done = 0usize;
+        let mut anchor_end_seconds: Option<f64> = None;
+        let mut anchor_snapshot: Option<Vec<u8>> = None;
+        let mut burst_complete = true;
+        self.emu.set_runahead_phase(runahead > 0);
+        loop {
+            let speculative = runahead > 0 && frames_done > 0;
+            self.emu.set_runahead_speculative(speculative);
+            // Run-ahead steps whole fields, the committed anchor included:
+            // the ordinary paced quantum is shorter than a field, so a burst
+            // of quanta would neither commit one field per refresh nor look
+            // the configured number of fields ahead. Warp and ordinary
+            // passes keep the quantum.
+            let step = if runahead > 0 {
+                self.emu.step_runahead_frame()
+            } else {
+                #[cfg(feature = "control")]
+                {
+                    self.control_step_frame().map(|()| true)
+                }
+                #[cfg(not(feature = "control"))]
+                {
+                    self.emu.step_frame().map(|()| true)
+                }
+            };
+            let field_ended = match step {
+                Ok(ended) => ended,
+                Err(e) => {
+                    error!("emulator step halted: {e:?}");
+                    self.cpu_halted = true;
+                    self.sync_live_audio_suspension();
+                    burst_complete = false;
+                    break;
+                }
+            };
+            #[cfg(feature = "control")]
+            if !speculative {
+                self.control_emit_events();
+            }
+            frames_done += 1;
+            if runahead > 0 && frames_done == 1 {
+                anchor_end_seconds = Some(self.emu.bus().emulated_seconds());
+                match self.emu.runahead_snapshot() {
+                    Ok(blob) => anchor_snapshot = Some(blob),
+                    Err(e) => {
+                        warn!("run-ahead disabled: anchor snapshot failed: {e:?}");
+                        self.drop_run_ahead();
+                        burst_complete = false;
+                        break;
+                    }
+                }
+            }
+            // Surface a CPU stop before any host gate can end this
+            // burst. Otherwise a simultaneous warp transition defers the
+            // pending stop until the next pass, which retires one extra
+            // instruction before the debugger receives it.
+            let stopped = self.surface_debug_stop();
+            // Poll even when stopped so automatic warp ends at the same
+            // load boundary and stays coherent with the paused target.
+            if self.poll_warp_launch() || stopped {
+                burst_complete = false;
+                break;
+            }
+            // The warp-boot gate ends its warp the frame its
+            // timestamp or storage-idle condition holds.
+            if self.poll_warp_boot() {
+                burst_complete = false;
+                break;
+            }
+            // The guest's warpmode() through the uaelib trap starts or
+            // ends its warp at the frame it was made. Committed frames
+            // only: a flip on a speculative frame would abandon the
+            // run-ahead anchor mid-burst.
+            if !speculative && self.service_uaelib() {
+                burst_complete = false;
+                break;
+            }
+            // A remote run_until frame/cck target completes the
+            // pending resume and pauses at its boundary.
+            #[cfg(feature = "control")]
+            if self.control_run_target_reached() {
+                burst_complete = false;
+                break;
+            }
+            // A field the guest holds open (VHPOSW/VPOSW writes) does not
+            // end: present what the burst has rather than run more capped
+            // steps on the window thread.
+            if frames_done >= total_frames || !field_ended {
+                break;
+            }
+            if let Some(budget) = time_budget {
+                if burst_start.elapsed() >= budget {
+                    burst_complete = false;
+                    break;
+                }
+            }
+        }
+        self.emu.set_runahead_phase(false);
+        self.emu.set_runahead_speculative(false);
+        if runahead == 0 {
+            return None;
+        }
+        let speculated = frames_done > 1;
+        let mut presentation = None;
+        if burst_complete && speculated {
+            // Rendering must finish while the future Bus is still live.
+            // The worker otherwise races the restore and the generic
+            // renderer can present the anchor instead.
+            match self.present_runahead_future() {
+                RunAheadFuture::Presented => presentation = Some(true),
+                RunAheadFuture::Unchanged => presentation = Some(false),
+                RunAheadFuture::Unrenderable => {
+                    error!("run-ahead disabled: speculative frame was not renderable");
+                    self.drop_run_ahead();
+                    burst_complete = false;
+                }
+            }
+        }
+        self.restore_runahead_anchor(anchor_snapshot.as_deref(), burst_complete, speculated);
+        // Include snapshot, render, and restore cost in the same
+        // display-period budget by pacing last against the anchor.
+        if let Some(anchor_end) = anchor_end_seconds {
+            self.emu.pace_runahead_burst(anchor_end);
+        }
+        presentation
+    }
+
+    /// Present the field a completed speculative burst ended on, while its
+    /// Bus is still live. Each burst commits one field, so it normally ends
+    /// on a field the display has not shown. One that ends on the field
+    /// already shown (the guest held a field open past the step limit) or
+    /// with no completed field since a reset is not a failure: the display
+    /// keeps its image, as an ordinary quantum that completes no field
+    /// does.
+    pub(super) fn present_runahead_future(&mut self) -> RunAheadFuture {
+        let target = self.emu.bus().emulated_frames();
+        if !self.emu.bus().frame_render_available()
+            || self.last_rendered_emulated_frame == Some(target)
+        {
+            return RunAheadFuture::Unchanged;
+        }
+        if self.finish_render_for_current_frame() {
+            RunAheadFuture::Presented
+        } else {
+            RunAheadFuture::Unrenderable
         }
     }
 

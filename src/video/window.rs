@@ -7346,11 +7346,11 @@ impl ApplicationHandler for App {
         // frame must be rendered, so warp's output frame-skip burst must not
         // apply there.
         let headless_capture = self.headless_capture_active();
-        // A completed run-ahead burst renders its future frame before the
-        // anchor is restored. Suppress the generic post-step render in that
-        // case or it would immediately replace the future image with the
-        // rewound anchor.
-        let mut runahead_presented = false;
+        // A completed run-ahead burst presents its future field before the
+        // anchor is restored (`Some(rendered)`). Suppress the generic
+        // post-step render in that case or it would immediately replace the
+        // future image with the rewound anchor's older field.
+        let mut runahead_presentation: Option<bool> = None;
         // Run one scheduler quantum. Rebuild the host framebuffer only
         // when Agnus has crossed into a new frame; the expensive renderer
         // reconstructs a completed hardware frame, not an instruction slice.
@@ -7366,9 +7366,9 @@ impl ApplicationHandler for App {
             // effective speed is the warp level times the refresh rate, host
             // CPU permitting. Real-time pacing and headless capture stay at one
             // frame per loop.
-            // Run-ahead retires one extra speculative frame per configured
-            // level on top of the presented frame: input sampled this pass
-            // lands up to that many frames earlier relative to what is on
+            // Run-ahead commits one field per pass and retires one extra
+            // speculative field per configured level: input sampled this
+            // pass lands that many fields earlier relative to what is on
             // screen. The committed anchor supplies audio and host output;
             // later frames are silent speculation, with only the last image
             // presented before the anchor snapshot restores machine state.
@@ -7384,116 +7384,7 @@ impl ApplicationHandler for App {
                     }
                 }
             } else {
-                // Host mouse motion held back by the per-frame limit goes
-                // in now that the frame may have moved on.
-                self.deliver_host_mouse_motion();
-                self.update_warp_input_yield();
-                let (total_frames, runahead, time_budget) = self.burst_frames(headless_capture);
-                let burst_start = Instant::now();
-                let mut frames_done = 0usize;
-                let mut anchor_end_seconds: Option<f64> = None;
-                let mut anchor_snapshot: Option<Vec<u8>> = None;
-                let mut burst_complete = true;
-                self.emu.set_runahead_phase(runahead > 0);
-                loop {
-                    let speculative = runahead > 0 && frames_done > 0;
-                    self.emu.set_runahead_speculative(speculative);
-                    #[cfg(feature = "control")]
-                    let step = self.control_step_frame();
-                    #[cfg(not(feature = "control"))]
-                    let step = self.emu.step_frame();
-                    if let Err(e) = step {
-                        error!("emulator step halted: {e:?}");
-                        self.cpu_halted = true;
-                        self.sync_live_audio_suspension();
-                        burst_complete = false;
-                        break;
-                    }
-                    #[cfg(feature = "control")]
-                    if !speculative {
-                        self.control_emit_events();
-                    }
-                    frames_done += 1;
-                    if runahead > 0 && frames_done == 1 {
-                        anchor_end_seconds = Some(self.emu.bus().emulated_seconds());
-                        match self.emu.runahead_snapshot() {
-                            Ok(blob) => anchor_snapshot = Some(blob),
-                            Err(e) => {
-                                warn!("run-ahead disabled: anchor snapshot failed: {e:?}");
-                                self.drop_run_ahead();
-                                burst_complete = false;
-                                break;
-                            }
-                        }
-                    }
-                    // Surface a CPU stop before any host gate can end this
-                    // burst. Otherwise a simultaneous warp transition defers the
-                    // pending stop until the next pass, which retires one extra
-                    // instruction before the debugger receives it.
-                    let stopped = self.surface_debug_stop();
-                    // Poll even when stopped so automatic warp ends at the same
-                    // load boundary and stays coherent with the paused target.
-                    if self.poll_warp_launch() || stopped {
-                        burst_complete = false;
-                        break;
-                    }
-                    // The warp-boot gate ends its warp the frame its
-                    // timestamp or storage-idle condition holds.
-                    if self.poll_warp_boot() {
-                        burst_complete = false;
-                        break;
-                    }
-                    // The guest's warpmode() through the uaelib trap starts or
-                    // ends its warp at the frame it was made. Committed frames
-                    // only: a flip on a speculative frame would abandon the
-                    // run-ahead anchor mid-burst.
-                    if !speculative && self.service_uaelib() {
-                        burst_complete = false;
-                        break;
-                    }
-                    // A remote run_until frame/cck target completes the
-                    // pending resume and pauses at its boundary.
-                    #[cfg(feature = "control")]
-                    if self.control_run_target_reached() {
-                        burst_complete = false;
-                        break;
-                    }
-                    if frames_done >= total_frames {
-                        break;
-                    }
-                    if let Some(budget) = time_budget {
-                        if burst_start.elapsed() >= budget {
-                            burst_complete = false;
-                            break;
-                        }
-                    }
-                }
-                self.emu.set_runahead_phase(false);
-                self.emu.set_runahead_speculative(false);
-                if runahead > 0 {
-                    let speculated = frames_done > 1;
-                    if burst_complete && speculated {
-                        // Rendering must finish while the future Bus is still
-                        // live. The worker otherwise races the restore and the
-                        // generic renderer below can present the anchor instead.
-                        runahead_presented = self.finish_render_for_current_frame();
-                        if !runahead_presented {
-                            error!("run-ahead disabled: speculative frame was not renderable");
-                            self.drop_run_ahead();
-                            burst_complete = false;
-                        }
-                    }
-                    self.restore_runahead_anchor(
-                        anchor_snapshot.as_deref(),
-                        burst_complete,
-                        speculated,
-                    );
-                    // Include snapshot, render, and restore cost in the same
-                    // display-period budget by pacing last against the anchor.
-                    if let Some(anchor_end) = anchor_end_seconds {
-                        self.emu.pace_runahead_burst(anchor_end);
-                    }
-                }
+                runahead_presentation = self.step_local_burst(headless_capture);
             }
             self.refresh_tool_windows_paced(event_loop);
             // A disk swapped by hand in a bridged bay is the one media change
@@ -7550,8 +7441,11 @@ impl ApplicationHandler for App {
         }
         // While powered off, leave the parked test screen in place; the
         // emulator is not advancing, so there is no new frame to show.
-        let rendered =
-            self.powered_on && (runahead_presented || self.render_emulated_frame_if_needed());
+        let rendered = self.powered_on
+            && match runahead_presentation {
+                Some(rendered) => rendered,
+                None => self.render_emulated_frame_if_needed(),
+            };
         self.stop_failed_recording();
         self.capture_clip_frame(rendered);
         self.poll_clip_save();
