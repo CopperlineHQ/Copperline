@@ -13472,6 +13472,59 @@ fn register_writes_after_bbusy_drop_survive_blit_completion() {
     assert_eq!(bus.blitter.bltcon1, 0x0000);
 }
 
+/// Software that programs the next blit without waiting for a busy line
+/// writes BLTCON0/BLTCON1 while BBUSY is still set. Agnus steps ASH, SIGN
+/// and BSH inside those live registers, so the writes replace them; the
+/// pointer write that drains the line must not publish the line's end
+/// state back over them, or the following area clear starts as a line.
+/// Regression example: Gods' "Apocalypse" clears its screen this way at
+/// the top of each frame of its line part; the clear ran as a 256-pixel
+/// line up through the demo's code on OCS/ECS (issue #1073).
+#[test]
+fn bltcon_writes_during_busy_line_survive_the_drain_into_the_next_blit() {
+    let mut bus = empty_bus();
+    bus.agnus.dmacon = DMACON_DMAEN | DMACON_BLTEN;
+    bus.agnus.hpos = 0x20;
+    // A 32-pixel OR-minterm line in octant 0, starting at ASH 8.
+    bus.blitter.bltcon0 = (8 << 12) | BLTCON0_USE_A | BLTCON0_USE_C | BLTCON0_USE_D | 0x00FA;
+    bus.blitter.bltcon1 = BLTCON1_LINE;
+    bus.blitter.bltafwm = 0xFFFF;
+    bus.blitter.bltalwm = 0xFFFF;
+    bus.blitter.bltadat = 0x8000;
+    bus.blitter.bltbdat = 0xFFFF;
+    bus.blitter.bltcmod = 40;
+    bus.blitter.bltdmod = 40;
+    bus.blitter.bltcpt = 0x1000;
+    bus.blitter.bltdpt = 0x1000;
+    for addr in (0x2000..0x2008).step_by(2) {
+        write_chip_word(&mut bus, addr, 0xFFFF);
+    }
+    assert!(!bus.custom_write(0x058, 2, ((32 << 6) | 2) as u64));
+    bus.advance_chipset(16);
+    assert!(bus.blitter.bbusy, "the line must still be drawing");
+
+    // The clear's programming, in the order the 68000 code writes it.
+    assert!(!bus.custom_write(0x040, 2, 0x0100));
+    assert!(!bus.custom_write(0x042, 2, 0x0000));
+    assert!(!bus.custom_write(0x054, 2, 0x0000));
+    assert!(!bus.custom_write(0x056, 2, 0x2000));
+    assert!(!bus.custom_write(0x066, 2, 0x0000));
+    assert_eq!(bus.blitter.bltcon0, 0x0100);
+    assert_eq!(bus.blitter.bltcon1, 0x0000);
+    assert!(!bus.custom_write(0x058, 2, ((2 << 6) | 2) as u64));
+    assert_eq!(bus.blitter.pending_is_line(), Some(false));
+
+    let mut guard = 0;
+    while bus.blitter.busy {
+        bus.advance_chipset(1);
+        guard += 1;
+        assert!(guard < 64, "the clear must finish");
+    }
+    assert_eq!(&bus.mem.chip_ram[0x2000..0x2008], &[0; 8]);
+    assert_eq!(bus.blitter.bltcon0, 0x0100);
+    assert_eq!(bus.blitter.bltcon1, 0x0000);
+}
+
 fn advance_to_terminal_cycles(bus: &mut Bus) {
     let mut guard = 0;
     while bus.blitter.bbusy {

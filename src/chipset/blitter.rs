@@ -312,6 +312,14 @@ struct LineBlitState {
     /// USEB-off wrap-triggered BZERO clear awaiting the next L3.
     #[serde(default)]
     deferred_bzero_clear: bool,
+    /// Software wrote BLTCON0 / BLTCON1 before this line published its end
+    /// state. Agnus steps ASH, SIGN and BSH inside the live registers, so
+    /// a write replaces them outright; the snapshot's end state must not be
+    /// published back over the newer value.
+    #[serde(default)]
+    con0_rewritten: bool,
+    #[serde(default)]
+    con1_rewritten: bool,
 }
 
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
@@ -558,11 +566,27 @@ impl Blitter {
         if self.bbusy {
             self.disable_pending_d_output();
         }
+        if let Some(state) = self.unpublished_line_mut() {
+            state.con0_rewritten = true;
+        }
         self.bltcon0 = val;
     }
 
     pub fn write_bltcon1(&mut self, val: u16) {
+        if let Some(state) = self.unpublished_line_mut() {
+            state.con1_rewritten = true;
+        }
         self.bltcon1 = val;
+    }
+
+    /// The in-flight line blit whose end-state BLTCON0/BLTCON1 have not been
+    /// published yet (they are published when BBUSY drops, or when a drain
+    /// runs the line to completion).
+    fn unpublished_line_mut(&mut self) -> Option<&mut LineBlitState> {
+        match self.pending.as_mut() {
+            Some(PendingBlit::Line(state)) if !state.registers_released => Some(state),
+            _ => None,
+        }
     }
 
     pub fn write_bltadat(&mut self, val: u16) {
@@ -1507,6 +1531,8 @@ impl LineBlitState {
             registers_released: false,
             previous_a_hold: None,
             deferred_bzero_clear: false,
+            con0_rewritten: false,
+            con1_rewritten: false,
         }
     }
 
@@ -1806,13 +1832,21 @@ impl LineBlitState {
         if std::mem::replace(&mut self.registers_released, true) {
             return;
         }
-        let mut con1 = self.con1 & !BLTCON1_SIGN;
-        if (self.acc as i16) < 0 {
-            con1 |= BLTCON1_SIGN;
+        // A control word software rewrote while the line was busy already
+        // holds the newer value: the line's stepped ASH/SIGN/BSH belong to
+        // the replaced contents (a drained line followed by a clear must
+        // not turn the clear into a line).
+        if !self.con1_rewritten {
+            let mut con1 = self.con1 & !BLTCON1_SIGN;
+            if (self.acc as i16) < 0 {
+                con1 |= BLTCON1_SIGN;
+            }
+            con1 = (con1 & 0x0FFF) | (self.bsh << 12);
+            blitter.bltcon1 = con1;
         }
-        con1 = (con1 & 0x0FFF) | (self.bsh << 12);
-        blitter.bltcon1 = con1;
-        blitter.bltcon0 = (self.con0 & 0x0FFF) | ((self.ash_now as u16 & 0x000F) << 12);
+        if !self.con0_rewritten {
+            blitter.bltcon0 = (self.con0 & 0x0FFF) | ((self.ash_now as u16 & 0x000F) << 12);
+        }
         let ptr_mask = blitter.dma_ptr_mask();
         blitter.bltbpt = self.bpt & ptr_mask;
         blitter.bltcpt = self.cpt & ptr_mask;
