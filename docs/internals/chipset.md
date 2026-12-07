@@ -579,6 +579,21 @@ step-pulse spacing (~40 us, 140 colour clocks): a pulse arriving sooner
 after the last accepted one -- in either direction -- is ignored, so the
 mechanism never over-steps on pulses faster than the head can move.
 
+The head travels from cylinder 0, where /TRK0 gates further outward
+pulses, to an inner end stop at cylinder 83, past the 80 cylinders that
+AmigaDOS formats (WinUAE and vAmiga stop at the same cylinder). A
+trackloader that steps beyond cylinder 79 and then counts its pulses back
+out stays where it believes it is; clamping at 79 would leave it short by
+however far it overshot (regression example: *Anathema* by Bitbuster
+Crew, issue #1070). A track with no recording -- past an image's last
+cylinder, or a slot an extended ADF, DMS, IPF or SCP image leaves empty --
+reads as unformatted media: the platter turns at the medium's speed and
+pulses the index once a revolution, and the read channel delivers random
+cells, drawn afresh each revolution from a generator seeded by the drive's
+own spin clock, so runs stay deterministic. A sync search over that noise
+eventually matches by chance, as it does on a real drive. Writes to tracks
+a standard ADF has no room for are discarded with a warning.
+
 Reads assemble MFM bitstreams from the AmigaDOS track layout (11 sectors
 per track at double density, 22 at high density);
 DSKSYNC matching, word-at-a-time DSKDAT, and DMA into chip RAM behave as

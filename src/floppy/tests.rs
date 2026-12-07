@@ -197,7 +197,7 @@ fn mfm_encode_decode_round_trip_sector_data() -> Result<()> {
     for (i, b) in adf.iter_mut().take(BYTES_PER_SECTOR).enumerate() {
         *b = i as u8;
     }
-    let words = encode_adf_track(0, &adf);
+    let words = encode_adf_track(0, &adf).expect("track inside the image");
     let decoded = decode_track_write(0, &words, SECTORS_PER_TRACK)?;
     let sector0 = decoded.iter().find(|(sector, _)| *sector == 0).unwrap();
     assert_eq!(&sector0.1[..], &adf[0..BYTES_PER_SECTOR]);
@@ -226,13 +226,13 @@ fn high_density_adf_loads_and_round_trips_22_sector_tracks() -> Result<()> {
     ctrl.insert_memory_disk_image_bytes(0, adf.clone(), "hd.adf".into(), true)?;
     assert!(ctrl.disk_inserted(0));
 
-    let words = encode_adf_track(0, &adf);
+    let words = encode_adf_track(0, &adf).expect("track inside the image");
     let decoded = decode_hd_track(0, &words)?;
     assert_eq!(decoded.len(), HD_SECTORS_PER_TRACK);
     let sector21 = decoded.iter().find(|(sector, _)| *sector == 21).unwrap();
     assert_eq!(&sector21.1[..4], b"HD21");
 
-    let words = encode_adf_track(last_track, &adf);
+    let words = encode_adf_track(last_track, &adf).expect("track inside the image");
     let decoded = decode_hd_track(last_track, &words)?;
     assert_eq!(decoded.len(), HD_SECTORS_PER_TRACK);
     let sector21 = decoded.iter().find(|(sector, _)| *sector == 21).unwrap();
@@ -1320,23 +1320,124 @@ fn outward_step_at_track_zero_is_gated_silent_by_trk0_sensor() {
 #[test]
 fn inward_step_at_inner_clamp_still_clicks() {
     // There is no inner-limit sensor: an inward pulse with the head
-    // at the last cylinder still fires the stepper and bangs the end
-    // stop audibly, even though the head cannot move further.
+    // at the end stop still fires the stepper and bangs the stop
+    // audibly, even though the head cannot move further.
     let mut ctrl = FloppyController::default();
     let selected = !CIAB_DSKMOTOR & !CIAB_DSKSEL0;
     let inward_high = selected & !CIAB_DSKDIREC;
     ctrl.write_prb(inward_high);
-    for _ in 0..CYLINDERS + 2 {
+    for _ in 0..usize::from(HEAD_INNER_STOP_CYLINDER) + 3 {
         ctrl.write_prb(inward_high & !CIAB_DSKSTEP);
         ctrl.write_prb(inward_high);
         wait_step_floor(&mut ctrl);
     }
-    assert_eq!(ctrl.selected_track(), Some((CYLINDERS as u8 - 1) * 2));
+    assert_eq!(ctrl.selected_track(), Some(HEAD_INNER_STOP_CYLINDER * 2));
     ctrl.drain_sound_steps();
 
     ctrl.write_prb(inward_high & !CIAB_DSKSTEP);
-    assert_eq!(ctrl.selected_track(), Some((CYLINDERS as u8 - 1) * 2));
+    assert_eq!(ctrl.selected_track(), Some(HEAD_INNER_STOP_CYLINDER * 2));
     assert_eq!(ctrl.drain_sound_steps().count(), 1);
+}
+
+/// Pulse STEP `count` times in one direction, each pulse past the
+/// mechanism's floor so every one is accepted.
+fn step_head(ctrl: &mut FloppyController, lines: u8, count: usize) {
+    for _ in 0..count {
+        ctrl.write_prb(lines & !CIAB_DSKSTEP);
+        ctrl.write_prb(lines);
+        wait_step_floor(ctrl);
+    }
+}
+
+#[test]
+fn head_counted_back_from_past_the_last_formatted_cylinder_lands_on_target() {
+    // The stepper carries the head past cylinder 79 towards the inner
+    // stop. A trackloader that reads one cylinder too many (cylinder 80)
+    // and steps once more keeps a software count of 81, then seeks back
+    // to cylinder 14 by stepping out 67 times. Stopping the head at 79
+    // would leave it two cylinders short, on 12, and the loader would
+    // decode the wrong data (Anathema by Bitbuster Crew, issue #1070).
+    let mut ctrl = FloppyController::default();
+    let selected = !CIAB_DSKMOTOR & !CIAB_DSKSEL0;
+    let inward_high = selected & !CIAB_DSKDIREC;
+    let outward_high = selected | CIAB_DSKDIREC;
+    ctrl.write_prb(inward_high);
+    step_head(&mut ctrl, inward_high, 81);
+    assert_eq!(ctrl.selected_track(), Some(81 * 2));
+
+    ctrl.write_prb(outward_high);
+    wait_step_floor(&mut ctrl);
+    step_head(&mut ctrl, outward_high, 67);
+    assert_eq!(ctrl.selected_track(), Some(14 * 2));
+}
+
+#[test]
+fn unformatted_track_past_the_adf_end_turns_and_syncs_on_noise() -> Result<()> {
+    // Cylinder 80 is past a standard ADF's last cylinder, so it holds no
+    // recording. The platter still turns -- the index pulses -- and the
+    // read channel's noise eventually matches the sync word, so a
+    // WORDSYNC read there completes as it does on a real drive instead of
+    // waiting forever.
+    let mut ctrl = FloppyController::default();
+    ctrl.insert_disk_image_bytes(0, vec![0; ADF_SIZE], PathBuf::from("disk.adf"), true)?;
+    let selected = !CIAB_DSKMOTOR & !CIAB_DSKSEL0;
+    let inward_high = selected & !CIAB_DSKDIREC;
+    let mut chip_ram = vec![0u8; 64];
+    ctrl.write_prb(inward_high);
+    ctrl.tick(MOTOR_READY_CCK, 0, &mut chip_ram);
+    step_head(&mut ctrl, inward_high, usize::from(CYLINDERS as u8));
+    assert_eq!(ctrl.selected_track(), Some(CYLINDERS as u8 * 2));
+    ctrl.tick(SEEK_STEP_SETTLE_CCK, 0, &mut chip_ram);
+    ctrl.take_index_pulse();
+
+    let dmacon = DMACON_DMAEN | DMACON_DISK;
+    ctrl.set_dskpt_low(0);
+    let len = DSKLEN_DMAEN | 16;
+    assert!(!ctrl.write_dsklen(len, ADK_WORDSYNC));
+    assert!(!ctrl.write_dsklen(len, ADK_WORDSYNC));
+    let track_cck = FloppyController::word_cck_for_track_words(STANDARD_ADF_TRACK_WORDS)
+        * STANDARD_ADF_TRACK_WORDS as u32;
+    let mut completed = false;
+    let mut index_pulsed = false;
+    // Noise matches a 16-bit sync word about 1.5 times a revolution; give
+    // the search plenty of turns so the check is about stalling, not luck.
+    for _ in 0..40 * 64 {
+        completed |= ctrl.tick(track_cck / 64, dmacon, &mut chip_ram);
+        index_pulsed |= ctrl.take_index_pulse();
+        if completed && index_pulsed {
+            break;
+        }
+    }
+    assert!(ctrl.drives[0].cached.unformatted);
+    assert_eq!(
+        ctrl.drives[0].cached.revs[0].bit_len,
+        STANDARD_ADF_TRACK_WORDS * 16
+    );
+    assert!(index_pulsed, "an unformatted track still passes the index");
+    assert!(completed, "a WORDSYNC read on noise eventually syncs");
+    Ok(())
+}
+
+#[test]
+fn write_past_the_adf_end_is_discarded() -> Result<()> {
+    // The head reaches cylinders a standard ADF has no room for. A write
+    // there cannot be kept; it must leave the image untouched rather than
+    // index past its end.
+    let mut ctrl = FloppyController::default();
+    ctrl.insert_disk_image_bytes(0, vec![0; ADF_SIZE], PathBuf::from("disk.adf"), false)?;
+    ctrl.make_disk_images_memory_backed();
+    let track = CYLINDERS * SIDES;
+    let words = encode_amigados_track(track, &[0xA5; SECTORS_PER_TRACK * BYTES_PER_SECTOR]);
+
+    ctrl.finish_write_words(0, track, &words, 0, 0, true);
+
+    let image = ctrl.drives[0].image.as_ref().expect("disk inserted");
+    let FloppyImageData::StandardAdf(data) = &image.data else {
+        panic!("standard ADF expected");
+    };
+    assert_eq!(data.len(), ADF_SIZE);
+    assert!(data.iter().all(|&byte| byte == 0));
+    Ok(())
 }
 
 #[test]
@@ -1810,7 +1911,11 @@ fn sync_index_matches_cell_scan_across_wrap_and_sync_changes() {
     // A standard AmigaDOS track: the head parked anywhere finds the next
     // $4489 exactly where the scan does, and an offset that is many
     // revolutions ahead is folded like the scan folds it.
-    let rev = TrackRev::new(encode_adf_track(0, &vec![0u8; ADF_SIZE]), 6334 * 16, 64);
+    let rev = TrackRev::new(
+        encode_adf_track(0, &vec![0u8; ADF_SIZE]).expect("track inside the image"),
+        6334 * 16,
+        64,
+    );
     for from in [
         0usize,
         1,
@@ -3398,7 +3503,7 @@ fn wordsync_read_reframes_at_every_sync_across_odd_length_index_wrap() -> Result
             *byte = (sector as u8).wrapping_mul(37) ^ (idx as u8).wrapping_mul(3);
         }
     }
-    let words = encode_adf_track(0, &adf);
+    let words = encode_adf_track(0, &adf).expect("track inside the image");
     // Drop the last 8 cells of the trailing gap: 16n + 8 cells per revolution.
     let bit_len = words.len() * 16 - 8;
     assert_eq!(bit_len % 16, 8);
@@ -6122,7 +6227,7 @@ fn write_dma_decodes_and_persists_track() -> Result<()> {
     let mut ctrl = FloppyController::from_config(&cfg)?;
     let mut source = vec![0u8; ADF_SIZE];
     source[0..BYTES_PER_SECTOR].fill(0xA5);
-    let words = encode_adf_track(0, &source);
+    let words = encode_adf_track(0, &source).expect("track inside the image");
     let mut chip_ram = vec![0u8; words.len() * 2 + 2];
     for (i, word) in words.iter().copied().enumerate() {
         let [hi, lo] = word.to_be_bytes();
@@ -6169,7 +6274,7 @@ fn write_dma_decodes_and_persists_high_density_track() -> Result<()> {
     let mut source = vec![0u8; HD_ADF_SIZE];
     let sector21 = 21 * BYTES_PER_SECTOR;
     source[sector21..sector21 + BYTES_PER_SECTOR].fill(0x5A);
-    let words = encode_adf_track(0, &source);
+    let words = encode_adf_track(0, &source).expect("track inside the image");
     let mut chip_ram = vec![0u8; words.len() * 2 + 2];
     for (i, word) in words.iter().copied().enumerate() {
         let [hi, lo] = word.to_be_bytes();
@@ -6210,7 +6315,7 @@ fn memory_backed_write_and_state_round_trip_preserve_bytes_without_host_io() -> 
 
     let mut source = vec![0u8; ADF_SIZE];
     source[0..BYTES_PER_SECTOR].fill(0xA5);
-    let words = encode_adf_track(0, &source);
+    let words = encode_adf_track(0, &source).expect("track inside the image");
     let mut chip_ram = vec![0u8; words.len() * 2 + 2];
     for (i, word) in words.iter().copied().enumerate() {
         let [hi, lo] = word.to_be_bytes();
@@ -6267,7 +6372,7 @@ fn floppy_turbo_bursts_write_dma_and_persists_track() -> Result<()> {
     let mut ctrl = FloppyController::from_config(&cfg)?;
     let mut source = vec![0u8; ADF_SIZE];
     source[0..BYTES_PER_SECTOR].fill(0x5C);
-    let words = encode_adf_track(0, &source);
+    let words = encode_adf_track(0, &source).expect("track inside the image");
     let mut chip_ram = vec![0u8; words.len() * 2 + 2];
     for (i, word) in words.iter().copied().enumerate() {
         let [hi, lo] = word.to_be_bytes();
@@ -6303,7 +6408,7 @@ fn trackloader_sized_wordsync_window_decodes_full_amigados_track() -> Result<()>
         }
     }
 
-    let words = encode_adf_track(track, &adf);
+    let words = encode_adf_track(track, &adf).expect("track inside the image");
     let sync_positions = words
         .iter()
         .enumerate()
@@ -6336,7 +6441,7 @@ fn trackloader_sized_wordsync_window_decodes_full_amigados_track() -> Result<()>
 #[test]
 fn standard_adf_pal_revolution_leaves_index_gap_after_last_sector() -> Result<()> {
     let adf = vec![0u8; ADF_SIZE];
-    let words = encode_adf_track(0, &adf);
+    let words = encode_adf_track(0, &adf).expect("track inside the image");
     assert_eq!(words.len(), STANDARD_ADF_TRACK_WORDS);
 
     let mut sector_sync = [None; SECTORS_PER_TRACK];

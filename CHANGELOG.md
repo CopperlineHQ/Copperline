@@ -96,6 +96,19 @@ for the earlier release notes.
 
 ### Fixed
 
+- The last part of Anathema by Bitbuster Crew loads instead of crashing
+  with a Guru Meditation. A floppy drive's head can step past cylinder
+  79, the last one AmigaDOS formats, to an end stop at cylinder 83, but
+  Copperline stopped it at 79. The demo's loader reads one cylinder too
+  many, steps to 81 by its own count, and then counts its steps back out
+  to the next part, so the head landed two cylinders short and the part
+  decrunched from the wrong data. A track with no recording -- past the
+  end of an ADF, or one an image leaves unformatted -- now reads as
+  noise with the index still pulsing, as on a real drive, so a read
+  there finds a sync word by chance rather than waiting forever, and a
+  write past the end of an ADF is discarded with a warning
+  ([#1070](https://github.com/CopperlineHQ/Copperline/issues/1070)).
+
 - The circles part of A.S.S. by Essence no longer shows a narrow grey
   bar down the screen. The last line of the vertical blank (PAL line
   $19, NTSC $14) fetches each sprite's first control words of the field,

@@ -260,7 +260,7 @@ impl FloppyImage {
             FloppyImageData::StandardAdf(adf) => {
                 if self.fault.is_empty() {
                     return Some(synthetic_track_stream(
-                        encode_adf_track(track, adf),
+                        encode_adf_track(track, adf)?,
                         density,
                     ));
                 }
