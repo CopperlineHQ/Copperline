@@ -836,6 +836,25 @@ are treated as deferred by draining first. Tests:
 `busy_bltcon0_write_disables_remaining_d_output_without_draining_blit`,
 `busy_bltsize_write_finishes_current_blit_then_starts_replacement`.
 
+A line blit steps ASH, SIGN and BSH inside the live BLTCON0/BLTCON1
+registers, and publishes that end state when BBUSY drops. A software write
+to either register while the line is busy replaces those fields outright.
+Every pixel the line then draws on a DMA slot steps the written value, as
+Agnus steps the live register. Rewriting the same control word therefore
+publishes the same end state as not writing it, and a chained line that
+reuses the control words starts from the stepped shifts. The line never
+publishes its snapshot over a written control word.
+
+Pixels that a later deferred write runs during its drain are different:
+hardware never clocks them before that write, so they leave the written
+control words alone. Code that programs its next blit without waiting
+writes BLTCON0/BLTCON1 first. The pointer write that follows drains the
+line, and the area clear behind it must still start from the written
+control words, not as a second line inheriting the old LINE bit and
+octant. Tests:
+`bltcon_writes_during_busy_line_survive_the_drain_into_the_next_blit`,
+`bltcon_rewrite_before_dma_clocked_line_pixels_keeps_stepping_shifts`.
+
 Writes after BBUSY has dropped, while the terminal cycles are still
 pending, program the next blit. They never reach the finishing one:
 `BLTCON0` latches without disabling the queued final D word, the data

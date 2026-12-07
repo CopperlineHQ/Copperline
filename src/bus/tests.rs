@@ -13472,6 +13472,153 @@ fn register_writes_after_bbusy_drop_survive_blit_completion() {
     assert_eq!(bus.blitter.bltcon1, 0x0000);
 }
 
+/// Software that programs the next blit without waiting for a busy line
+/// writes BLTCON0/BLTCON1 while BBUSY is still set. Agnus steps ASH, SIGN
+/// and BSH inside those live registers, so the writes replace them; the
+/// pointer write that drains the line must not publish the line's end
+/// state back over them, or the following area clear starts as a line.
+/// Regression example: Gods' "Apocalypse" clears its screen this way at
+/// the top of each frame of its line part; the clear ran as a 256-pixel
+/// line up through the demo's code on OCS/ECS (issue #1073).
+#[test]
+fn bltcon_writes_during_busy_line_survive_the_drain_into_the_next_blit() {
+    let mut bus = empty_bus();
+    bus.agnus.dmacon = DMACON_DMAEN | DMACON_BLTEN;
+    bus.agnus.hpos = 0x20;
+    // A 32-pixel OR-minterm line in octant 0, starting at ASH 8.
+    bus.blitter.bltcon0 = (8 << 12) | BLTCON0_USE_A | BLTCON0_USE_C | BLTCON0_USE_D | 0x00FA;
+    bus.blitter.bltcon1 = BLTCON1_LINE;
+    bus.blitter.bltafwm = 0xFFFF;
+    bus.blitter.bltalwm = 0xFFFF;
+    bus.blitter.bltadat = 0x8000;
+    bus.blitter.bltbdat = 0xFFFF;
+    bus.blitter.bltcmod = 40;
+    bus.blitter.bltdmod = 40;
+    bus.blitter.bltcpt = 0x1000;
+    bus.blitter.bltdpt = 0x1000;
+    for addr in (0x2000..0x2008).step_by(2) {
+        write_chip_word(&mut bus, addr, 0xFFFF);
+    }
+    assert!(!bus.custom_write(0x058, 2, ((32 << 6) | 2) as u64));
+    bus.advance_chipset(16);
+    assert!(bus.blitter.bbusy, "the line must still be drawing");
+
+    // The clear's programming, in the order the 68000 code writes it.
+    assert!(!bus.custom_write(0x040, 2, 0x0100));
+    assert!(!bus.custom_write(0x042, 2, 0x0000));
+    assert!(!bus.custom_write(0x054, 2, 0x0000));
+    assert!(!bus.custom_write(0x056, 2, 0x2000));
+    assert!(!bus.custom_write(0x066, 2, 0x0000));
+    assert_eq!(bus.blitter.bltcon0, 0x0100);
+    assert_eq!(bus.blitter.bltcon1, 0x0000);
+    assert!(!bus.custom_write(0x058, 2, ((2 << 6) | 2) as u64));
+    assert_eq!(bus.blitter.pending_is_line(), Some(false));
+
+    let mut guard = 0;
+    while bus.blitter.busy {
+        bus.advance_chipset(1);
+        guard += 1;
+        assert!(guard < 64, "the clear must finish");
+    }
+    assert_eq!(&bus.mem.chip_ram[0x2000..0x2008], &[0; 8]);
+    assert_eq!(bus.blitter.bltcon0, 0x0100);
+    assert_eq!(bus.blitter.bltcon1, 0x0000);
+}
+
+/// Draw a six-pixel rightward line with blitter DMA held off, optionally
+/// rewrite a control word before its first pixel, then let it run and
+/// complete normally. A second, two-pixel line at a clean destination
+/// reuses the published control words without reprogramming them.
+/// Returns (BLTCON0, BLTCON1) after the first line and the second line's
+/// first destination word.
+fn chained_line_after_control_rewrite(
+    con0: u16,
+    texture: u16,
+    rewrite: Option<(u16, u16)>,
+) -> (u16, u16, u16) {
+    fn run_until_idle(bus: &mut Bus) {
+        let mut guard = 0;
+        while bus.blitter.busy {
+            bus.advance_chipset(1);
+            guard += 1;
+            assert!(guard < 256, "the line must finish");
+        }
+    }
+    let mut bus = empty_bus();
+    bus.agnus.dmacon = DMACON_DMAEN;
+    bus.agnus.hpos = 0x20;
+    // Octant with SUD set and SIGN set: dx = 6, dy = 2.
+    bus.blitter.bltcon0 = con0;
+    bus.blitter.bltcon1 = 0x0051;
+    bus.blitter.bltafwm = 0xFFFF;
+    bus.blitter.bltalwm = 0xFFFF;
+    bus.blitter.bltadat = 0x8000;
+    bus.blitter.bltbmod = 4 * 2;
+    bus.blitter.bltamod = 4 * (2 - 6);
+    bus.blitter.bltapt = (4 * 2 - 2 * 6) as u16 as u32;
+    bus.blitter.bltcmod = 40;
+    bus.blitter.bltdmod = 40;
+    bus.blitter.bltcpt = 0x1000;
+    bus.blitter.bltdpt = 0x1000;
+    assert!(!bus.custom_write(0x072, 2, texture as u64));
+    assert!(!bus.custom_write(0x058, 2, ((6 << 6) | 2) as u64));
+    if let Some((reg, value)) = rewrite {
+        assert!(!bus.custom_write(reg as u64, 2, value as u64));
+    }
+    assert!(!bus.custom_write(0x096, 2, (0x8000 | DMACON_BLTEN) as u64));
+    run_until_idle(&mut bus);
+    let published = (bus.blitter.bltcon0, bus.blitter.bltcon1);
+
+    assert!(!bus.custom_write(0x048, 2, 0x0000));
+    assert!(!bus.custom_write(0x04A, 2, 0x2000));
+    assert!(!bus.custom_write(0x054, 2, 0x0000));
+    assert!(!bus.custom_write(0x056, 2, 0x2000));
+    assert!(!bus.custom_write(0x058, 2, ((2 << 6) | 2) as u64));
+    run_until_idle(&mut bus);
+    let word = u16::from_be_bytes([bus.mem.chip_ram[0x2000], bus.mem.chip_ram[0x2001]]);
+    (published.0, published.1, word)
+}
+
+/// A control word rewritten before a line's DMA-clocked pixels keeps being
+/// stepped by them: Agnus advances ASH, BSH and SIGN inside the live
+/// registers. Rewriting the same value therefore publishes the same end
+/// state as not writing at all, and a chained line that reuses the control
+/// words starts from the stepped shifts.
+#[test]
+fn bltcon_rewrite_before_dma_clocked_line_pixels_keeps_stepping_shifts() {
+    // BLTCON0 (ASH) with the OR minterm.
+    let con0 = BLTCON0_USE_A | BLTCON0_USE_C | BLTCON0_USE_D | 0x00FA;
+    let control = chained_line_after_control_rewrite(con0, 0xFFFF, None);
+    assert_eq!(control.0 >> 12, 6, "six rightward pixels step ASH to 6");
+    assert_eq!(control.2, 0x0300);
+    assert_eq!(
+        chained_line_after_control_rewrite(con0, 0xFFFF, Some((0x040, con0))),
+        control
+    );
+    // A different written ASH is stepped from the written value.
+    let rewritten = chained_line_after_control_rewrite(con0, 0xFFFF, Some((0x040, con0 | 0x3000)));
+    assert_eq!(rewritten.0, con0 | 0x9000);
+
+    // BLTCON1 (BSH, SIGN) with a textured minterm and one-bit textures.
+    let con0 = BLTCON0_USE_A | BLTCON0_USE_C | BLTCON0_USE_D | 0x00CA;
+    let mut textured_pixels = 0;
+    for bit in 0..16 {
+        let texture = 1u16 << bit;
+        let control = chained_line_after_control_rewrite(con0, texture, None);
+        assert_eq!(control.1 >> 12, 10, "six pixels step BSH from 0 to 10");
+        textured_pixels += usize::from(control.2 != 0);
+        assert_eq!(
+            chained_line_after_control_rewrite(con0, texture, Some((0x042, 0x0051))),
+            control,
+            "texture {texture:#06X}"
+        );
+    }
+    assert_ne!(
+        textured_pixels, 0,
+        "the textures must reach the chained line"
+    );
+}
+
 fn advance_to_terminal_cycles(bus: &mut Bus) {
     let mut guard = 0;
     while bus.blitter.bbusy {
