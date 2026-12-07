@@ -831,12 +831,16 @@ impl Blitter {
             }
             PendingBlit::Line(state) => {
                 let phase_before = state.phase;
+                let (ash_before, bsh_before) = (state.ash_now, state.bsh);
                 let b_hold = if matches!(phase_before, LineBlitPhase::L4) && !state.use_b {
                     Some(state.current_pixel_b_hold())
                 } else {
                     None
                 };
                 let done = state.tick_slot(ram, &mut self.bzero);
+                if matches!(phase_before, LineBlitPhase::L4) {
+                    state.step_rewritten_registers(self, ash_before, bsh_before);
+                }
                 if state.use_b && matches!(phase_before, LineBlitPhase::LB) {
                     // The line shifter holds the fetched word rotated by
                     // BSH; invert that rotation for the raw data register.
@@ -1825,6 +1829,29 @@ impl LineBlitState {
         self.npixels_remaining = self.npixels_remaining.saturating_sub(1);
     }
 
+    /// Step a control word software rewrote mid-line by one DMA-clocked
+    /// pixel. Agnus keeps stepping ASH, BSH and SIGN inside the live
+    /// register, so the written value advances exactly as the snapshot did
+    /// for this pixel. Pixels run by a deferred drain do not come here:
+    /// hardware never clocks them before the write that forced the drain,
+    /// so the next blit's setup stays as software wrote it.
+    fn step_rewritten_registers(&self, blitter: &mut Blitter, ash_before: i32, bsh_before: u16) {
+        if self.con0_rewritten {
+            let step = (self.ash_now - ash_before).rem_euclid(16) as u16;
+            let ash = ((blitter.bltcon0 >> 12).wrapping_add(step)) & 0x000F;
+            blitter.bltcon0 = (blitter.bltcon0 & 0x0FFF) | (ash << 12);
+        }
+        if self.con1_rewritten {
+            let step = bsh_before.wrapping_sub(self.bsh) & 0x000F;
+            let bsh = ((blitter.bltcon1 >> 12).wrapping_sub(step)) & 0x000F;
+            let mut con1 = (blitter.bltcon1 & 0x0FFF & !BLTCON1_SIGN) | (bsh << 12);
+            if (self.acc as i16) < 0 {
+                con1 |= BLTCON1_SIGN;
+            }
+            blitter.bltcon1 = con1;
+        }
+    }
+
     /// Publish the line blit's hardware-visible end state, once (see
     /// `NormalBlitState::release_registers`). The last pixel's D cycle has
     /// already advanced every one of these registers on hardware.
@@ -1832,9 +1859,10 @@ impl LineBlitState {
         if std::mem::replace(&mut self.registers_released, true) {
             return;
         }
-        // A control word software rewrote while the line was busy already
-        // holds the newer value: the line's stepped ASH/SIGN/BSH belong to
-        // the replaced contents (a drained line followed by a clear must
+        // A control word software rewrote while the line was busy holds the
+        // written value, already stepped by every DMA-clocked pixel since
+        // (`step_rewritten_registers`). Publishing the snapshot over it
+        // would discard the write (a drained line followed by a clear must
         // not turn the clear into a line).
         if !self.con1_rewritten {
             let mut con1 = self.con1 & !BLTCON1_SIGN;
