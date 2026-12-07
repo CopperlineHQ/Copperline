@@ -83,10 +83,15 @@ impl CopperWait {
             return false;
         }
 
+        // The comparator tests the masked beam against the masked target, so
+        // the WAIT can release on line 255 only if some reachable horizontal
+        // position, once masked, reaches the target. Masking is not monotonic
+        // in hpos: with HE = $D6 the last position $E2 masks to $C2, but the
+        // earlier $D6 masks to $D6, so `WAIT $FFDF,$FFD6` releases at h=$D6.
         let horizontal_mask = mask & 0x00FE;
         let target_h = target & horizontal_mask;
-        let last_reachable_h = 0x00E2 & horizontal_mask;
-        target_h > last_reachable_h
+        let max_reachable_h = max_masked_value_up_to(0x00E2, horizontal_mask);
+        target_h > max_reachable_h
     }
 
     pub fn blitter_wait_enabled(self) -> bool {
@@ -194,6 +199,30 @@ impl CopperWait {
         }
         None
     }
+}
+
+/// The largest value `value & mask` takes for any `value` in `0..=limit`.
+///
+/// Masking does not preserve order, so `limit & mask` is not always the
+/// largest: a smaller value can keep a mask bit that `limit` lacks. Every
+/// value below `limit` matches it down to some bit that is set in `limit`
+/// and clear in the value; the largest such value then has every lower bit
+/// set. So the result is the largest of `limit & mask` and, for each bit set
+/// in `limit`, that candidate masked.
+const fn max_masked_value_up_to(limit: u16, mask: u16) -> u16 {
+    let mut best = limit & mask;
+    let mut bit: u16 = 1 << 15;
+    while bit != 0 {
+        if limit & bit != 0 {
+            let below = bit - 1;
+            let candidate = ((limit & !(bit | below)) | below) & mask;
+            if candidate > best {
+                best = candidate;
+            }
+        }
+        bit >>= 1;
+    }
+    best
 }
 
 /// The Copper's WAIT comparator cannot release a wait during the last color
@@ -869,7 +898,7 @@ fn wait_comparator_released(wait: CopperWait, vpos: u32, hpos: u32, blitter_busy
 
 #[cfg(test)]
 mod tests {
-    use super::{Copper, CopperFetch, CopperInstruction, CopperWait};
+    use super::{max_masked_value_up_to, Copper, CopperFetch, CopperInstruction, CopperWait};
     use crate::chipset::agnus::COLORCLOCKS_PER_LINE;
 
     #[test]
@@ -903,6 +932,36 @@ mod tests {
         let reachable_last_visible_slot = CopperWait::new(0xFFE1, 0xFFFE);
         assert!(!reachable_last_visible_slot.is_end_of_list());
         assert!(reachable_last_visible_slot.is_satisfied(0xFF, 0xE0));
+    }
+
+    #[test]
+    fn sparse_horizontal_mask_wait_on_line_255_releases_before_line_end() {
+        // HE = $D6 masks the last position $E2 down to $C2, below the masked
+        // target $D6, but the earlier position $D6 keeps every mask bit and
+        // meets it. The comparator releases there on line 255; the WAIT is
+        // not an unreachable end-of-list.
+        let wait = CopperWait::new(0xFFDF, 0xFFD6);
+        assert!(!wait.is_end_of_list());
+        assert!(!wait.is_satisfied(0xFF, 0xD4));
+        assert!(wait.is_satisfied(0xFF, 0xD6));
+        assert!(wait.is_satisfied(0xFF, 0xDE));
+        // The comparator orders masked values, not raw beam positions: $E2
+        // masks to $C2, below the target again.
+        assert!(!wait.is_satisfied(0xFF, 0xE2));
+        assert!(!wait.is_satisfied(0xFE, 0xDE));
+        assert_eq!(wait.cck_until_satisfied(0xFF, 0x00), Some(0xD4));
+    }
+
+    #[test]
+    fn max_masked_value_scans_values_below_the_limit() {
+        for mask in (0u16..=0xFE).step_by(2) {
+            let brute = (0u16..=0xE2).map(|h| h & mask).max().unwrap();
+            assert_eq!(
+                max_masked_value_up_to(0xE2, mask),
+                brute,
+                "mask {mask:#04x}"
+            );
+        }
     }
 
     #[test]

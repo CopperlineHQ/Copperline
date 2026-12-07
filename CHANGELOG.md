@@ -112,6 +112,17 @@ for the earlier release notes.
   earlier builds load with any empty cached track rebuilt as noise
   ([#1070](https://github.com/CopperlineHQ/Copperline/issues/1070)).
 
+- Commodore France's Amiga 600 dealer demo plays its opening scroller and
+  every later part instead of a black screen. The Copper compares the
+  beam with a WAIT's position after masking both, and a masked hpos does
+  not grow with the beam: with the horizontal mask `$D6`, the position
+  `$D6` reaches the target `$D6` even though the last position on the
+  line, `$E2`, masks to only `$C2`. Copperline judged such a WAIT on line
+  255 unreachable from `$E2` alone and halted the Copper there, and the
+  demo's lower-panel list carries one, so the list never switched back to
+  the main Copper list and the display stayed black
+  ([#1068](https://github.com/CopperlineHQ/Copperline/issues/1068)).
+
 - The circles part of A.S.S. by Essence no longer shows a narrow grey
   bar down the screen. The last line of the vertical blank (PAL line
   $19, NTSC $14) fetches each sprite's first control words of the field,
