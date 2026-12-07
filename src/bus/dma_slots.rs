@@ -1861,15 +1861,22 @@ impl Bus {
             return Some(0);
         }
 
-        let line_cck = self.agnus.current_line_cck();
         if wait.compare_mask() == 0xFFFE {
             return self.cck_until_full_mask_copper_wait(wait, before);
         }
 
+        // Walk each line at its own length: NTSC alternates long and short
+        // lines, and a masked WAIT can be true for only a couple of colour
+        // clocks (HE = $DE on line 255 matches comparator positions $DE and
+        // $DF alone), so a deadline counted at the arming line's length can
+        // land past the whole window and leave the Copper asleep.
         let mut vpos = self.agnus.vpos;
         let mut hpos = self.agnus.hpos;
+        let mut line_delta = 0;
+        let mut line_cck = self.agnus.current_line_cck();
         let frame_lines = self.agnus.current_frame_lines();
-        let frame_cck = frame_lines.saturating_mul(line_cck);
+        let longest_line_cck = line_cck.max(self.line_cck_after_lines(1));
+        let frame_cck = frame_lines.saturating_mul(longest_line_cck);
         let last = before.map_or(frame_cck, |before| frame_cck.min(before));
         for delta in 1..=last {
             hpos += 1;
@@ -1879,6 +1886,8 @@ impl Bus {
                 if vpos >= frame_lines {
                     vpos = 0;
                 }
+                line_delta += 1;
+                line_cck = self.line_cck_after_lines(line_delta);
             }
             if wait.comparator_is_satisfied(vpos, hpos) {
                 return Some(delta);

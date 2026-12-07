@@ -487,7 +487,15 @@ before it leave the comparator dormant; at it, the comparator runs every
 eligible slot again and wakes the Copper at the slot it always would. A
 WAIT already at its position, including one held by a running blitter,
 gets no bound: the wake slot and the blitter-finished condition stay with
-the per-clock path. The bound is dropped by whatever can move the wake --
+the per-clock path. The position search counts every line at its own
+length, projecting NTSC's alternating long and short lines: a masked WAIT
+can be true for only a couple of colour clocks (`WAIT $FFDF,$FFDE` on line
+255 matches comparator positions `$DE` and `$DF` alone), so a bound
+counted at the arming line's length could land past the whole window and
+leave the Copper asleep to the field wrap
+(`ntsc_masked_line_255_wait_wakes_through_alternating_line_lengths`
+checks both phases against resolving the comparator afresh every clock).
+The bound is dropped by whatever can move the wake --
 a COPJMP strobe, VPOSW/VHPOSW, a DMACON write that changes the Copper's
 own DMA gate, a sleep/wake transition, reset -- and is never saved.
 
