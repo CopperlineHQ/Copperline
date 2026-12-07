@@ -4515,6 +4515,68 @@ fn copper_wait_fetched_at_the_end_of_line_255_is_evaluated_after_the_wrap() {
     }
 }
 
+/// On NTSC, run WAIT $FB01 then a line-255 WAIT `$FFDF,second` and a MOVE of
+/// $0123 into COLOR00, starting on line $F0 with long-line state `lol`.
+/// Returns the beam position of the colour clock the write happened on.
+/// `rebuild_wake_bound` drops the sleeping Copper's cached wake deadline
+/// before every clock, so the comparator is resolved afresh each time: the
+/// reference the cached deadline must reproduce.
+fn ntsc_copper_move_behind_masked_line_255_wait(
+    second: u16,
+    lol: bool,
+    rebuild_wake_bound: bool,
+) -> Option<(u32, u32)> {
+    let mut bus = empty_bus();
+    bus.set_video_standard(VideoStandard::Ntsc);
+    let cop1 = 0x0100usize;
+    let list = [
+        0xFB01, 0xFFFE, 0xFFDF, second, 0x0180, 0x0123, 0xFFFF, 0xFFFE,
+    ];
+    for (offset, word) in list.into_iter().enumerate() {
+        write_chip_word(&mut bus, cop1 + offset * 2, word);
+    }
+
+    bus.agnus.dmacon = DMACON_DMAEN | DMACON_COPEN;
+    bus.agnus.vpos = 0xF0;
+    bus.agnus.hpos = 0x30;
+    bus.agnus.lol = lol;
+    bus.copper.jump(cop1 as u32);
+
+    for _ in 0..(263 * NTSC_LONG_COLORCLOCKS_PER_LINE) {
+        if rebuild_wake_bound {
+            bus.invalidate_copper_wake_bound();
+        }
+        let at = (bus.agnus.vpos, bus.agnus.hpos);
+        bus.advance_chipset(1);
+        if bus.denise.palette[0] == 0x0123 {
+            return Some(at);
+        }
+    }
+    None
+}
+
+#[test]
+fn ntsc_masked_line_255_wait_wakes_through_alternating_line_lengths() {
+    // A masked WAIT on line 255 can be true for only a couple of colour
+    // clocks: with HE = $DE only comparator positions $DE and $DF reach
+    // the target. The sleeping Copper's wake deadline must count NTSC's
+    // alternating 228/227-clock lines as they come; counting every line
+    // at the arming line's length put the deadline two clocks past that
+    // window when the WAIT was armed on a long line, and the Copper slept
+    // through it to the end of the field. Both long-line phases must
+    // write on line 255, exactly where resolving the comparator afresh
+    // every clock writes.
+    for second in [0xFFDE, 0xFFD6] {
+        for lol in [false, true] {
+            let cached = ntsc_copper_move_behind_masked_line_255_wait(second, lol, false);
+            let reference = ntsc_copper_move_behind_masked_line_255_wait(second, lol, true);
+            let case = format!("WAIT $FFDF,{second:#06X} from lol={lol}");
+            assert_eq!(reference.map(|(vpos, _)| vpos), Some(255), "{case}");
+            assert_eq!(cached, reference, "{case}");
+        }
+    }
+}
+
 #[test]
 fn copper_wait_past_vertical_rollover_releases_on_quiet_bus() {
     // CDTV extended-ROM boot list idiom: WAIT vp=$FF hp=$DE releases in
