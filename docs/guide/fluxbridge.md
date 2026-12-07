@@ -126,6 +126,10 @@ index pulse is refused, because the interface cannot place it accurately.
   The status bar shows the drive's activity LED on its disk button and its
   track on the track counter (swap and eject are disabled for bridged
   drives).
+- **Head travel:** An emulated drive's head steps to cylinder 83, past the 80
+  cylinders AmigaDOS formats, as a real 3.5" mechanism does. A bridged drive's
+  head stops at the last cylinder the interface reports for the real drive
+  (81 on a Greaseweazle), and a write aimed past it is refused.
 - **Drive sound effects:** Copperline's floppy drive sounds are off for bridged
   drives, since the real drive makes its own noise.
 - **Emulation pacing:** A machine with a physical drive always runs at real

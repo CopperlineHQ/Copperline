@@ -1419,6 +1419,115 @@ fn unformatted_track_past_the_adf_end_turns_and_syncs_on_noise() -> Result<()> {
 }
 
 #[test]
+fn unformatted_noise_does_not_depend_on_how_time_is_sliced() -> Result<()> {
+    // The same emulated time on an unformatted track must turn the same
+    // noise whether it arrives in small ticks or in one tick that spans
+    // several revolutions, or a run would depend on its host pacing.
+    fn on_unformatted_track() -> Result<FloppyController> {
+        let mut ctrl = FloppyController::default();
+        let mut ram = vec![0u8; 64];
+        ctrl.insert_disk_image_bytes(0, vec![0; ADF_SIZE], PathBuf::from("disk.adf"), true)?;
+        let selected = !CIAB_DSKMOTOR & !CIAB_DSKSEL0;
+        let inward_high = selected & !CIAB_DSKDIREC;
+        ctrl.write_prb(inward_high);
+        ctrl.tick(MOTOR_READY_CCK, 0, &mut ram);
+        step_head(&mut ctrl, inward_high, usize::from(CYLINDERS as u8));
+        ctrl.tick(SEEK_STEP_SETTLE_CCK, 0, &mut ram);
+        assert!(ctrl.drives[0].cached.unformatted);
+        Ok(ctrl)
+    }
+    let track_cck = FloppyController::word_cck_for_track_words(STANDARD_ADF_TRACK_WORDS)
+        * STANDARD_ADF_TRACK_WORDS as u32;
+    let span = track_cck * 3 + track_cck / 3;
+    let mut ram = vec![0u8; 64];
+
+    let mut sliced = on_unformatted_track()?;
+    for _ in 0..span / 97 {
+        sliced.tick(97, 0, &mut ram);
+    }
+    sliced.tick(span % 97, 0, &mut ram);
+    let mut whole = on_unformatted_track()?;
+    whole.tick(span, 0, &mut ram);
+
+    let (a, b) = (&sliced.drives[0], &whole.drives[0]);
+    assert!(a.unformatted_revolutions >= 4, "the noise was redrawn");
+    assert_eq!(a.unformatted_revolutions, b.unformatted_revolutions);
+    assert_eq!(a.cached.revs[0].words, b.cached.revs[0].words);
+    assert_eq!(
+        (a.rotation_rev, a.rotation_bit),
+        (b.rotation_rev, b.rotation_bit)
+    );
+    Ok(())
+}
+
+#[test]
+fn v1_state_with_an_empty_cached_track_rebuilds_it_as_noise() -> Result<()> {
+    // A version 1 state cached a track with no recording as no
+    // revolutions at all. Loaded as is, the drive would keep that empty
+    // track (it is already "cached") and never turn noise there, so the
+    // FLOP migration drops it and the next tick fetches the track again.
+    use crate::savestate::chunk::{decode, encode, upgrade, FLOP, MIGRATIONS};
+    fn entry<'a>(map: &'a mut rmpv::Value, name: &str) -> &'a mut rmpv::Value {
+        let rmpv::Value::Map(entries) = map else {
+            panic!("{name}: map expected")
+        };
+        entries
+            .iter_mut()
+            .find(|(k, _)| k.as_str() == Some(name))
+            .map(|(_, v)| v)
+            .unwrap_or_else(|| panic!("{name} missing"))
+    }
+
+    let mut ctrl = FloppyController::default();
+    ctrl.insert_disk_image_bytes(0, vec![0; ADF_SIZE], PathBuf::from("disk.adf"), true)?;
+    let selected = !CIAB_DSKMOTOR & !CIAB_DSKSEL0;
+    let inward_high = selected & !CIAB_DSKDIREC;
+    let mut chip_ram = vec![0u8; 64];
+    ctrl.write_prb(inward_high);
+    ctrl.tick(MOTOR_READY_CCK, 0, &mut chip_ram);
+    step_head(&mut ctrl, inward_high, usize::from(CYLINDERS as u8));
+    ctrl.tick(SEEK_STEP_SETTLE_CCK, 0, &mut chip_ram);
+    let track = usize::from(CYLINDERS as u8) * 2;
+    assert_eq!(ctrl.drives[0].cached_track, Some(track));
+
+    // Write the drive back as version 1 had it: the track cached, with no
+    // revolution under the head.
+    let mut bytes = Vec::new();
+    encode(&ctrl, &mut bytes)?;
+    let mut controller = rmpv::decode::read_value(&mut bytes.as_slice())?;
+    let rmpv::Value::Array(drives) = entry(&mut controller, "drives") else {
+        panic!("drives: array expected")
+    };
+    let rmpv::Value::Map(drive) = &mut drives[0] else {
+        panic!("drive: map expected")
+    };
+    drive.retain(|(k, _)| k.as_str() != Some("unformatted_revolutions"));
+    *entry(&mut drives[0], "cached") =
+        rmpv::Value::Map(vec![("revs".into(), rmpv::Value::Array(Vec::new()))]);
+    let mut old = Vec::new();
+    rmpv::encode::write_value(
+        &mut old,
+        &rmpv::Value::Map(vec![("floppy".into(), controller)]),
+    )?;
+
+    let migrated = upgrade(&FLOP, 1, old, MIGRATIONS)?;
+    let mut wrapped = rmpv::decode::read_value(&mut migrated.as_slice())?;
+    let mut device = Vec::new();
+    rmpv::encode::write_value(&mut device, entry(&mut wrapped, "floppy"))?;
+    let mut restored: FloppyController = decode(&device)?;
+    assert_eq!(restored.drives[0].cached_track, None);
+
+    restored.tick(1, 0, &mut chip_ram);
+    assert_eq!(restored.drives[0].cached_track, Some(track));
+    assert!(restored.drives[0].cached.unformatted);
+    assert_eq!(
+        restored.drives[0].cached.revs[0].bit_len,
+        STANDARD_ADF_TRACK_WORDS * 16
+    );
+    Ok(())
+}
+
+#[test]
 fn write_past_the_adf_end_is_discarded() -> Result<()> {
     // The head reaches cylinders a standard ADF has no room for. A write
     // there cannot be kept; it must leave the image untouched rather than
@@ -1437,6 +1546,80 @@ fn write_past_the_adf_end_is_discarded() -> Result<()> {
     };
     assert_eq!(data.len(), ADF_SIZE);
     assert!(data.iter().all(|&byte| byte == 0));
+    Ok(())
+}
+
+#[test]
+fn zero_bit_uae_1adf_raw_track_reads_as_noise_and_keeps_its_room() -> Result<()> {
+    // WinUAE creates an unformatted UAE-1ADF track as a raw slot of zero
+    // bits with its bytes reserved, and reads it as noise. It must not
+    // read as a recorded revolution of zero cells (no flux, no sync), and
+    // a write there must still land in the reserved room and save back.
+    let reserved = vec![0u8; STANDARD_ADF_TRACK_WORDS * 2];
+    let FloppyImageData::Tracks(tracks) =
+        decode_uae_extended_adf(&ext2_track_image(1, 0, 1, &reserved))?
+    else {
+        panic!("UAE-1ADF decodes to tracks")
+    };
+    let Some(FloppyTrackImage::RawMfm {
+        bit_len,
+        stored_len,
+        ..
+    }) = &tracks[0]
+    else {
+        panic!("raw track expected")
+    };
+    assert_eq!((*bit_len, *stored_len), (0, reserved.len()));
+
+    let path = temp_ext2_track(1, 0, &reserved)?;
+    let cfg = FloppyConfig {
+        bridges: std::array::from_fn(|_| None),
+        speed: 100,
+        drives: [
+            Some(FloppyDriveConfig {
+                path: path.clone(),
+                write_protected: false,
+            }),
+            None,
+            None,
+            None,
+        ],
+    };
+    let mut ctrl = FloppyController::from_config(&cfg)?;
+    ctrl.make_disk_images_memory_backed();
+    ctrl.ensure_track(0, 0);
+    assert!(ctrl.drives[0].cached.unformatted);
+    assert_eq!(
+        ctrl.drives[0].cached.revs[0].bit_len,
+        STANDARD_ADF_TRACK_WORDS * 16
+    );
+
+    let words = encode_amigados_track(0, &[0xA5; SECTORS_PER_TRACK * BYTES_PER_SECTOR]);
+    ctrl.finish_write_words(0, 0, &words, 0, 0, false);
+    ctrl.drives[0].cached_track = None;
+    ctrl.ensure_track(0, 0);
+    assert!(!ctrl.drives[0].cached.unformatted);
+    assert_eq!(ctrl.drives[0].cached.revs[0].bit_len, words.len() * 16);
+
+    let image = ctrl.drives[0].image.as_ref().expect("disk inserted");
+    let FloppyImageData::Tracks(tracks) = &image.data else {
+        panic!("tracks expected")
+    };
+    let saved = encode_uae_extended_adf(tracks)?;
+    let FloppyImageData::Tracks(tracks) = decode_uae_extended_adf(&saved)? else {
+        panic!("UAE-1ADF decodes to tracks")
+    };
+    let Some(FloppyTrackImage::RawMfm {
+        bit_len,
+        stored_len,
+        ..
+    }) = &tracks[0]
+    else {
+        panic!("raw track expected")
+    };
+    assert_eq!(*bit_len as usize, words.len() * 16);
+    assert_eq!(*stored_len, reserved.len().max(words.len() * 2));
+    let _ = fs::remove_file(path);
     Ok(())
 }
 

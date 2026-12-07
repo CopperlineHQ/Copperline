@@ -3130,8 +3130,8 @@ impl FloppyController {
 
         if let Some(image) = drive.image.as_mut() {
             match image.track_stream(track) {
-                Some(stream) => drive.cached.revs = stream.revs,
-                None => drive.load_unformatted_revolution(track),
+                Some(stream) if !stream.revs.is_empty() => drive.cached.revs = stream.revs,
+                _ => drive.load_unformatted_revolution(track),
             }
             drive.cached_track = Some(track);
             drive.clamp_head();
@@ -3324,6 +3324,10 @@ struct FloppyDrive {
     // Cumulative spin time, for the COPPERLINE_DISK_SPEED_AFTER gate (lets the disk
     // run at full speed through boot, then be slowed for the demo).
     elapsed_cck: u64,
+    // Revolutions of noise drawn for unformatted tracks so far, the seed
+    // of the next one; see `load_unformatted_revolution`.
+    #[serde(default)]
+    unformatted_revolutions: u64,
 }
 
 impl Default for FloppyDrive {
@@ -3384,6 +3388,7 @@ impl Default for FloppyDrive {
             external_id_bit: 0,
             external_id_hold_deactivate: false,
             elapsed_cck: 0,
+            unformatted_revolutions: 0,
         }
     }
 }
@@ -3634,7 +3639,7 @@ impl FloppyDrive {
         self.cylinder = if inward {
             self.cylinder
                 .saturating_add(1)
-                .min(HEAD_INNER_STOP_CYLINDER)
+                .min(self.inner_stop_cylinder())
         } else {
             self.cylinder.saturating_sub(1)
         };
@@ -3721,12 +3726,30 @@ impl FloppyDrive {
 
     /// Puts an unformatted track under the head: noise at the inserted
     /// medium's rotation speed (see [`unformatted_revolution`]). The seed
-    /// mixes the drive's spin clock with the track, so every pass and every
-    /// track reads differently and a resumed state reads the same cells.
+    /// mixes the track with how many such revolutions the drive has drawn,
+    /// so every pass and every track reads differently, however the
+    /// emulated time is cut into ticks, and a resumed state reads the same
+    /// cells.
     fn load_unformatted_revolution(&mut self, track: usize) {
-        let seed = self.elapsed_cck ^ (track as u64).wrapping_mul(0xD6E8_FEB8_6659_FD93);
+        let seed = self
+            .unformatted_revolutions
+            .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+            ^ (track as u64).wrapping_mul(0xD6E8_FEB8_6659_FD93);
+        self.unformatted_revolutions = self.unformatted_revolutions.wrapping_add(1);
         self.cached.revs = vec![unformatted_revolution(self.density(), seed)];
         self.cached.unformatted = true;
+    }
+
+    /// The last cylinder the head can step in to: the mechanism's inner
+    /// end stop, or for a physical drive on a bridge the last cylinder that
+    /// drive reports, so the emulated head never asks the real one for a
+    /// cylinder it cannot reach.
+    fn inner_stop_cylinder(&self) -> u8 {
+        #[cfg(feature = "fluxbridge")]
+        if let Some(bridge) = self.bridge.as_ref() {
+            return HEAD_INNER_STOP_CYLINDER.min(bridge.cylinders().saturating_sub(1));
+        }
+        HEAD_INNER_STOP_CYLINDER
     }
 
     fn cur_rev(&self) -> Option<&TrackRev> {

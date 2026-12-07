@@ -103,10 +103,13 @@ for the earlier release notes.
   many, steps to 81 by its own count, and then counts its steps back out
   to the next part, so the head landed two cylinders short and the part
   decrunched from the wrong data. A track with no recording -- past the
-  end of an ADF, or one an image leaves unformatted -- now reads as
-  noise with the index still pulsing, as on a real drive, so a read
-  there finds a sync word by chance rather than waiting forever, and a
-  write past the end of an ADF is discarded with a warning
+  end of an ADF, or one an image leaves unformatted, including a
+  UAE-1ADF raw track of zero bits -- now reads as noise with the index
+  still pulsing, as on a real drive, so a read there finds a sync word
+  by chance rather than waiting forever, and a write past the end of an
+  ADF is discarded with a warning. A real drive on a FluxBridge
+  interface stops at the last cylinder it reports. Save states from
+  earlier builds load with any empty cached track rebuilt as noise
   ([#1070](https://github.com/CopperlineHQ/Copperline/issues/1070)).
 
 - The circles part of A.S.S. by Essence no longer shows a narrow grey

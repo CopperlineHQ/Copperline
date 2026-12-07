@@ -92,6 +92,8 @@ pub(crate) struct ChunkSpec {
 //   BROM v1: the identities of the built-in board firmware the machine
 //     maps (`board_rom`), added after DCAC (additive: a state without it
 //     loads unchecked, with a warning).
+//   FLOP v2: a track with no recording turns noise under the head instead
+//     of nothing. v1 payloads are upgraded by `migrate_floppy_unformatted_v1`.
 
 const fn value(tag: &[u8; 4], version: u32, name: &'static str) -> ChunkSpec {
     ChunkSpec {
@@ -156,7 +158,7 @@ pub(crate) const AGNS: ChunkSpec = bus(b"AGNS", 1, "Agnus", &["agnus"], true);
 pub(crate) const COPR: ChunkSpec = bus(b"COPR", 1, "Copper", &["copper"], true);
 pub(crate) const DENI: ChunkSpec = bus(b"DENI", 1, "Denise", &["denise", "denise_revision"], true);
 pub(crate) const BLIT: ChunkSpec = bus(b"BLIT", 1, "blitter", &["blitter"], true);
-pub(crate) const FLOP: ChunkSpec = bus(b"FLOP", 1, "floppy controller", &["floppy"], true);
+pub(crate) const FLOP: ChunkSpec = bus(b"FLOP", 2, "floppy controller", &["floppy"], true);
 pub(crate) const RTC: ChunkSpec = bus(b"RTC ", 1, "real-time clock", &["rtc", "rtc_present"], true);
 pub(crate) const GAYL: ChunkSpec = bus(b"GAYL", 1, "Gayle", &["gayle"], false);
 /// The card in Gayle's PCMCIA slot. Absent from states written before the
@@ -728,7 +730,58 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         from: 2,
         apply: migrate_cia_sdr_v2,
     },
+    Migration {
+        tag: FLOP.tag,
+        from: 1,
+        apply: migrate_floppy_unformatted_v1,
+    },
 ];
+
+/// Drop a v1 drive's cached track when it holds no revolution. Version 1
+/// cached a track with no recording (past the end of a short image, an
+/// unformatted slot of an extended ADF) as nothing at all; version 2 turns
+/// noise there, and only builds it when the track is fetched. The cache is
+/// derived from the inserted image, so dropping it makes the next tick
+/// fetch the track again, as noise. A drive with no image keeps its state.
+fn migrate_floppy_unformatted_v1(value: &mut rmpv::Value) -> Result<()> {
+    fn field<'a>(entries: &'a [(rmpv::Value, rmpv::Value)], name: &str) -> Option<&'a rmpv::Value> {
+        entries
+            .iter()
+            .find(|(k, _)| k.as_str() == Some(name))
+            .map(|(_, v)| v)
+    }
+    let rmpv::Value::Map(entries) = value else {
+        bail!("FLOP v1 payload is not a map")
+    };
+    let Some((_, rmpv::Value::Map(controller))) = entries
+        .iter_mut()
+        .find(|(k, _)| k.as_str() == Some("floppy"))
+    else {
+        bail!("FLOP v1 floppy controller missing")
+    };
+    let Some((_, rmpv::Value::Array(drives))) = controller
+        .iter_mut()
+        .find(|(k, _)| k.as_str() == Some("drives"))
+    else {
+        bail!("FLOP v1 drives missing")
+    };
+    for drive in drives {
+        let rmpv::Value::Map(fields) = drive else {
+            bail!("FLOP v1 drive is not a map")
+        };
+        let has_image = field(fields, "image").is_some_and(|image| !image.is_nil());
+        let no_revolution = field(fields, "cached")
+            .and_then(rmpv::Value::as_map)
+            .and_then(|cached| field(cached, "revs"))
+            .and_then(rmpv::Value::as_array)
+            .is_some_and(Vec::is_empty);
+        if has_image && no_revolution {
+            fields.retain(|(k, _)| k.as_str() != Some("cached_track"));
+            fields.push(("cached_track".into(), rmpv::Value::Nil));
+        }
+    }
+    Ok(())
+}
 
 /// Split a v2 SDR into SDR and the input shift register. Version 2
 /// shifted serial input straight into SDR, so mid-byte it holds the bits
