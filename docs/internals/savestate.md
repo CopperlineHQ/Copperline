@@ -519,7 +519,8 @@ Three things are versioned, at three rates:
   reordered fields, and widened integers. Unknown chunks are skipped, so a
   build may add a chunk without invalidating its states for older builds.
 
-The CIA-A and CIA-B chunks are version 3 and the ZORR chunk is version 2.
+The CIA-A and CIA-B chunks are version 3, and the ZORR and FLOP chunks are
+version 2.
 Loading a version 1
 ZORR chunk selects the earlier machine without expansion arbitration.
 An older CPU chunk without a 68040/68060 ATC field starts with an empty
@@ -540,6 +541,14 @@ showing the saved value until the eighth edge loads the whole byte. A guest
 polling SDR therefore sees nothing it could not already read at the save
 point. `chunk::MIGRATIONS` registers the CIA upgrades from both earlier
 versions.
+
+The FLOP chunk is version 2. Version 1 cached a track with no recording,
+such as a cylinder past the end of a short image or an unformatted slot of
+an extended ADF, as no revolutions at all, where version 2 turns noise
+under the head. The migration drops the cached track of any drive that has
+an image and an empty cache, so the next tick fetches the track again and
+builds the noise; the cache is derived from the inserted image, so nothing
+is lost.
 
 The rule for a change to a serialized struct is therefore:
 

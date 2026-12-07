@@ -388,6 +388,13 @@ impl Bridge {
         self.cylinder
     }
 
+    /// How many cylinders the drive reports it can reach (0 to one less).
+    /// The emulated head stops at the same place, so it never asks for a
+    /// cylinder the real head cannot get to.
+    pub fn cylinders(&self) -> u8 {
+        self.max_cylinder
+    }
+
     /// Keep the head inside what the drive can actually reach.
     fn clamp_cylinder(&self, cylinder: u8) -> u8 {
         cylinder.min(self.max_cylinder.saturating_sub(1))
@@ -519,7 +526,16 @@ impl Bridge {
         if words.is_empty() {
             return false;
         }
-        let cylinder = self.clamp_cylinder(cylinder);
+        // Clamping here would lay the cells on a cylinder the guest never
+        // asked for, over whatever that cylinder holds.
+        if cylinder >= self.max_cylinder {
+            warn!(
+                "fluxbridge: refusing the write of cylinder {cylinder}; the drive reaches \
+                 cylinders 0-{}",
+                self.max_cylinder.saturating_sub(1)
+            );
+            return false;
+        }
         self.side = side_of(side);
         self.cylinder = cylinder;
         let request = fb::WriteRequest {

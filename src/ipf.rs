@@ -492,7 +492,8 @@ impl Block {
 
 fn decode_track(imge: &Imge, area: Option<&[u8]>, info: &Info) -> Result<Option<IpfTrack>> {
     // An unformatted track carries no blocks and no cells: the head passes
-    // over noise, which is the same nothing a drive with no image reads.
+    // over noise, which the floppy controller serves for any track with no
+    // recording.
     if imge.block_count == 0 || imge.track_bits == 0 {
         return Ok(None);
     }

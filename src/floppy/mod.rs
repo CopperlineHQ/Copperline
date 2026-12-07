@@ -14,7 +14,7 @@ use crate::chipset::dma_ram::{AsDmaRam, AsDmaRamMut, DmaRamMut};
 use crate::chipset::paula::PAULA_CLOCK_HZ;
 use crate::config::{FloppyConfig, FloppyDriveConfig};
 use crate::gzip;
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{anyhow, bail, ensure, Context, Result};
 use formats::{
     FloppyImage, FloppyImageBacking, FloppyImageData, FloppyTrackImage, GZIP_IMAGE_LIMIT,
 };
@@ -95,6 +95,13 @@ impl FloppyDensity {
 }
 // IPF and SCP represent cylinders 0..=83, including unformatted slots.
 const MAX_EXTENDED_TRACKS: usize = 2 * 84;
+
+/// The innermost cylinder a 3.5" mechanism's head reaches. The stepper
+/// carries it a few cylinders past the 80 that AmigaDOS formats before it
+/// meets the inner end stop (the room copiers' 82-track modes use), so a
+/// loader that steps past cylinder 79 and then counts its steps back out
+/// lands where it expects. WinUAE and vAmiga stop at the same cylinder.
+const HEAD_INNER_STOP_CYLINDER: u8 = 83;
 const SCP_TRACKS: usize = 168;
 
 const CIAA_DSKCHANGE: u8 = 1 << 2;
@@ -2631,6 +2638,16 @@ impl FloppyController {
         let mut evicted: Vec<crate::diskfault::HeldWrite> = Vec::new();
         let fault = &mut image.fault;
         let write_result: Result<()> = match &mut image.data {
+            FloppyImageData::StandardAdf(image_data)
+                if adf_sector_offset_for(track + 1, 0, adf_sectors_per_track(image_data.len()))
+                    > image_data.len() =>
+            {
+                // The head can reach cylinders the image has no room for;
+                // a real disk would take the write, the file cannot.
+                Err(anyhow!(
+                    "track {track} lies past the image's last cylinder; write discarded"
+                ))
+            }
             FloppyImageData::StandardAdf(image_data) => {
                 let sectors_per_track = adf_sectors_per_track(image_data.len());
                 let decoded = decode_non_empty_track_write(track, write_words, sectors_per_track);
@@ -3112,8 +3129,9 @@ impl FloppyController {
         }
 
         if let Some(image) = drive.image.as_mut() {
-            if let Some(stream) = image.track_stream(track) {
-                drive.cached.revs = stream.revs;
+            match image.track_stream(track) {
+                Some(stream) if !stream.revs.is_empty() => drive.cached.revs = stream.revs,
+                _ => drive.load_unformatted_revolution(track),
             }
             drive.cached_track = Some(track);
             drive.clamp_head();
@@ -3306,6 +3324,10 @@ struct FloppyDrive {
     // Cumulative spin time, for the COPPERLINE_DISK_SPEED_AFTER gate (lets the disk
     // run at full speed through boot, then be slowed for the demo).
     elapsed_cck: u64,
+    // Revolutions of noise drawn for unformatted tracks so far, the seed
+    // of the next one; see `load_unformatted_revolution`.
+    #[serde(default)]
+    unformatted_revolutions: u64,
 }
 
 impl Default for FloppyDrive {
@@ -3366,6 +3388,7 @@ impl Default for FloppyDrive {
             external_id_bit: 0,
             external_id_hold_deactivate: false,
             elapsed_cck: 0,
+            unformatted_revolutions: 0,
         }
     }
 }
@@ -3614,7 +3637,9 @@ impl FloppyDrive {
         }
         let previous = self.cylinder;
         self.cylinder = if inward {
-            self.cylinder.saturating_add(1).min((CYLINDERS - 1) as u8)
+            self.cylinder
+                .saturating_add(1)
+                .min(self.inner_stop_cylinder())
         } else {
             self.cylinder.saturating_sub(1)
         };
@@ -3699,6 +3724,34 @@ impl FloppyDrive {
         self.cached.revs.len().max(1)
     }
 
+    /// Puts an unformatted track under the head: noise at the inserted
+    /// medium's rotation speed (see [`unformatted_revolution`]). The seed
+    /// mixes the track with how many such revolutions the drive has drawn,
+    /// so every pass and every track reads differently, however the
+    /// emulated time is cut into ticks, and a resumed state reads the same
+    /// cells.
+    fn load_unformatted_revolution(&mut self, track: usize) {
+        let seed = self
+            .unformatted_revolutions
+            .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+            ^ (track as u64).wrapping_mul(0xD6E8_FEB8_6659_FD93);
+        self.unformatted_revolutions = self.unformatted_revolutions.wrapping_add(1);
+        self.cached.revs = vec![unformatted_revolution(self.density(), seed)];
+        self.cached.unformatted = true;
+    }
+
+    /// The last cylinder the head can step in to: the mechanism's inner
+    /// end stop, or for a physical drive on a bridge the last cylinder that
+    /// drive reports, so the emulated head never asks the real one for a
+    /// cylinder it cannot reach.
+    fn inner_stop_cylinder(&self) -> u8 {
+        #[cfg(feature = "fluxbridge")]
+        if let Some(bridge) = self.bridge.as_ref() {
+            return HEAD_INNER_STOP_CYLINDER.min(bridge.cylinders().saturating_sub(1));
+        }
+        HEAD_INNER_STOP_CYLINDER
+    }
+
     fn cur_rev(&self) -> Option<&TrackRev> {
         self.cached.rev(self.rotation_rev)
     }
@@ -3780,6 +3833,12 @@ impl FloppyDrive {
         if self.rotation_bit >= bit_len {
             self.rotation_bit = 0;
             self.rotation_rev = (self.rotation_rev + 1) % self.rev_count();
+            // Noise does not repeat from one turn to the next.
+            if self.cached.unformatted {
+                if let Some(track) = self.cached_track {
+                    self.load_unformatted_revolution(track);
+                }
+            }
             // A revolution that does not close on itself -- neither
             // index-aligned nor verified clean -- is good for exactly one
             // pass under the head. Mark it done; `ensure_track` replaces it
@@ -4061,6 +4120,43 @@ impl TrackRev {
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 struct CachedTrack {
     revs: Vec<TrackRev>,
+    /// The track holds no recording, so `revs` is one revolution of
+    /// read-channel noise (see [`unformatted_revolution`]), drawn afresh
+    /// each time the index passes.
+    #[serde(default)]
+    unformatted: bool,
+}
+
+/// One revolution of a track that holds no recording: past the medium's
+/// last formatted cylinder, or a slot the image leaves empty. With no flux
+/// to follow, the drive's read amplifier turns its gain up until the noise
+/// floor crosses the pulse threshold, so the data separator hands Paula
+/// cells at random. The platter still turns at the medium's speed, so the
+/// revolution keeps its nominal length and the index still pulses once per
+/// turn. A sync search over it eventually matches by chance, as it does on
+/// hardware; a read that waited for a sync word that never came would
+/// stall the machine instead.
+///
+/// The cells come from SplitMix64 seeded by the caller, which keeps them a
+/// pure function of emulated state.
+fn unformatted_revolution(density: FloppyDensity, seed: u64) -> TrackRev {
+    let words = encoded_track_words_for(density.sectors_per_track());
+    let mut state = seed;
+    let mut cells = Vec::with_capacity(words);
+    while cells.len() < words {
+        state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut mixed = state;
+        mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        mixed ^= mixed >> 31;
+        for shift in [48, 32, 16, 0] {
+            if cells.len() < words {
+                cells.push((mixed >> shift) as u16);
+            }
+        }
+    }
+    let word_cck = FloppyController::word_cck_for_revolution(words, density);
+    TrackRev::new(cells, words * 16, word_cck)
 }
 
 /// What a physical drive's track is known to hold. Only a faithful recording
@@ -4926,10 +5022,13 @@ fn encoded_track_words_for(sectors_per_track: usize) -> usize {
         + TRACK_TRAILER_WORDS
 }
 
-fn encode_adf_track(track: usize, adf: &[u8]) -> Vec<u16> {
+/// The MFM revolution for one track of a standard ADF, or `None` past the
+/// image's last cylinder, where the medium holds no recording.
+fn encode_adf_track(track: usize, adf: &[u8]) -> Option<Vec<u16>> {
     let sectors_per_track = FloppyDensity::from_adf_len(adf.len()).sectors_per_track();
     let off = adf_sector_offset_for(track, 0, sectors_per_track);
-    encode_amigados_track(track, &adf[off..off + sectors_per_track * BYTES_PER_SECTOR])
+    let data = adf.get(off..off + sectors_per_track * BYTES_PER_SECTOR)?;
+    Some(encode_amigados_track(track, data))
 }
 
 fn encode_amigados_track(track: usize, track_data: &[u8]) -> Vec<u16> {

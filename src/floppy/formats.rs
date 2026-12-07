@@ -260,7 +260,7 @@ impl FloppyImage {
             FloppyImageData::StandardAdf(adf) => {
                 if self.fault.is_empty() {
                     return Some(synthetic_track_stream(
-                        encode_adf_track(track, adf),
+                        encode_adf_track(track, adf)?,
                         density,
                     ));
                 }
@@ -273,6 +273,8 @@ impl FloppyImage {
             FloppyImageData::Tracks(tracks) => {
                 let image_track = tracks.get(track)?.as_ref()?;
                 match image_track {
+                    // Storage reserved for a track never recorded.
+                    FloppyTrackImage::RawMfm { bit_len: 0, .. } => None,
                     FloppyTrackImage::AmigaDos(data) => Some(synthetic_track_stream(
                         encode_amigados_track(track, data),
                         density,
@@ -669,15 +671,16 @@ pub(super) fn decode_uae_extended_adf(data: &[u8]) -> Result<FloppyImageData> {
                         .map(|sector_data| FloppyTrackImage::AmigaDos(sector_data.to_vec()))
                 }
             }
+            // A raw slot of zero bits is an unformatted track: WinUAE
+            // writes new images that way, with the bytes reserved for a
+            // later write, and reads it as noise. It stays zero bits here
+            // too (the controller turns noise under the head) and keeps
+            // its reserved bytes for a write.
             1 => Some(FloppyTrackImage::RawMfm {
                 words: raw_mfm_words(track, payload, bit_len)?,
-                bit_len: if bit_len == 0 {
-                    (len * 8) as u32
-                } else {
-                    bit_len
-                },
+                bit_len,
                 stored_len: len,
-                revolutions,
+                revolutions: if bit_len == 0 { 1 } else { revolutions },
                 legacy_sync: None,
                 bitcell_ns: None,
                 density: None,

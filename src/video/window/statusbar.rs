@@ -789,7 +789,7 @@ pub(super) fn track_number_readout(track: Option<u8>) -> CounterReadout {
 
 /// The floppy counter in the chosen mode. A track is cylinder * 2 + side
 /// (`FloppyController::track_for_drive`), so CYL.SIDE splits it back into
-/// the head's cylinder -- two digits, the mechanism has 80 -- and the
+/// the head's cylinder -- two digits, the head stops at 83 -- and the
 /// /SIDE line, with the decimal point between them: `40.0`.
 pub(super) fn fdd_counter_readout(
     track: Option<u8>,

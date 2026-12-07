@@ -96,6 +96,22 @@ for the earlier release notes.
 
 ### Fixed
 
+- The last part of Anathema by Bitbuster Crew loads instead of crashing
+  with a Guru Meditation. A floppy drive's head can step past cylinder
+  79, the last one AmigaDOS formats, to an end stop at cylinder 83, but
+  Copperline stopped it at 79. The demo's loader reads one cylinder too
+  many, steps to 81 by its own count, and then counts its steps back out
+  to the next part, so the head landed two cylinders short and the part
+  decrunched from the wrong data. A track with no recording -- past the
+  end of an ADF, or one an image leaves unformatted, including a
+  UAE-1ADF raw track of zero bits -- now reads as noise with the index
+  still pulsing, as on a real drive, so a read there finds a sync word
+  by chance rather than waiting forever, and a write past the end of an
+  ADF is discarded with a warning. A real drive on a FluxBridge
+  interface stops at the last cylinder it reports. Save states from
+  earlier builds load with any empty cached track rebuilt as noise
+  ([#1070](https://github.com/CopperlineHQ/Copperline/issues/1070)).
+
 - Commodore France's Amiga 600 dealer demo plays its opening scroller and
   every later part instead of a black screen. The Copper compares the
   beam with a WAIT's position after masking both, and a masked hpos does

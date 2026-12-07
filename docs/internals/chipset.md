@@ -579,6 +579,29 @@ step-pulse spacing (~40 us, 140 colour clocks): a pulse arriving sooner
 after the last accepted one -- in either direction -- is ignored, so the
 mechanism never over-steps on pulses faster than the head can move.
 
+The head travels from cylinder 0, where /TRK0 gates further outward
+pulses, to an inner end stop at cylinder 83, past the 80 cylinders that
+AmigaDOS formats (WinUAE and vAmiga stop at the same cylinder). A
+trackloader that steps beyond cylinder 79 and then counts its pulses back
+out stays where it believes it is; clamping at 79 would leave it short by
+however far it overshot (regression example: *Anathema* by Bitbuster
+Crew, issue #1070). A real drive on a FluxBridge interface stops at the
+last cylinder that drive reports instead, so the emulated head never asks
+it for one it cannot reach, and a write the bridge is handed for a
+cylinder outside its range is refused rather than laid on another one.
+A track with no recording -- past an image's last cylinder, a slot an
+extended ADF, DMS, IPF or SCP image leaves empty, or a UAE-1ADF raw slot
+of zero bits (how WinUAE stores an unformatted track, with its bytes
+reserved for a later write) -- reads as unformatted media: the platter
+turns at the medium's speed and pulses the index once a revolution, and
+the read channel delivers random cells, drawn afresh each revolution. The
+generator is seeded by the track and by a count, kept in the save state,
+of the revolutions of noise the drive has drawn, so the cells do not
+depend on how emulated time is sliced into ticks and runs stay
+deterministic. A sync search over that noise eventually matches by
+chance, as it does on a real drive. Writes to tracks a standard ADF has
+no room for are discarded with a warning.
+
 Reads assemble MFM bitstreams from the AmigaDOS track layout (11 sectors
 per track at double density, 22 at high density);
 DSKSYNC matching, word-at-a-time DSKDAT, and DMA into chip RAM behave as
