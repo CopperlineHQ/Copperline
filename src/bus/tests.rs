@@ -3956,6 +3956,86 @@ fn intena_unmask_of_latched_vertb_arms_recognition_delay() {
     assert_ne!(bus.cpu_visible_intreq() & INT_VERTB, 0);
 }
 
+/// Advance the beam as a CPU access waiting for the chip bus does: one
+/// quantum at a time, with the timed devices deferred into the batch that
+/// the next observation applies. Stops `cck` colour clocks on, or at the
+/// `wraps`-th frame wrap, whichever comes first.
+fn defer_device_clocks(bus: &mut Bus, mut cck: u32, mut wraps: u32) {
+    while cck > 0 {
+        let (spent, tick) = bus.advance_one_chip_bus_quantum(None);
+        bus.record_slice_bus_advance(spent, tick);
+        cck = cck.saturating_sub(spent);
+        if tick.new_frames != 0 {
+            wraps = wraps.saturating_sub(1);
+            if wraps == 0 {
+                return;
+            }
+        }
+    }
+}
+
+fn bus_a_few_clocks_before_the_frame_wrap() -> Bus {
+    let mut bus = empty_bus();
+    bus.irq_latency_setting = 6;
+    bus.agnus.vpos = bus.agnus.current_frame_lines() - 1;
+    bus.agnus.hpos = bus.agnus.current_line_cck() - 5;
+    bus
+}
+
+#[test]
+fn vertb_masked_at_the_wrap_is_recognised_from_a_later_copper_enable() {
+    // VERTB rises at the wrap whether or not INTENA lets it through. While
+    // the CPU waits on the chip bus, the Copper enables it, so the pins see
+    // it from that write, and the recognition delay counts from there: not
+    // from the wrap, which would expose it at once, nor from when the
+    // deferred device batch is next applied, which would be later still.
+    let mut bus = bus_a_few_clocks_before_the_frame_wrap();
+    bus.paula.intena = INT_MASTER;
+    defer_device_clocks(&mut bus, 40, u32::MAX);
+    assert_eq!(bus.agnus.vpos, 0);
+
+    assert!(!bus.write_custom_word_from(0x09A, 0x8000 | INT_VERTB, BeamWriteSource::Copper));
+    defer_device_clocks(&mut bus, 3, u32::MAX);
+    bus.flush_timed_devices();
+    assert_eq!(bus.cpu_visible_intreq() & INT_VERTB, 0);
+    defer_device_clocks(&mut bus, 2, u32::MAX);
+    assert_eq!(bus.cpu_visible_intreq() & INT_VERTB, 0);
+    defer_device_clocks(&mut bus, 1, u32::MAX);
+    assert_ne!(bus.cpu_visible_intreq() & INT_VERTB, 0);
+}
+
+#[test]
+fn vertb_left_pending_across_a_second_wrap_keeps_its_first_deadline() {
+    // A blit long enough to hold a waiting CPU across two frame wraps leaves
+    // VERTB requested from the first; the second wrap is no new edge, so the
+    // request is visible the moment the CPU next polls.
+    let mut bus = bus_a_few_clocks_before_the_frame_wrap();
+    bus.paula.intena = INT_MASTER | INT_VERTB;
+    defer_device_clocks(&mut bus, u32::MAX, 2);
+    defer_device_clocks(&mut bus, 1, u32::MAX);
+    assert_eq!(bus.agnus.vpos, 0);
+    assert_eq!(bus.emulated_frames(), 2);
+
+    bus.flush_timed_devices();
+    assert_ne!(bus.cpu_poll_intreq(2) & INT_VERTB, 0);
+}
+
+#[test]
+fn copper_acknowledge_after_the_wrap_clears_vertb_inside_a_deferred_batch() {
+    // The Copper clears VERTB after the wrap while the CPU is still waiting
+    // on the chip bus. The request must stay cleared when the deferred
+    // device batch holding the wrap is applied.
+    let mut bus = bus_a_few_clocks_before_the_frame_wrap();
+    bus.paula.intena = INT_MASTER | INT_VERTB;
+    defer_device_clocks(&mut bus, 40, u32::MAX);
+    assert_ne!(bus.paula.intreq & INT_VERTB, 0);
+
+    assert!(!bus.write_custom_word_from(0x09C, INT_VERTB, BeamWriteSource::Copper));
+    defer_device_clocks(&mut bus, 4, u32::MAX);
+    bus.flush_timed_devices();
+    assert_eq!(bus.paula.intreq & INT_VERTB, 0);
+}
+
 #[test]
 fn copper_jump_does_not_raise_delayed_coper_immediately() {
     let mut bus = empty_bus();

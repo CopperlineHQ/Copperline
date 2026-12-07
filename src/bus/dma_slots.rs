@@ -728,7 +728,8 @@ impl Bus {
             // wrap: VERTB rose that many clocks ago.
             debug_assert_eq!(tick.new_frames, 1);
             debug_assert_eq!(self.agnus.vpos, 0);
-            self.last_frame_wrap_cck = self.emulated_cck.saturating_sub(u64::from(self.agnus.hpos));
+            let wrap_cck = self.emulated_cck.saturating_sub(u64::from(self.agnus.hpos));
+            self.raise_vertb_at_wrap(wrap_cck);
         }
         // LOF toggles in begin_new_beam_frame below. Both observers still
         // see the line count of the field in which this advance started.

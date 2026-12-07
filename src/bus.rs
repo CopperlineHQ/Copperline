@@ -958,14 +958,6 @@ pub struct Bus {
     /// Paula INTREQ. INTREQ is a bit latch, so multiple queued VBlanks
     /// collapse into one pending VERTB bit.
     pub pending_vbi: u32,
-    /// Colour clock of the most recent frame wrap, where VERTB rises. A
-    /// deferred device batch raises VERTB when it is applied, which can be
-    /// long after the wrap (a CPU access stalled behind blitter DMA), so
-    /// the recognition deadline is measured from here instead. Only read
-    /// for a wrap inside the batch being applied, and that batch is never
-    /// serialized, so this is transient too.
-    #[serde(skip)]
-    last_frame_wrap_cck: u64,
     pending_copper_frame_start: Option<u32>,
     /// Whether the Copper has been active at any point in the current field:
     /// true from the vertical-blank COP1LC strobe if Copper DMA was enabled
@@ -1429,11 +1421,11 @@ pub struct Bus {
     // instruction boundary (interrupt recognition). The CIA E-clock divider and
     // every device tick are exact under batching, so observable timing is
     // unchanged, except that a request raised inside a batch is latched only
-    // when the batch is applied; CIA inputs and VERTB carry the clock they
-    // rose at for their recognition deadline (cia_irq.rs,
-    // arm_vertb_latency_from_wrap). Transient: flushed to zero at the end of
-    // every CPU slice, and a state is only taken between slices, so skipped
-    // from serialization.
+    // when the batch is applied. CIA inputs carry the clock they rose at for
+    // their recognition deadline (cia_irq.rs), and VERTB is not batched: the
+    // beam latches it at the wrap (raise_vertb_at_wrap). Transient: flushed
+    // to zero at the end of every CPU slice, and a state is only taken
+    // between slices, so skipped from serialization.
     #[serde(skip)]
     pending_device_cck: u32,
     #[serde(skip)]
@@ -3896,7 +3888,6 @@ impl Bus {
             slice_preempted: false,
             diag_lowmem_blit: false,
             pending_vbi: 0,
-            last_frame_wrap_cck: 0,
             pending_copper_frame_start: None,
             copper_active_in_frame: false,
             copper_current_list: 1,
@@ -5665,7 +5656,6 @@ impl Bus {
         self.video_pipeline_stats = VideoPipelineStats::default();
         self.slice_preempted = false;
         self.pending_vbi = 0;
-        self.last_frame_wrap_cck = 0;
         self.pending_copper_frame_start = None;
         self.copper_active_in_frame = false;
         self.copper_current_list = 1;
@@ -8816,9 +8806,8 @@ impl Bus {
     }
 
     fn tick_peripherals(&mut self, cck: u32, agnus_tick: AgnusTick, trace_spans: &[BusTraceSpan]) {
-        if agnus_tick.new_frames > 0 {
-            self.pending_vbi = 1;
-        }
+        // VERTB is latched by the beam at the frame wrap itself
+        // (raise_vertb_at_wrap), not here when the batch is applied.
 
         // Gayle drives INT2 (PORTS) and INT6 (EXTER) as levels; Paula's
         // INTREQ latch keeps getting set while a line is asserted.
@@ -9196,48 +9185,31 @@ impl Bus {
             self.feed_drive_sounds();
         }
         self.refresh_cia_irq_lines_at(None);
-        let vertb_was_pending = self.current_enabled_irq_sources() & INT_VERTB != 0;
         self.flush_pending_vbi();
-        if agnus_tick.new_frames > 0 && !vertb_was_pending {
-            self.arm_vertb_latency_from_wrap(cck);
-        }
         self.arm_irq_recognition_latency();
     }
 
-    /// A CPU poll must see a VERTB that rose inside the deferred-device
-    /// batch: Paula drives the IPL pins from the wrap on, while the batch
-    /// would only raise the request at the next observation point, after
-    /// the instruction's poll. True at most once a frame, until the batch
-    /// holding the wrap is applied.
-    pub(crate) fn vertb_wrap_pending(&self) -> bool {
-        self.pending_device_tick.new_frames != 0 && self.paula.intena & INT_VERTB != 0
-    }
-
-    /// VERTB rises at the frame wrap. When the wrap falls inside the device
-    /// batch being applied, start its recognition deadline there rather than
-    /// at this later observation point, as the CIA route does for its edges.
-    /// The batch can be long: a CPU access waiting out blitter-nasty DMA
-    /// across the wrap applies it only when the access completes, and a
-    /// deadline counted from then made the CPU take VERTB an instruction
-    /// late, after the stalled instruction's poll had already seen it.
-    fn arm_vertb_latency_from_wrap(&mut self, batch_cck: u32) {
-        let setting = self.irq_latency_setting;
-        if setting == 0
-            || self.current_enabled_irq_sources() & INT_VERTB == 0
-            || self.irq_latency_mask & INT_VERTB != 0
-        {
-            return;
+    /// Latch VERTB in INTREQ at the frame wrap, where Agnus raises it, and
+    /// start its recognition deadline there. The timed-device batch is
+    /// applied only at the next observation point, which can be long after
+    /// the wrap: a CPU access waiting out blitter-nasty DMA across it applies
+    /// the batch when the access completes. Raising VERTB from the batch let
+    /// the stalled instruction's IPL poll miss it, and placed the request
+    /// after any Copper INTENA or INTREQ write made between the wrap and the
+    /// apply. Here it is ordered with those writes: a VERTB masked at the
+    /// wrap and enabled later is recognised from the enable, a Copper
+    /// acknowledge clears it, and a request still pending at a later wrap
+    /// keeps the deadline its first edge armed.
+    pub(super) fn raise_vertb_at_wrap(&mut self, wrap_cck: u64) {
+        self.pending_vbi = 1;
+        self.flush_pending_vbi();
+        let already_armed = self.irq_latency_mask & INT_VERTB != 0;
+        self.arm_irq_recognition_latency();
+        if !already_armed && self.irq_latency_mask & INT_VERTB != 0 {
+            // The quantum that crossed the wrap can end a clock past it.
+            self.irq_latency_visible_at[INT_VERTB.trailing_zeros() as usize] =
+                wrap_cck.saturating_add(u64::from(self.irq_latency_setting));
         }
-        let batch_start = self.emulated_cck.saturating_sub(u64::from(batch_cck));
-        let wrap = self.last_frame_wrap_cck;
-        if wrap < batch_start || wrap > self.emulated_cck {
-            return;
-        }
-        // A deadline already behind the beam leaves VERTB visible to the
-        // next poll; arm_irq_recognition_latency keeps a bit already armed.
-        self.irq_latency_mask |= INT_VERTB;
-        self.irq_latency_visible_at[INT_VERTB.trailing_zeros() as usize] =
-            wrap.saturating_add(u64::from(setting));
     }
 
     /// Forward floppy mechanism activity (disk changes, head steps,

@@ -6156,7 +6156,7 @@ impl CpuBus {
             return;
         }
         let master_enabled = self.bus.paula.intena & INT_MASTER != 0;
-        if master_enabled && (self.bus.cia_irq_forwarding_due() || self.bus.vertb_wrap_pending()) {
+        if master_enabled && self.bus.cia_irq_forwarding_due() {
             self.flush_timed_devices_dcache_coherent();
         }
         (self.sampled_irq_level, self.sampled_operand_irq_level) =
