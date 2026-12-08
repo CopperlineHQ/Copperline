@@ -662,6 +662,19 @@ rows 26, 27, 28 and 31 change from 6230/6428/3A23/131F to
 as well as sprite-playfield bit 1 when the enabled plane match fails.
 These fixture updates introduce no further emulation changes.
 
+Arming VERTB's recognition deadline from the frame wrap, rather than from
+the point a deferred device batch is applied, adds `irqprobe-nastywrap`
+and moves the bootblock handoff on the OCS and ECS probe machines from
+line 235, h=26 to line 235, h=34 of the same frame (11.393 s): the AROS
+boot now takes some VERTBs an instruction earlier. Six handoff-dependent
+renders move with it: `irqprobe-window`, both `memprobe-chipmirror`
+renders and `a500-display-boundaries` by a few pixels at an edge,
+`a500-cia-request` in one sample column, and `timing-test` by a tick or
+two in two rows. Resumed from one save state taken at 11.4 s, past the
+handoff, the emulator before and after the change renders all six
+identically, so each move comes from the boot alone. The other 100
+existing renders are byte-identical.
+
 Each probe is its own `#[test]`, so the harness runs the emulator boots in
 parallel on the available cores. The debug profile reports these tests as
 ignored; `--profile ci` and `--release` execute the comparisons.
@@ -888,7 +901,12 @@ level 1 handler: six passes, green where the handler ran from inside the
 window, red where 999 windows passed without it; run on the 68000 OCS
 machine and, as `irqprobe-window-aga`, on the 68EC020, where the window is
 shorter than the recognition delay and only arrives because the IPL pins
-trail the mask write as they trail the unmask), `memprobe-chipmirror` (the first chip DRAM bank answers
+trail the mask write as they trail the unmask), `irqprobe-nastywrap` (VERTB rises while the
+instruction after a BLTPRI copy's BLTSIZE write waits out the blit across the frame wrap; the level 3
+handler must run right after that instruction, before the marker instruction behind it. Two passes, a
+`MOVE.L #imm,BLTDPT` and a `MOVE.L #imm,D1` as the stalled instruction, painted by the Copper as
+green where the handler followed the stalled instruction and red where the marker ran first;
+vAmiga 4.4 `A500_OCS_1MB` renders both green), `memprobe-chipmirror` (the first chip DRAM bank answers
 again at $080000, $100000 and $180000 on a 512K-chip machine, checked by a
 write and a read through each image and painted as six green stripes; run
 on OCS and, as `memprobe-chipmirror-ecs`, on the 8372A whose A19 input is

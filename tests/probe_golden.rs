@@ -887,6 +887,11 @@ probe_tests! {
     // a request pending and opens a window for its handler).
     golden_irqprobe_window => probe("irqprobe-window", "irqprobe-window.bin", 16.0);
     golden_irqprobe_window_aga => probe_aga("irqprobe-window-aga", "irqprobe-window.bin", 16.0);
+    // A VERTB that rises while a chip-RAM instruction waits out a
+    // blitter-nasty copy across the frame wrap is taken right after that
+    // instruction, both for a custom-register write and for a register
+    // load (the deferred-device-batch VERTB deadline class).
+    golden_irqprobe_nastywrap => probe("irqprobe-nastywrap", "irqprobe-nastywrap.bin", 16.0);
     // The first DRAM bank repeats through the CPU's chip window on a
     // 512K-chip machine, on OCS and on an 8372A strapped for trapdoor RAM
     // alike (the class of loaders that size chip RAM by its alias).

@@ -343,6 +343,16 @@ is unchanged -- the accumulator is a host-CPU optimization only, and it is
 flushed to zero at every frame boundary (so it is never serialized into a
 save state).
 
+Interrupt requests are the exception: a source that rises inside a batch is
+only latched when the batch is applied, which can be long after it rose. A
+CPU access that waits out blitter-nasty DMA holds the batch for the whole
+wait, about a hundred lines for a large copy. CIA inputs keep the clock at
+which they rose and take their recognition deadline from it, and VERTB is
+not batched at all: the beam latches it at the wrap (see
+[](#vertb-across-a-stalled-access)). Other Paula sources raised by a batch
+(audio, disk, serial) still take their deadline from the point the batch is
+applied; no hardware capture covers them rising under a long stall.
+
 ### CPU vs blitter
 
 BLTPRI affects ownership only on colour clocks when the blitter actually
@@ -1134,6 +1144,37 @@ VHPOSR 37 CCK after the WAIT target at all sixteen horizontal phases,
 twice each. The previous five-CCK default recorded 36. This validates the
 combined Copper/interrupt/CPU/readback path, not an isolated measurement of
 the propagation delay at Paula's pins.
+
+(vertb-across-a-stalled-access)=
+### VERTB across a stalled access
+
+VERTB rises at the frame wrap, whatever the CPU is doing. When the CPU's
+next access is waiting for the chip bus -- an instruction fetched from chip
+RAM while a BLTPRI blit owns every slot -- the wrap can pass during the
+wait, and the deferred device batch is only applied once the access
+completes. VERTB is therefore not raised from the batch: the beam latches
+it in INTREQ at the wrap itself and starts its recognition deadline there.
+The stalled instruction's IPL poll, which reads Paula's live request and
+enable latches, sees the request, and the CPU takes VERTB at the end of
+that instruction, as on hardware, instead of one instruction later.
+
+Latching at the wrap also orders the request with what happens during the
+wait. A VERTB masked in INTENA at the wrap and enabled by a Copper MOVE
+later is recognised from the enable, as any newly exposed source is. A
+Copper MOVE that acknowledges VERTB after the wrap clears it for good. A
+request still pending at the next wrap, after a blit that holds the CPU for
+more than a frame, keeps the deadline its first edge armed. CIA TOD and the
+other frame-paced device work still run from the batch.
+
+The difference is visible. A frame's main loop that starts a nasty clear
+blit and then rewrites BLTAPT/BLTDPT for the next blit is interrupted by a
+VERTB handler that runs its own blit; taking the interrupt one instruction
+late lets the handler move BLTDPT after the main loop has written it, and
+the next clear lands in the wrong place. The regression example is the
+Vega demo Automa (issue #1076), whose starfield and line-drawn cube were
+left unerased. `timing-test/irqprobe-nastywrap.asm` reproduces it with a
+custom-register write and with a register load as the stalled instruction;
+vAmiga 4.4 renders both stripes green, as the golden does.
 
 ### CIA output phase and raw request visibility
 

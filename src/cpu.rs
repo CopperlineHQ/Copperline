@@ -9422,6 +9422,84 @@ mod tests {
         assert!(!cpu.bus.cia_irq_forwarding_due());
     }
 
+    /// VERTB rises at the frame wrap even while the 68000 sits in a bus
+    /// access that blitter-nasty DMA holds off across it. Paula drives the
+    /// IPL pins from the wrap on, so the stalled instruction's poll, taken
+    /// after the wait, sees the request and the exception follows that
+    /// instruction. The deferred device batch raised VERTB only when it was
+    /// next applied and counted the recognition deadline from there, which
+    /// let one more instruction run first. Both forms of stalled instruction
+    /// are covered: one that writes a custom register after the wait (the
+    /// write applies the batch before the poll) and one that touches no
+    /// device at all. Regression example: Vega's "Automa" (issue #1076),
+    /// whose next blit setup was clobbered by its VERTB handler's blits.
+    #[test]
+    fn vertb_during_a_blitter_nasty_stall_follows_the_stalled_instruction() -> Result<()> {
+        const CODE: u32 = 0x0001_0000;
+        const HANDLER: u32 = 0x0001_0200;
+        const SSP: u32 = 0x0007_FFFE;
+        let setup: &[u16] = &[
+            0x33fc, 0x8640, 0x00df, 0xf096, // MOVE.W #SET|BLTPRI|DMAEN|BLTEN,DMACON
+            0x23fc, 0x0002, 0x0000, 0x00df, 0xf050, // MOVE.L #$20000,BLTAPT
+            0x23fc, 0x0003, 0x0000, 0x00df, 0xf054, // MOVE.L #$30000,BLTDPT
+            0x23fc, 0x09f0, 0x0000, 0x00df, 0xf040, // MOVE.L #A->D copy,BLTCON0/1
+            0x23fc, 0xffff, 0xffff, 0x00df, 0xf044, // MOVE.L #-1,BLTAFWM/BLTALWM
+            0x23fc, 0x0000, 0x0000, 0x00df, 0xf064, // MOVE.L #0,BLTAMOD/BLTDMOD
+            0x33fc, 0x0400, 0x00df, 0xf058, // MOVE.W #16 lines x 64 words,BLTSIZE
+        ];
+        let stalled_forms: [(&str, &[u16]); 2] = [
+            ("custom write", &[0x23fc, 0x0004, 0x0000, 0x00df, 0xf054]), // MOVE.L #$40000,BLTDPT
+            ("register load", &[0x223c, 0x1234, 0x5678]),                // MOVE.L #$12345678,D1
+        ];
+        for (form, stalled) in stalled_forms {
+            let mut program = setup.to_vec();
+            program.extend_from_slice(stalled);
+            let next = CODE + 2 * program.len() as u32;
+            program.extend_from_slice(&[
+                0x7401, // MOVEQ #1,D2: must not run before the handler
+                0x60fe, // BRA.S *
+            ]);
+
+            let mut bus = test_bus_with_pc(CODE);
+            bus.irq_latency_setting = 6;
+            bus.set_cpu_bus_arbitration_enabled(true);
+            write_program(&mut bus, CODE, &program);
+            write_program(&mut bus, HANDLER, &[0x4e72, 0x2700]); // STOP #$2700
+            set_autovector(&mut bus, 3, HANDLER);
+            bus.paula.intena = INT_MASTER | INT_VERTB;
+            let mut machine = M68kMachine::new(bus, CpuModel::M68000, false)?;
+            machine.cpu.set_sr(0x2000);
+            // Start the ~2,000-CCK blit a few lines before the wrap so the
+            // instruction after BLTSIZE waits out the wrap on its fetch.
+            let agnus = &mut machine.bus_mut().agnus;
+            agnus.vpos = agnus.current_frame_lines() - 3;
+            agnus.hpos = 0x21;
+
+            let mut entered = false;
+            for _ in 0..64 {
+                machine.step_slice(1)?;
+                if (HANDLER..=HANDLER + 4).contains(&machine.pc()) {
+                    entered = true;
+                    break;
+                }
+            }
+            assert!(entered, "{form}: VERTB handler never ran");
+            let beam = (machine.bus().agnus.vpos, machine.bus().emulated_frames());
+            assert!(
+                beam.0 < 20 && beam.1 == 1,
+                "{form}: the stall should end early in the next frame, beam {beam:?}"
+            );
+            let frame = SSP - 6;
+            let stacked_pc = read_chip_long(machine.bus(), frame + 2);
+            assert_eq!(
+                stacked_pc, next,
+                "{form}: VERTB must follow the stalled instruction"
+            );
+            assert_eq!(machine.d(2), 0, "{form}: MOVEQ ran before the handler");
+        }
+        Ok(())
+    }
+
     fn cpu_bus(bus: Bus) -> CpuBus {
         CpuBus {
             bus,

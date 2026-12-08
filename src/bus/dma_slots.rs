@@ -722,6 +722,15 @@ impl Bus {
             }
         }
         let tick = self.agnus.advance_by_cck(cck);
+        if tick.new_frames != 0 {
+            // A quantum crosses at most one line boundary, so the beam now
+            // sits on line 0 and hpos counts the colour clocks run past the
+            // wrap: VERTB rose that many clocks ago.
+            debug_assert_eq!(tick.new_frames, 1);
+            debug_assert_eq!(self.agnus.vpos, 0);
+            let wrap_cck = self.emulated_cck.saturating_sub(u64::from(self.agnus.hpos));
+            self.raise_vertb_at_wrap(wrap_cck);
+        }
         // LOF toggles in begin_new_beam_frame below. Both observers still
         // see the line count of the field in which this advance started.
         if !self.ui_beam_traps.is_empty() {

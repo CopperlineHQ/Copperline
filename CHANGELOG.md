@@ -96,6 +96,18 @@ for the earlier release notes.
 
 ### Fixed
 
+- The starfield and the line-drawn cube in Automa by Vega are erased each
+  frame instead of leaving streaked stars and a fan of stray lines. With
+  the blitter set to take every chip-bus cycle, a 68000 running from chip
+  RAM waits for its next instruction until the blit ends, and the
+  vertical-blank interrupt can rise during that wait. The CPU takes it
+  right after the stalled instruction, but Copperline counted the
+  interrupt's recognition delay from the end of the wait and ran one more
+  instruction first. The demo's next instruction set the destination of
+  its next clear, which its vertical-blank handler's own blits then
+  moved, so the clear landed in the wrong place
+  ([#1076](https://github.com/CopperlineHQ/Copperline/issues/1076)).
+
 - The last part of Anathema by Bitbuster Crew loads instead of crashing
   with a Guru Meditation. A floppy drive's head can step past cylinder
   79, the last one AmigaDOS formats, to an end stop at cylinder 83, but

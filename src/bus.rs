@@ -1420,8 +1420,12 @@ pub struct Bus {
     // device is actually observed (a CIA/custom/peripheral access) or at an
     // instruction boundary (interrupt recognition). The CIA E-clock divider and
     // every device tick are exact under batching, so observable timing is
-    // unchanged. Transient: flushed to zero at the end of every CPU slice,
-    // and a state is only taken between slices, so skipped from serialization.
+    // unchanged, except that a request raised inside a batch is latched only
+    // when the batch is applied. CIA inputs carry the clock they rose at for
+    // their recognition deadline (cia_irq.rs), and VERTB is not batched: the
+    // beam latches it at the wrap (raise_vertb_at_wrap). Transient: flushed
+    // to zero at the end of every CPU slice, and a state is only taken
+    // between slices, so skipped from serialization.
     #[serde(skip)]
     pending_device_cck: u32,
     #[serde(skip)]
@@ -8802,9 +8806,8 @@ impl Bus {
     }
 
     fn tick_peripherals(&mut self, cck: u32, agnus_tick: AgnusTick, trace_spans: &[BusTraceSpan]) {
-        if agnus_tick.new_frames > 0 {
-            self.pending_vbi = 1;
-        }
+        // VERTB is latched by the beam at the frame wrap itself
+        // (raise_vertb_at_wrap), not here when the batch is applied.
 
         // Gayle drives INT2 (PORTS) and INT6 (EXTER) as levels; Paula's
         // INTREQ latch keeps getting set while a line is asserted.
@@ -9184,6 +9187,32 @@ impl Bus {
         self.refresh_cia_irq_lines_at(None);
         self.flush_pending_vbi();
         self.arm_irq_recognition_latency();
+    }
+
+    /// Latch VERTB in INTREQ at the frame wrap, where Agnus raises it, and
+    /// start its recognition deadline there. The timed-device batch is
+    /// applied only at the next observation point, which can be long after
+    /// the wrap: a CPU access waiting out blitter-nasty DMA across it applies
+    /// the batch when the access completes. Raising VERTB from the batch let
+    /// the stalled instruction's IPL poll miss it, and placed the request
+    /// after any Copper INTENA or INTREQ write made between the wrap and the
+    /// apply. Here it is ordered with those writes: a VERTB masked at the
+    /// wrap and enabled later is recognised from the enable, a Copper
+    /// acknowledge clears it, and a request still pending at a later wrap
+    /// keeps the deadline its first edge armed.
+    // Once a frame, from advance_beam: kept out of line so the hot beam
+    // advance stays small.
+    #[inline(never)]
+    pub(super) fn raise_vertb_at_wrap(&mut self, wrap_cck: u64) {
+        self.pending_vbi = 1;
+        self.flush_pending_vbi();
+        let already_armed = self.irq_latency_mask & INT_VERTB != 0;
+        self.arm_irq_recognition_latency();
+        if !already_armed && self.irq_latency_mask & INT_VERTB != 0 {
+            // The quantum that crossed the wrap can end a clock past it.
+            self.irq_latency_visible_at[INT_VERTB.trailing_zeros() as usize] =
+                wrap_cck.saturating_add(u64::from(self.irq_latency_setting));
+        }
     }
 
     /// Forward floppy mechanism activity (disk changes, head steps,
