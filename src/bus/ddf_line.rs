@@ -28,8 +28,8 @@ const DDF_TRACE_STRT: u8 = 1;
 const DDF_TRACE_STOP: u8 = 2;
 const DDF_TRACE_STOP2: u8 = 4;
 
-/// A DDFSTRT/DDFSTOP/BPLCON0/DMACON write that reached the sequencer during
-/// the current line, at the colour clock where it takes effect.
+/// A register write or vertical display transition reaching the DDF
+/// sequencer during the current line, at the clock where it takes effect.
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub(super) struct DdfSeqWrite {
     pub effect_cck: u16,
@@ -43,6 +43,7 @@ pub(super) enum DdfSeqWriteKind {
     Bplcon0(u16),
     BmapenSet,
     BmapenClr,
+    VerticalOpen(bool),
 }
 
 /// Complete input identity for a scanline with no mid-line sequencer writes.
@@ -280,12 +281,17 @@ impl Bus {
 
         let mut state = self.ddf_seq_line_initial.get();
 
-        // Line-granular vertical flop and DMA/control refresh: the live
-        // Agnus flop, set when the beam line matches DIWSTRT.V and cleared
-        // when it matches DIWSTOP.V. Mid-frame DIW rewrites arm the
-        // comparators for later lines; they never re-open a window the old
-        // DIWSTOP already closed this frame.
-        state.bpv = self.diw_vertical_open_at(vpos);
+        // The first vertical transition was logged only if the gate changed.
+        // Recover its previous value so a replay does not give earlier
+        // DDFSTRT matches the new gate state.
+        let writes = self.ddf_seq_writes.borrow();
+        state.bpv = writes
+            .iter()
+            .find_map(|write| match write.kind {
+                DdfSeqWriteKind::VerticalOpen(open) => Some(!open),
+                _ => None,
+            })
+            .unwrap_or_else(|| self.diw_vertical_open_at(vpos));
         // A closed vertical flop cancels a fetch carried across the line
         // boundary: Agnus drops BPRUN with the flop, so a run that was still
         // active at the end of the last display line never fetches on the
@@ -295,7 +301,6 @@ impl Bus {
             state.cnt = 0;
         }
 
-        let writes = self.ddf_seq_writes.borrow();
         // Runtime writes always land in the log, so when the log carries no
         // DMACON/BPLCON0 strobes the live values equal the line-start values;
         // reading them live also keeps direct register pokes in unit tests
@@ -400,6 +405,18 @@ impl Bus {
                     bits: seq::sig::BMAPEN_CLR,
                     bplcon0: 0,
                 }),
+                DdfSeqWriteKind::VerticalOpen(open) if w.effect_cck < line_ccks => {
+                    extra.push(DdfSignal {
+                        cck: w.effect_cck,
+                        bits: if open {
+                            seq::sig::VFLOP_SET
+                        } else {
+                            seq::sig::VFLOP_CLR
+                        },
+                        bplcon0: 0,
+                    });
+                }
+                DdfSeqWriteKind::VerticalOpen(_) => {}
             }
         }
         // Runtime writes always land in the log (custom_regs hooks), so a
@@ -603,21 +620,18 @@ impl Bus {
             // First control write of the line: snapshot the pre-write value
             // as the line-start state (the log-empty fast path reads live
             // registers, which just changed).
-            match kind {
-                DdfSeqWriteKind::BmapenSet | DdfSeqWriteKind::BmapenClr => {
-                    if !writes.iter().any(|w| {
-                        matches!(
-                            w.kind,
-                            DdfSeqWriteKind::BmapenSet | DdfSeqWriteKind::BmapenClr
-                        )
-                    }) {
-                        let mut ctl = self.ddf_seq_line_start_ctl.get();
-                        ctl.0 = matches!(kind, DdfSeqWriteKind::BmapenClr);
-                        self.ddf_seq_line_start_ctl.set(ctl);
-                    }
-                }
-                DdfSeqWriteKind::Bplcon0(_) => {}
-                DdfSeqWriteKind::Ddfstrt(_) | DdfSeqWriteKind::Ddfstop(_) => {}
+            if matches!(
+                kind,
+                DdfSeqWriteKind::BmapenSet | DdfSeqWriteKind::BmapenClr
+            ) && !writes.iter().any(|w| {
+                matches!(
+                    w.kind,
+                    DdfSeqWriteKind::BmapenSet | DdfSeqWriteKind::BmapenClr
+                )
+            }) {
+                let mut ctl = self.ddf_seq_line_start_ctl.get();
+                ctl.0 = matches!(kind, DdfSeqWriteKind::BmapenClr);
+                self.ddf_seq_line_start_ctl.set(ctl);
             }
             writes.push(DdfSeqWrite { effect_cck, kind });
         }
@@ -925,6 +939,44 @@ mod tests {
 
         let table = bus.ddf_seq_line_table();
         assert_eq!(table.first_fetch_cck, None);
+    }
+
+    #[test]
+    fn same_line_diw_start_does_not_replay_an_earlier_ddf_start() {
+        for revision in [AgnusRevision::Ocs, AgnusRevision::Ecs8372Rev4] {
+            let mut bus = empty_bus();
+            bus.set_chipset_revisions(revision, DeniseRevision::Ocs);
+            bus.agnus.dmacon = DMACON_DMAEN | DMACON_BPLEN;
+            bus.denise.bplcon0 = 0x4200;
+            bus.denise.diwstrt = 0x7081;
+            bus.denise.diwstop = 0xDDD1;
+            bus.denise.ddfstrt = 0x0038;
+            bus.denise.ddfstop = 0x00D0;
+            bus.current_frame_display_snapshot_taken = true;
+            bus.agnus.vpos = 0xF3;
+            bus.agnus.hpos = 0x5C;
+            bus.diw_vertical_open = Some(false);
+
+            bus.write_custom_word_from(0x08E, 0xF384, BeamWriteSource::Copper);
+            bus.write_custom_word_from(0x090, 0x25D1, BeamWriteSource::Copper);
+            bus.write_custom_word_from(0x092, 0x0020, BeamWriteSource::Copper);
+            bus.write_custom_word_from(0x094, 0x00DF, BeamWriteSource::Copper);
+            assert!(bus.diw_vertical_open_at(0xF3));
+            assert_eq!(
+                bus.ddf_seq_line_table().first_fetch_cck,
+                None,
+                "{revision:?}"
+            );
+
+            while bus.agnus.vpos == 0xF3 {
+                bus.advance_chipset(1);
+            }
+            assert_eq!(
+                bus.ddf_seq_line_table().words_per_plane[0],
+                24,
+                "{revision:?}"
+            );
+        }
     }
 
     #[test]

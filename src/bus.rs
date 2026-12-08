@@ -11694,6 +11694,16 @@ impl Bus {
         }
     }
 
+    fn reevaluate_diw_vertical_flop_after_write(&mut self, was_open: bool) {
+        self.reevaluate_diw_vertical_flop();
+        let open = self.diw_vertical_open_at(self.agnus.vpos);
+        if self.ddf_seq_active() && open != was_open {
+            // DIW writes reach the bitplane sequencer two colour clocks
+            // later (vAmiga Sequencer::setDIWSTRT / setDIWSTOP).
+            self.ddf_seq_record_write(ddf_line::DdfSeqWriteKind::VerticalOpen(open), 2);
+        }
+    }
+
     /// Whether the vertical display window's forced reset comes on line
     /// zero, as on the A1000's DIP Agnus (8361/8367), rather than on the
     /// field's last line, as on every later Agnus. The DIP Agnus has no

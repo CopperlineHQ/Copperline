@@ -125,6 +125,14 @@ renderer honours this through the captured run geometry: a below-$18 run
 origin keeps its raw fetch grid, and a line without a captured fetch
 paints nothing (vAmigaTS Agnus/DDF/DDF/oldhwstop3/4 A500 photos).
 
+A DIW write that sets or clears the vertical gate on the current line
+reaches the single-word DDF sequencer two colour clocks later. Its walk
+starts with the previous gate state and applies the change at that clock.
+If DDFSTRT already matched while the gate was closed, opening the gate
+cannot retroactively start that run. This lets a Copper list repoint
+bitplanes for a lower display band without consuming part of its first
+row before the band's first complete fetch.
+
 The $D8 stop holds on Alice exactly as on an ECS Agnus. Either relaxes it
 to $E0 (the canvas edge) while BEAMCON0 selects HARDDIS or VARBEAMEN, or
 BPLCON0 selects SHRES or UHRES (WinUAE's `check_harddis` rule); OCS has no

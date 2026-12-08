@@ -470,6 +470,7 @@ impl Bus {
                 false
             }
             0x08E => {
+                let was_open = self.diw_vertical_open_at(self.agnus.vpos);
                 if crate::envcfg::flag("COPPERLINE_DIAG_DISPLAY") {
                     log::info!(
                         "disp f={} v={} h={} DIWSTRT={:#06X}",
@@ -491,7 +492,7 @@ impl Bus {
                 // DIWHIGH), so no bitplane DMA falls inside the window and the
                 // display goes black.
                 self.denise.diwhigh_written = false;
-                self.reevaluate_diw_vertical_flop();
+                self.reevaluate_diw_vertical_flop_after_write(was_open);
                 if matches!(self.agnus.revision(), AgnusRevision::Ocs)
                     && !self.current_frame_display_snapshot_taken
                     && !display_window_unprogrammed(self.denise.diwstrt, self.denise.diwstop)
@@ -504,6 +505,7 @@ impl Bus {
                 false
             }
             0x090 => {
+                let was_open = self.diw_vertical_open_at(self.agnus.vpos);
                 if crate::envcfg::flag("COPPERLINE_DIAG_DISPLAY") {
                     log::info!(
                         "disp f={} v={} h={} DIWSTOP={:#06X}",
@@ -516,7 +518,7 @@ impl Bus {
                 self.denise.diwstop = val;
                 self.ddf_seq_invalidate_line();
                 self.denise.diwhigh_written = false;
-                self.reevaluate_diw_vertical_flop();
+                self.reevaluate_diw_vertical_flop_after_write(was_open);
                 if self.ocs_same_line_diw_start_blocked_vpos == Some(self.agnus.vpos)
                     && !self.diw_vertical_open_at(self.agnus.vpos)
                 {
@@ -1348,10 +1350,11 @@ impl Bus {
             }
             0x1E4 => {
                 if self.denise_ecs_registers() {
+                    let was_open = self.diw_vertical_open_at(self.agnus.vpos);
                     self.denise.diwhigh = val;
                     self.denise.diwhigh_written = true;
                     self.ddf_seq_invalidate_line();
-                    self.reevaluate_diw_vertical_flop();
+                    self.reevaluate_diw_vertical_flop_after_write(was_open);
                 }
                 false
             }
