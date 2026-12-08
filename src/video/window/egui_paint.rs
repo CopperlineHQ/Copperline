@@ -17,9 +17,9 @@
 //! straight would blend in linear light, where the texture -- which every
 //! one of these surfaces was drawn into before -- blends the encoded
 //! values. The layer is [`LAYER_FORMAT`], whose values are the encoded
-//! colours, so egui's blending there is the texture's; the layer is then
-//! copied onto the surface through an sRGB view of itself, which hands the
-//! same colours over unchanged.
+//! colours, so egui blends in that space. The composite shader decodes
+//! sRGB before the surface encodes it again. Using the same texture view
+//! for both passes also works on backends without alternate view formats.
 
 use pixels::wgpu;
 
@@ -117,7 +117,11 @@ fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
 
 @fragment
 fn fs(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
-    return textureLoad(layer, vec2<i32>(at.xy), 0);
+    let color = textureLoad(layer, vec2<i32>(at.xy), 0);
+    let lo = color.rgb / 12.92;
+    let hi = pow((color.rgb + 0.055) / 1.055, vec3<f32>(2.4));
+    let linear = select(hi, lo, color.rgb <= vec3<f32>(0.04045));
+    return vec4<f32>(linear, color.a);
 }
 "#;
 
@@ -215,21 +219,15 @@ impl EguiPaint {
                 format: LAYER_FORMAT,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                     | wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[wgpu::TextureFormat::Rgba8UnormSrgb],
+                view_formats: &[],
             });
             let unorm = texture.create_view(&Default::default());
-            // Read back through sRGB eyes: the surface encodes again on the
-            // way out, so the encoded colours egui left arrive unchanged.
-            let srgb = texture.create_view(&wgpu::TextureViewDescriptor {
-                format: Some(wgpu::TextureFormat::Rgba8UnormSrgb),
-                ..Default::default()
-            });
             let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("egui_layer"),
                 layout: &self.bind_group_layout,
                 entries: &[wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&srgb),
+                    resource: wgpu::BindingResource::TextureView(&unorm),
                 }],
             });
             self.layer = Some(Layer {
