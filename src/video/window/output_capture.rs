@@ -99,7 +99,7 @@ impl OutputCapture {
         self.copied = true;
     }
 
-    fn read(&self, device: &wgpu::Device) -> Result<Vec<u32>> {
+    pub(super) fn read(&self, device: &wgpu::Device) -> Result<Vec<u32>> {
         if !self.copied {
             bail!("the window did not render a picture");
         }

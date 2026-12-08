@@ -1836,10 +1836,11 @@ builds that no non-empty `TexturesDelta` is dropped, so a frame whose
 updates have nowhere to go (a test that only lays out, a window closing)
 clears them explicitly. egui renders into an
 `Rgba8Unorm` layer, where its blending works on the encoded colours as the
-texture's does, and the layer is composited onto the sRGB surface through
-an sRGB view of itself. The texture keeps what dims the display behind
-these surfaces: the scrim behind the configuration screen and the menu's
-veil, which egui adds over the configuration screen itself.
+texture's does. The composite shader reads the same texture view and decodes
+sRGB before writing to the sRGB surface. It skips pixels where all four
+channels are zero and keeps egui's additive colours. The layer includes the
+scrim behind the configuration screen and the veil that egui draws over it
+when the menu is open.
 
 GPU tests hold the two canvases together
 (`cargo test --release --lib -- --ignored egui_draws`): every

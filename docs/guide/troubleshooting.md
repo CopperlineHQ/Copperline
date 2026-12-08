@@ -90,6 +90,10 @@ and a minimal timed input script when reporting a difference. The
   .\copperline.exe
   ```
 
+  Direct3D 12 may select Microsoft's software renderer, which can be slower.
+  Upgrade to a release with the [fix for #1086](https://github.com/CopperlineHQ/Copperline/issues/1086)
+  to use automatic backend selection again.
+
 - **Audio crackles or the session falls behind:** use a release build, restore
   normal warp settings, and compare with the default fixed CPU clock and JIT
   disabled. The [performance overlay](ui.md#performance-overlay) separates
