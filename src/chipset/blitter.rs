@@ -360,6 +360,10 @@ struct NormalBlitState {
 
     bltafwm: u16,
     bltalwm: u16,
+    /// The BLTADAT register: the constant A input of a USEA-off blit. With
+    /// USEA set, A DMA loads it with each raw fetched word (published to the
+    /// register file on the fetch slot), so a later USEA-off blit consumes
+    /// the last fetched A word.
     bltadat: u16,
     /// BLTBDAT's write-time-shifted hold word (see Blitter::b_hold_latch):
     /// the constant B input for every word of a USEB-off blit.
@@ -797,6 +801,12 @@ impl Blitter {
             PendingBlit::Normal(state) => {
                 let phase_before = state.phase;
                 let done = state.tick_slot(ram, &mut self.bzero);
+                if state.use_a && matches!(phase_before, NormalBlitPhase::A) {
+                    // DMA loads the raw word into BLTADAT on the fetch
+                    // cycle, so a later USEA-off blit uses the last fetched
+                    // A word rather than the last CPU-written one.
+                    self.bltadat = state.bltadat;
+                }
                 if state.use_b && matches!(phase_before, NormalBlitPhase::B) {
                     // DMA loads raw BLTBDAT and the B shifter hold on the
                     // fetch cycle. Publish here so later CPU writes during
@@ -1142,6 +1152,7 @@ impl Blitter {
                 state.run_to_completion(
                     ram,
                     &mut self.bzero,
+                    &mut self.bltadat,
                     &mut self.bltbdat,
                     &mut self.b_hold_latch,
                 );
@@ -1228,6 +1239,8 @@ impl Blitter {
                 let a_raw = if use_a {
                     let v = read_word(ram, apt);
                     apt = apt.wrapping_add(step as u32);
+                    // A DMA fetches load the BLTADAT register itself.
+                    self.bltadat = v;
                     v
                 } else {
                     self.bltadat
@@ -2162,6 +2175,7 @@ impl NormalBlitState {
         &mut self,
         ram: &mut DmaRamMut<'_>,
         bzero: &mut bool,
+        bltadat: &mut u16,
         bltbdat: &mut u16,
         b_hold_latch: &mut u16,
     ) {
@@ -2169,6 +2183,9 @@ impl NormalBlitState {
             self.slots_remaining = self.slots_remaining.saturating_sub(1);
             let phase_before = self.phase;
             self.process_phase(ram, bzero);
+            if self.use_a && matches!(phase_before, NormalBlitPhase::A) {
+                *bltadat = self.bltadat;
+            }
             if self.use_b && matches!(phase_before, NormalBlitPhase::B) {
                 *bltbdat = self.b_prev;
                 *b_hold_latch = self.cur_b;
@@ -2309,7 +2326,10 @@ impl NormalBlitState {
             let addr = self.apt;
             self.snap_a_idx += 1;
             self.apt = self.apt.wrapping_add(self.step as u32);
-            read_word(&ram, addr)
+            let v = read_word(&ram, addr);
+            // A DMA fetches load the BLTADAT register itself, unmasked.
+            self.bltadat = v;
+            v
         } else {
             self.bltadat
         };
@@ -3362,6 +3382,80 @@ mod tests {
         b.start_scheduled((1 << 6) | 1, &ram);
         b.finish_scheduled_now(&mut ram);
         assert_eq!(read_word(&ram, 0x30), held);
+    }
+
+    #[test]
+    fn scheduled_normal_a_dma_loads_raw_bltadat_for_later_usea_off_blit() {
+        // A DMA loads the BLTADAT register with the raw fetched word (the
+        // FWM/LWM masks apply after it), and a later USEA-off D := A blit
+        // fills with that word, not with the last CPU-written BLTADAT.
+        let mut ram = vec![0u8; 256];
+        write_word(&mut ram, 0x10, 0x1234);
+        write_word(&mut ram, 0x12, 0x5678);
+        let mut b = Blitter::new();
+        b.bltadat = 0xFFFF;
+        b.bltafwm = 0xFFFF;
+        b.bltalwm = 0x00FF;
+        b.bltcon0 = BLTCON0_USE_A | BLTCON0_USE_D | 0x00F0;
+        b.bltapt = 0x10;
+        b.bltdpt = 0x20;
+        b.start_scheduled((1 << 6) | 2, &ram);
+        while !matches!(b.pending.as_ref(), Some(PendingBlit::Normal(state)) if matches!(state.phase, NormalBlitPhase::A))
+        {
+            assert!(!b.tick_scheduled_slot(&mut ram));
+        }
+        assert!(!b.tick_scheduled_slot(&mut ram)); // first A fetch
+        assert_eq!(b.bltadat, 0x1234);
+        b.finish_scheduled_now(&mut ram);
+        assert_eq!(b.bltadat, 0x5678);
+        assert_eq!(read_word(&ram, 0x22), 0x0078);
+
+        b.bltalwm = 0xFFFF;
+        b.bltcon0 = BLTCON0_USE_D | 0x00F0; // D := A, A from BLTADAT
+        b.bltdpt = 0x30;
+        b.start_scheduled((1 << 6) | 2, &ram);
+        b.finish_scheduled_now(&mut ram);
+        assert_eq!(read_word(&ram, 0x30), 0x5678);
+        assert_eq!(read_word(&ram, 0x32), 0x5678);
+    }
+
+    #[test]
+    fn synchronous_normal_a_dma_loads_raw_bltadat() {
+        let mut ram = vec![0u8; 256];
+        write_word(&mut ram, 0x10, 0x1234);
+        write_word(&mut ram, 0x12, 0x5678);
+        let mut b = Blitter::new();
+        b.bltadat = 0xFFFF;
+        b.bltafwm = 0xFFFF;
+        b.bltalwm = 0x00FF;
+        b.bltcon0 = BLTCON0_USE_A | BLTCON0_USE_D | 0x00F0;
+        b.bltapt = 0x10;
+        b.bltdpt = 0x20;
+        b.execute((1 << 6) | 2, &mut ram);
+        assert_eq!(b.bltadat, 0x5678);
+    }
+
+    #[test]
+    fn scheduled_normal_post_fetch_bltadat_write_survives_terminal_drain() {
+        let mut ram = vec![0u8; 256];
+        write_word(&mut ram, 0x10, 0x1234);
+        let mut b = Blitter::new();
+        b.bltafwm = 0xFFFF;
+        b.bltalwm = 0xFFFF;
+        b.bltcon0 = BLTCON0_USE_A | BLTCON0_USE_D | 0x00F0;
+        b.bltapt = 0x10;
+        b.bltdpt = 0x20;
+        b.start_scheduled((1 << 6) | 1, &ram);
+        while !matches!(b.pending.as_ref(), Some(PendingBlit::Normal(state)) if matches!(state.phase, NormalBlitPhase::A))
+        {
+            assert!(!b.tick_scheduled_slot(&mut ram));
+        }
+        assert!(!b.tick_scheduled_slot(&mut ram)); // last A fetch
+        assert_eq!(b.bltadat, 0x1234);
+        b.write_bltadat(0xABCD);
+        b.finish_scheduled_now(&mut ram);
+        assert_eq!(b.bltadat, 0xABCD);
+        assert_eq!(read_word(&ram, 0x20), 0x1234);
     }
 
     #[test]
