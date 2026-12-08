@@ -90,6 +90,23 @@ and a minimal timed input script when reporting a difference. The
   profiles have no floppy drive by default. WHDLoad additionally needs its
   [support archives and Kickstart setup](whdload.md).
 
+## Original OCS software on an A500
+
+The default `A500` profile models a Rev 6A with an ECS 8372A Agnus.
+For software written for an early PAL A500, try the `A500OCS` profile.
+Its 8371 Agnus has fixed PAL timing and ignores writes to `BEAMCON0`.
+On the 8372A, a stray Copper write that clears the PAL bit in
+`BEAMCON0` can switch to NTSC. Code that waits for a scanline beyond
+the end of an NTSC frame can then hang.
+
+For example, the Copper reads bitmap data as instructions in the original
+*Bandit's Radio* disk image. The resulting mode switch leaves the tunnel
+effect waiting for PAL scanline 309. Run the disk on the OCS profile:
+
+```sh
+copperline --factory --model A500OCS KICK13.ROM MadElks-BanditsRadio.adf
+```
+
 ## A save state will not load
 
 Save states have a container version and separate subsystem chunk versions;
