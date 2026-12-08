@@ -9200,6 +9200,9 @@ impl Bus {
     /// wrap and enabled later is recognised from the enable, a Copper
     /// acknowledge clears it, and a request still pending at a later wrap
     /// keeps the deadline its first edge armed.
+    // Once a frame, from advance_beam: kept out of line so the hot beam
+    // advance stays small.
+    #[inline(never)]
     pub(super) fn raise_vertb_at_wrap(&mut self, wrap_cck: u64) {
         self.pending_vbi = 1;
         self.flush_pending_vbi();
