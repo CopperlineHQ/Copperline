@@ -96,6 +96,11 @@ for the earlier release notes.
 
 ### Fixed
 
+- Copperline opens its window on OpenGL backends that lack alternate texture
+  view formats. Previously, the Windows OpenGL fallback could leave a blank
+  window when the UI first drew
+  ([#1086](https://github.com/CopperlineHQ/Copperline/issues/1086)).
+
 - The starfield and the line-drawn cube in Automa by Vega are erased each
   frame instead of leaving streaked stars and a fan of stray lines. With
   the blitter set to take every chip-bus cycle, a 68000 running from chip

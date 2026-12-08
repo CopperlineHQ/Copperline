@@ -80,6 +80,20 @@ and a minimal timed input script when reporting a difference. The
   or the Mesa software driver described in
   [Linux installation](getting-started.md#vulkan-is-required-on-linux).
   A successful headless capture does not verify the window's GPU backend.
+- **Blank window with a `VIEW_FORMATS` error on Windows:** Copperline 1.3.0
+  can hit this error when it falls back to OpenGL. If a Direct3D 12 adapter is
+  available, run these commands in PowerShell from the installation folder
+  to select it for this session.
+
+  ```powershell
+  $env:WGPU_BACKEND = 'dx12'
+  .\copperline.exe
+  ```
+
+  Direct3D 12 may select Microsoft's software renderer, which can be slower.
+  Upgrade to a release with the [fix for #1086](https://github.com/CopperlineHQ/Copperline/issues/1086)
+  to use automatic backend selection again.
+
 - **Audio crackles or the session falls behind:** use a release build, restore
   normal warp settings, and compare with the default fixed CPU clock and JIT
   disabled. The [performance overlay](ui.md#performance-overlay) separates

@@ -17,9 +17,9 @@
 //! straight would blend in linear light, where the texture -- which every
 //! one of these surfaces was drawn into before -- blends the encoded
 //! values. The layer is [`LAYER_FORMAT`], whose values are the encoded
-//! colours, so egui's blending there is the texture's; the layer is then
-//! copied onto the surface through an sRGB view of itself, which hands the
-//! same colours over unchanged.
+//! colours, so egui blends in that space. The composite shader decodes
+//! sRGB before the surface encodes it again. Using the same texture view
+//! for both passes also works on backends without alternate view formats.
 
 use pixels::wgpu;
 
@@ -117,7 +117,16 @@ fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
 
 @fragment
 fn fs(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
-    return textureLoad(layer, vec2<i32>(at.xy), 0);
+    let color = textureLoad(layer, vec2<i32>(at.xy), 0);
+    // Skip untouched pixels. Additive egui colours can have zero alpha
+    // and still contribute RGB.
+    if all(color == vec4<f32>(0.0)) {
+        discard;
+    }
+    let lo = color.rgb / 12.92;
+    let hi = pow((color.rgb + 0.055) / 1.055, vec3<f32>(2.4));
+    let linear = select(hi, lo, color.rgb <= vec3<f32>(0.04045));
+    return vec4<f32>(linear, color.a);
 }
 "#;
 
@@ -215,21 +224,15 @@ impl EguiPaint {
                 format: LAYER_FORMAT,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                     | wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[wgpu::TextureFormat::Rgba8UnormSrgb],
+                view_formats: &[],
             });
             let unorm = texture.create_view(&Default::default());
-            // Read back through sRGB eyes: the surface encodes again on the
-            // way out, so the encoded colours egui left arrive unchanged.
-            let srgb = texture.create_view(&wgpu::TextureViewDescriptor {
-                format: Some(wgpu::TextureFormat::Rgba8UnormSrgb),
-                ..Default::default()
-            });
             let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("egui_layer"),
                 layout: &self.bind_group_layout,
                 entries: &[wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&srgb),
+                    resource: wgpu::BindingResource::TextureView(&unorm),
                 }],
             });
             self.layer = Some(Layer {
@@ -324,5 +327,104 @@ impl EguiPaint {
                 renderer.free_texture(&id);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{crt_shader, output_capture::OutputCapture};
+    use super::*;
+
+    #[test]
+    fn gpu_composite_preserves_srgb_and_alpha() {
+        let Some(gpu) = crt_shader::test_gpu_with_adapter("egui_composite_test", |info| {
+            // WARP's colour conversion is too imprecise for the byte checks.
+            info.backend != wgpu::Backend::Dx12 || info.device_type != wgpu::DeviceType::Cpu
+        }) else {
+            return;
+        };
+        let (device, queue) = (gpu.device(), gpu.queue());
+        let (width, height) = (256, 2);
+        let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+        let mut capture =
+            OutputCapture::new(device, (width, height), (0, 0, width, height), format).unwrap();
+        let view = capture.view();
+        let mut encoder = device.create_command_encoder(&Default::default());
+        drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &view,
+                resolve_target: None,
+                depth_slice: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color {
+                        a: 0.25,
+                        ..wgpu::Color::BLACK
+                    }),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        }));
+
+        let mut mesh = egui::Mesh::default();
+        let pixel = |x, y| egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(1.0, 1.0));
+        for value in 0..=u8::MAX {
+            mesh.add_colored_rect(
+                pixel(f32::from(value), 0.0),
+                egui::Color32::from_gray(value),
+            );
+        }
+        // Leave the first pixel of the second row uncovered.
+        mesh.add_colored_rect(
+            pixel(1.0, 1.0),
+            egui::Color32::from_rgba_premultiplied(128, 64, 32, 0),
+        );
+        mesh.add_colored_rect(
+            pixel(2.0, 1.0),
+            egui::Color32::from_rgba_premultiplied(32, 64, 96, 128),
+        );
+        let mut textures = egui::TexturesDelta::default();
+        textures.push(
+            mesh.texture_id,
+            egui::epaint::ImageDelta::full(
+                egui::ColorImage::filled([1, 1], egui::Color32::WHITE),
+                egui::TextureOptions::NEAREST,
+            ),
+        );
+        let surface = EguiSurfaceJob {
+            jobs: std::sync::Arc::new(vec![egui::ClippedPrimitive {
+                clip_rect: egui::Rect::from_min_max(
+                    egui::Pos2::ZERO,
+                    egui::pos2(width as f32, height as f32),
+                ),
+                primitive: egui::epaint::Primitive::Mesh(mesh),
+            }]),
+            textures,
+            size_in_pixels: [width, height],
+            pixels_per_point: 1.0,
+        };
+        let mut job = EguiJob {
+            surfaces: [Some(Box::new(surface)), None],
+        };
+        let mut paint = EguiPaint::new(device, format);
+        paint.receive(&mut job);
+        paint.begin(device, queue);
+        paint.draw(device, queue, &mut encoder, &view, (width, height), &job);
+        capture.copy(&mut encoder);
+        queue.submit(Some(encoder.finish()));
+        paint.end();
+
+        let pixels = capture.read(device).unwrap();
+        for value in 0..=u8::MAX {
+            assert_eq!(
+                pixels[usize::from(value)].to_le_bytes(),
+                [value, value, value, 255],
+                "opaque sRGB level {value}"
+            );
+        }
+        let row = &pixels[width as usize..];
+        assert_eq!(row[0].to_le_bytes(), [0, 0, 0, 64]);
+        assert_eq!(row[1].to_le_bytes(), [128, 64, 32, 64]);
+        assert_eq!(row[2].to_le_bytes(), [32, 64, 96, 160]);
     }
 }

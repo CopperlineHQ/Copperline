@@ -256,11 +256,24 @@ impl TestGpu {
 /// test process down with STATUS_ACCESS_VIOLATION (issue #366).
 #[cfg(test)]
 pub(super) fn test_gpu(label: &str) -> Option<TestGpu> {
+    // The Windows CI runners' WARP rasterizer can put flat-grey pixels
+    // up to 14 8-bit steps off the source in these render tests.
+    test_gpu_with_adapter(label, |info| info.device_type != wgpu::DeviceType::Cpu)
+}
+
+/// Use the same GPU-test lock and let an offscreen test select the
+/// adapters that can render its fixture accurately.
+#[cfg(test)]
+pub(super) fn test_gpu_with_adapter(
+    label: &str,
+    accepts: impl FnOnce(&wgpu::AdapterInfo) -> bool,
+) -> Option<TestGpu> {
     static GPU_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let lock = GPU_TESTS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let instance =
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
     let adapter = match poll_once(instance.request_adapter(&wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::LowPower,
         force_fallback_adapter: false,
@@ -273,18 +286,9 @@ pub(super) fn test_gpu(label: &str) -> Option<TestGpu> {
             return None;
         }
     };
-    // Software rasterizers do not render these passes the way real
-    // hardware does: DX12 WARP on the Windows CI runners puts flat-grey
-    // pixels up to 14 8-bit steps off the source, far beyond the
-    // tolerances real adapters need, so pixel asserts against it test
-    // WARP, not the shaders. Skip them like a missing adapter; the
-    // render tests run for real on the macOS CI runners' Metal GPU and
-    // on developer machines.
-    if adapter.get_info().device_type == wgpu::DeviceType::Cpu {
-        eprintln!(
-            "skipping: software rasterizer ({})",
-            adapter.get_info().name
-        );
+    let info = adapter.get_info();
+    if !accepts(&info) {
+        eprintln!("skipping: unsupported test adapter ({})", info.name);
         return None;
     }
     match poll_once(adapter.request_device(&wgpu::DeviceDescriptor {
