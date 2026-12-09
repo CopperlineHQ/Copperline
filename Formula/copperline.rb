@@ -41,7 +41,7 @@ class Copperline < Formula
   # WHDLoad release means reviewing it and bumping the hash everywhere the
   # fetch script's header lists.
   resource "whdload" do
-    url "https://whdload.de/whdload/WHDLoad_usr.lha", using: :nounzip
+    url "https://www.whdload.de/whdload/WHDLoad_usr.lha", using: :nounzip
     sha256 "725b9255e6f55c57a57b2dd52dec221b223df5560d29153607088ffff6ae1bc1"
   end
 

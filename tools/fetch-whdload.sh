@@ -22,7 +22,7 @@ set -eu
 cd "$(dirname "$0")/.."
 dest="assets/whdboot"
 
-WHDLOAD_URL="https://whdload.de/whdload/WHDLoad_usr.lha"
+WHDLOAD_URL="https://www.whdload.de/whdload/WHDLoad_usr.lha"
 WHDLOAD_SHA256="725b9255e6f55c57a57b2dd52dec221b223df5560d29153607088ffff6ae1bc1"
 SKICK_URL="https://copperline.dev/assets/third-party/skick/3.46/skick346.lha"
 SKICK_SHA256="02b4d01852d12ab391c6469064f917221a0f7319fd0b3ba6c359403ec1d59f96"

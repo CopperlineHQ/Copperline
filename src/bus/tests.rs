@@ -15640,6 +15640,25 @@ fn fire_buttons_read_through_potgo_pullup_mode() {
 }
 
 #[test]
+fn grounded_pot_output_clocks_its_counter_without_start() {
+    let mut bus = empty_bus();
+    assert!(!bus.custom_write(0x034, 2, 0x0F00));
+    assert_eq!(bus.next_pot_event_cck(), None);
+    assert_eq!(bus.custom_read(0x012, 2), 0);
+
+    bus.input.set_mouse_button(0, 1, true);
+    assert_eq!(bus.next_pot_event_cck(), None);
+    bus.advance_devices(bus.agnus.cck_until_line_ticks(3).unwrap());
+    assert_eq!(bus.custom_read(0x012, 2), 0x0300);
+    assert_eq!(bus.custom_read(0x014, 2), 0);
+
+    bus.input.set_mouse_button(0, 1, false);
+    assert_eq!(bus.next_pot_event_cck(), None);
+    bus.advance_devices(bus.agnus.cck_until_line_ticks(1).unwrap());
+    assert_eq!(bus.custom_read(0x012, 2), 0x0300);
+}
+
+#[test]
 fn vposw_and_vhposw_update_beam_register_reads() {
     let mut bus = empty_bus();
 

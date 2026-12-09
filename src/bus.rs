@@ -8306,8 +8306,9 @@ impl Bus {
     pub fn next_pot_event_cck(&self) -> Option<u32> {
         // The pot counters step at H-sync, so while a scan is running cap the
         // advance at the next line boundary (the same deadline CIA-B TOD uses)
-        // so a CPU read of POTxDAT lands on the up-to-date value. When no scan
-        // is running the pots impose no deadline.
+        // so a CPU read of POTxDAT lands on the up-to-date value. Outside a scan,
+        // a grounded output can count across a batch of lines without waking
+        // a stopped CPU.
         if !self.paula.pot_running() {
             return None;
         }
@@ -9048,7 +9049,7 @@ impl Bus {
         }
         for _ in 0..agnus_tick.new_lines {
             // Denise clocks the POTxDAT counters at H-sync, the same per-line
-            // clock as CIA-B's TOD, so advance the pot scan once per new line.
+            // clock as CIA-B's TOD, so clock the pot counters once per new line.
             let discharge_lines = match self.agnus.video_standard() {
                 VideoStandard::Pal => 8,
                 VideoStandard::Ntsc => 7,

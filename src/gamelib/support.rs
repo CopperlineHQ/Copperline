@@ -38,7 +38,7 @@ impl Archive {
             // file, so a new upstream release changes the archive and the
             // digest below stops matching. That is the signal to review the
             // release and bump every pin, not to stop checking.
-            Archive::Whdload => "https://whdload.de/whdload/WHDLoad_usr.lha",
+            Archive::Whdload => "https://www.whdload.de/whdload/WHDLoad_usr.lha",
             Archive::Skick => "https://copperline.dev/assets/third-party/skick/3.46/skick346.lha",
         }
     }
