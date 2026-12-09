@@ -807,6 +807,18 @@ impl Bus {
         if tick.new_frames == 0 && old_vpos < display_start && self.agnus.vpos >= display_start {
             self.capture_current_frame_display_start();
         }
+        let visible_start = self.current_frame_visible_start_vpos;
+        if tick.new_lines != 0
+            && tick.new_frames == 0
+            && self.agnus.vpos == visible_start
+            && self.display_dma_clipped_rows_advanced
+            && !self.aga_enabled()
+        {
+            self.current_frame_render_base.visible_start_bplpt = Some((
+                self.display_dma_bplpt,
+                self.current_frame_render_events.len(),
+            ));
+        }
         // A programmable scan's glass follows the blank each line's retrace
         // runs under: sample it as the beam reaches the programmed sync
         // pulse, the old line's before any wrap and the new line's after.

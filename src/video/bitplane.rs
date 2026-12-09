@@ -12,12 +12,13 @@ use super::FrameGeometry;
 use super::FB_PIXELS;
 use super::{FB_HEIGHT, FB_WIDTH, MAX_VISIBLE_LINES};
 use crate::bus::{
-    BeamChipRamWrite, BeamRegisterWrite, BeamWriteSource, Bus, CapturedBitplaneRow,
-    CapturedSpriteLine, HeldSpriteLine, RenderRegisterSnapshot, VideoRenderFrameTiming,
+    beam_vblank_active_at, BeamChipRamWrite, BeamRegisterWrite, BeamWriteSource, Bus,
+    CapturedBitplaneRow, CapturedSpriteLine, HeldSpriteLine, RenderRegisterSnapshot,
+    VideoRenderFrameTiming,
 };
 use crate::chipset::agnus::{
-    bitplane_dma_planes_for_fmode, ddf_hard_bounds, sprite_dma_disabled_by_bitplane_ddf,
-    AgnusRevision, COLORCLOCKS_PER_LINE,
+    bitplane_dma_planes_for_fmode, ddf_hard_bounds, AgnusRevision, VideoStandard,
+    COLORCLOCKS_PER_LINE,
 };
 #[cfg(test)]
 use crate::chipset::denise::BPLCON3_PF2OF_DEFAULT;
@@ -4288,6 +4289,7 @@ pub struct RenderInput {
     // Agnus-derived blanking windows, sampled once per frame from the live
     // latches (the helpers below take these instead of borrowing the Bus).
     frame_lines: u32,
+    video_standard: VideoStandard,
     programmable_vertical_blank: Option<(u32, u32)>,
     programmable_horizontal_blank: Option<(u32, u32)>,
     // Scalars only the COPPERLINE_DBG_* side-channels read.
@@ -4327,6 +4329,7 @@ struct RenderContentPrefix {
     chip_ram_len: usize,
     sprite_dma_observed: bool,
     frame_lines: u32,
+    video_standard: VideoStandard,
     programmable_vertical_blank: Option<(u32, u32)>,
     programmable_horizontal_blank: Option<(u32, u32)>,
     debug_plane_mask: u8,
@@ -4348,6 +4351,7 @@ impl RenderContentPrefix {
             chip_ram_len: input.chip_ram.len(),
             sprite_dma_observed: input.sprite_dma_observed,
             frame_lines: input.frame_lines,
+            video_standard: input.video_standard,
             programmable_vertical_blank: input.programmable_vertical_blank,
             programmable_horizontal_blank: input.programmable_horizontal_blank,
             debug_plane_mask: input.debug_plane_mask,
@@ -4377,6 +4381,7 @@ impl RenderContentPrefix {
         }
         different!(sprite_dma_observed);
         different!(frame_lines);
+        different!(video_standard);
         different!(programmable_vertical_blank);
         different!(programmable_horizontal_blank);
         different!(debug_plane_mask);
@@ -4537,6 +4542,7 @@ impl RenderInput {
             sprite_display_enable_x_by_y: bus.frame_sprite_display_enable_x_by_y().to_vec(),
             sprite_dma_observed: bus.frame_sprite_dma_observed(),
             frame_lines: bus.frame_lines(),
+            video_standard: bus.agnus.video_standard(),
             programmable_vertical_blank: bus.agnus.programmable_vertical_blank(),
             programmable_horizontal_blank: bus.display_horizontal_blank(),
             emulated_seconds: bus.emulated_seconds(),
@@ -4591,12 +4597,16 @@ impl RenderInput {
         let mut geometry = parts.geometry;
         geometry.visible_start_vpos += skip as u32;
         geometry.visible_lines -= skip;
+        let mut render_base = parts.render_base;
+        if skip != 0 {
+            render_base.visible_start_bplpt = None;
+        }
         Self {
             geometry,
             presentation_h_window: parts.presentation_h_window,
             presentation_v_window: parts.presentation_v_window,
             visible_start_vpos: parts.visible_start_vpos + skip as u32,
-            render_base: parts.render_base,
+            render_base,
             frame_render_events,
             chip_ram: std::sync::Arc::new(parts.chip_ram.to_vec()),
             chip_ram_writes: parts.chip_ram_writes.to_vec(),
@@ -4611,6 +4621,7 @@ impl RenderInput {
                 .to_vec(),
             sprite_dma_observed: parts.sprite_dma_observed,
             frame_lines: parts.frame_lines,
+            video_standard: bus.agnus.video_standard(),
             programmable_vertical_blank: bus.agnus.programmable_vertical_blank(),
             programmable_horizontal_blank: bus.display_horizontal_blank(),
             emulated_seconds: bus.emulated_seconds(),
@@ -4669,6 +4680,7 @@ impl RenderInput {
         );
         self.sprite_dma_observed = bus.frame_sprite_dma_observed();
         self.frame_lines = bus.frame_lines();
+        self.video_standard = bus.agnus.video_standard();
         self.programmable_vertical_blank = bus.agnus.programmable_vertical_blank();
         self.programmable_horizontal_blank = bus.display_horizontal_blank();
         self.emulated_seconds = bus.emulated_seconds();
@@ -5689,9 +5701,12 @@ fn render_from_input_with_scratch(
         && any_bitplane_control
         && (has_captured_bitplane_rows || any_bitplane_dma_control)
     {
-        let frame_start_x = frame_start_control.display_window_x().0;
         let clipped_rows = frame_start_control.clipped_display_rows_before_frame(visible_line0);
-        if clipped_rows != 0 {
+        if let Some((visible_start_bplpt, next_event)) = input.render_base.visible_start_bplpt {
+            ptrs = visible_start_bplpt;
+            next_bitplane_pointer_event = next_event;
+        } else if clipped_rows != 0 {
+            let frame_start_x = frame_start_control.display_window_x().0;
             let control = line_control_at_x(&base_controls, &control_segments, 0, frame_start_x);
             // Bitplane DMA only fetched on the clipped lines where it was
             // enabled at the time: replay this frame's BPLCON0/DMACON writes
@@ -5763,7 +5778,12 @@ fn render_from_input_with_scratch(
                     ddf_idx += 1;
                 }
                 let nplanes = line_control.dma_planes();
-                if !line_control.bitplane_dma_enabled()
+                if beam_vblank_active_at(
+                    vpos as u32,
+                    input.video_standard,
+                    input.frame_lines,
+                    input.programmable_vertical_blank,
+                ) || !line_control.bitplane_dma_enabled()
                     || nplanes == 0
                     || line_control.ddf_window().is_none()
                 {

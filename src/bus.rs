@@ -1816,6 +1816,10 @@ pub struct RenderRegisterSnapshot {
     pub clxcon: u16,
     pub clxcon2: u16,
     pub bplpt: [u32; 8],
+    /// Live bitplane counters at the first captured row and the next render
+    /// event to replay. Earlier pointer writes are already in the counters.
+    #[serde(default)]
+    pub visible_start_bplpt: Option<([u32; 8], usize)>,
     pub bpldat: [u16; 8],
     pub sprpt: [u32; 8],
     /// CPU/Copper write-shadow sprite registers (see the matching fields
@@ -9958,17 +9962,12 @@ impl Bus {
     }
 
     fn beam_vblank_active(&self, vpos: u32) -> bool {
-        if let Some((start, stop)) = self.agnus.programmable_vertical_blank() {
-            return beam_window_contains(vpos, start, stop, self.agnus.current_frame_lines());
-        }
-
-        // The fixed blank begins on the final field line, wraps through line
-        // zero, and clears at the first display-DMA line (PAL $19, NTSC $14).
-        let stop = match self.agnus.video_standard() {
-            VideoStandard::Pal => 25,
-            VideoStandard::Ntsc => 20,
-        };
-        vpos < stop || vpos.saturating_add(1) >= self.agnus.current_frame_lines()
+        beam_vblank_active_at(
+            vpos,
+            self.agnus.video_standard(),
+            self.agnus.current_frame_lines(),
+            self.agnus.programmable_vertical_blank(),
+        )
     }
 
     fn beam_vsync_active(&self, vpos: u32) -> bool {
@@ -11766,6 +11765,23 @@ fn display_window_contains_vpos(diwstrt: u16, diwstop: u16, diwhigh: DiwHigh, vp
         }
     }
     v >= start && v < stop
+}
+
+pub(crate) fn beam_vblank_active_at(
+    vpos: u32,
+    standard: VideoStandard,
+    frame_lines: u32,
+    programmable_blank: Option<(u32, u32)>,
+) -> bool {
+    if let Some((start, stop)) = programmable_blank {
+        return beam_window_contains(vpos, start, stop, frame_lines);
+    }
+    // Fixed blank starts on the final field line and wraps through line zero.
+    let stop = match standard {
+        VideoStandard::Pal => 25,
+        VideoStandard::Ntsc => 20,
+    };
+    vpos < stop || vpos.saturating_add(1) >= frame_lines
 }
 
 fn beam_window_contains(vpos: u32, start: u32, stop: u32, total: u32) -> bool {

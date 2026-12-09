@@ -629,29 +629,28 @@ golden probe `agafine-scroll`.
 
 Three vertical edge cases the replay honours:
 
-- A display window can open above the captured canvas. Bitplane pointers are
-  pre-advanced for those clipped rows by replaying the frame's
-  BPLCON0/DMACON writes line by line, so only lines where bitplane DMA
-  was actually enabled consume a row -- the CDTV boot screen opens its
-  window at line 5 but raises BPLCON0 from 0 to 6 planes at line 24.
-  BPLxPT writes replay in the same beam order, because a reload replaces
-  the live counter and discards the rows fetched before it. Krypton Force's
-  6 Days opens its window at line 1 with BPLEN on across the frame wrap
-  and reloads the pointers at line 25; counting the 24 vertical-blank
-  lines before the reload lifted its picture 24 rows (issue #1051). On its
-  own line a write lands between its plane's fetch slots, from the slot
-  sequence the live fetch uses: a BPL1PT write past DDFSTRT but before
-  BPL1's slot (the unit's eighth cycle in lores) is still in time for the
-  whole row, one mid-row keeps the fetches after it, and the modulos are
-  added with the line's last fetch. DDFSTRT/DDFSTOP replay from the frame's
-  start too, a write reaching its own line only before that line's
-  DDFSTRT comparator fires, so a DDF rewrite after a clipped line's fetch
-  run does not move that line's slots. The DMA capture
-  (`Bus::advance_display_dma_for_clipped_rows`) and the renderer's fallback
-  replay share the rule and the slot helper
-  (`agnus::bitplane_dma_line_progress`). Tests:
+- A display window can open above the captured canvas. OCS/ECS runs the
+  live DMA slots on unblanked rows above the canvas. A mid-line BPLCON0
+  write can start fetching partway through a group, so the planes can
+  advance by different amounts. The renderer keeps the resulting pointers
+  at the canvas top for rows without captured DMA words. Rows below the
+  canvas are outside this capture path.
+  When live pre-display slots are unavailable, the capture and renderer
+  replay BPLCON0, DMACON, DDFSTRT, DDFSTOP and BPLxPT in beam order using
+  `agnus::bitplane_dma_line_progress`. A DDF rewrite takes effect on its
+  own line if the DDFSTRT comparator has yet to fire. A pointer reload
+  takes effect between the plane's fetch slots and each plane's modulo
+  is applied with the line's last fetch. Live capture, replay, and pointer
+  write arbitration all inhibit bitplane fetches during vertical blank,
+  allowing pointer writes to land there without a DMA counter update.
+  For example, the CDTV boot screen opens DIW at line 5 and enables six
+  planes at line 24, so the first PAL fetch is on line 25. Tests:
+  `clipped_row_advances_each_plane_from_its_first_enabled_fetch_slot`,
   `clipped_rows_advance_bitplane_dma_only_after_vblank_pointer_reload`,
   `clipped_rows_render_fallback_starts_after_vblank_pointer_reload`,
+  `clipped_rows_skip_pal_vertical_blank_with_or_without_a_video_slot_card`,
+  `bitplane_pointer_write_lands_during_programmable_bottom_blank`,
+  `clipped_rows_drop_a_pointer_write_only_when_its_plane_fetches`,
   `clipped_rows_land_pointer_write_before_plane_slot_ahead_of_the_row`,
   `clipped_rows_land_pointer_write_between_fetch_slots_mid_row`,
   `clipped_rows_fetch_with_the_ddf_window_active_on_their_line`.

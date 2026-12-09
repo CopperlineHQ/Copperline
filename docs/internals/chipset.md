@@ -50,8 +50,9 @@ bitplane fetch block that started before sprite 7's late DMA slot is still
 active at $30, sprite 7 DMA is blocked for that line; a DDFSTRT value of
 $30 itself matches on the following odd cycle and does not steal the already
 decided sprite slot. The condition is derived from the fetch-block sequence,
-not from a single DDFSTRT value. SANITY Roots II's AGA 256-colour effects are
-regression examples for both sides of this: the hi-res FMODE=3 pictures need
+not from a single DDFSTRT value. The renderer uses the captured sprite data
+after Agnus has resolved conflicts at each slot. SANITY Roots II's AGA
+256-colour effects cover both sides of this: the hi-res FMODE=3 pictures need
 raw-DDFSTRT unit rounding to preserve their 40-word rows, and the lo-res
 FMODE=3 landscape needs packed first-eight CCK plane slots instead of
 spreading those slots across the 32-CCK unit.

@@ -559,14 +559,8 @@ impl Bus {
     ) -> bool {
         if self.aga_enabled()
             || write_slot.0 != self.agnus.vpos
-            || self.ocs_same_line_diw_start_blocked_vpos == Some(self.agnus.vpos)
+            || !self.bitplane_dma_capture_active_at(write_slot.0)
             || self.mem.chip_ram.is_empty()
-            || visible_framebuffer_y(
-                self.agnus.vpos,
-                self.current_frame_visible_start_vpos,
-                self.current_frame_geometry.visible_lines,
-            )
-            .is_none()
         {
             return false;
         }
@@ -702,23 +696,24 @@ impl Bus {
         new_hpos: u32,
         old_emulated_cck: u64,
     ) {
-        if self.ocs_same_line_diw_start_blocked_vpos == Some(vpos) {
-            return;
-        }
         if self.mem.chip_ram.is_empty() {
             return;
         }
-        let Some(fb_y) = visible_framebuffer_y(
+        let fb_y = visible_framebuffer_y(
             vpos,
             self.current_frame_visible_start_vpos,
             self.current_frame_geometry.visible_lines,
-        ) else {
-            // Lines outside the captured framebuffer advance no pointers,
-            // matching the pre-FSM capture (and the vAmiga reference dumps:
-            // diwv3/diwv4 pin this - a DIWSTRT.V inside vertical blanking
-            // must not skew the visible rows' pointer progression).
+        );
+        // OCS/ECS can fetch between the end of vertical blank and the first
+        // captured row. Run those slots live so a partial fetch group can
+        // advance its planes by different amounts. Alice may change FMODE
+        // in this span and keeps the clipped-row replay used by wide fetches.
+        if fb_y.is_none() && self.aga_enabled() {
             return;
-        };
+        }
+        if vpos < self.current_frame_visible_start_vpos {
+            self.display_dma_clipped_rows_advanced = true;
+        }
         // This runs on every chip-bus quantum (a single colour clock). Use the
         // compact hot-line projection: the authoritative table is still built
         // lazily, but steady-state slot reads need neither a dynamic borrow nor
@@ -777,15 +772,17 @@ impl Bus {
                 .annotate_at(vpos, hpos, |record| {
                     record.events |= BUS_EVENT_BPL_FETCH_UPDATE;
                 });
-            if self.capture_bitplane_fetch_word(
-                fb_y,
-                display_planes,
-                dma_planes,
-                words_per_row,
-                plane,
-                word_idx.min(words_per_row.saturating_sub(1)),
-                fetched,
-            ) {
+            if fb_y.is_some_and(|y| {
+                self.capture_bitplane_fetch_word(
+                    y,
+                    display_planes,
+                    dma_planes,
+                    words_per_row,
+                    plane,
+                    word_idx.min(words_per_row.saturating_sub(1)),
+                    fetched,
+                )
+            }) {
                 rows_started += 1;
             }
             self.denise.write_bpldat(plane, fetched);
@@ -800,7 +797,7 @@ impl Bus {
             slots += 1;
         }
         if slots != 0 {
-            if let Some(row) = self.current_frame_bitplane_rows[fb_y].as_mut() {
+            if let Some(row) = fb_y.and_then(|y| self.current_frame_bitplane_rows[y].as_mut()) {
                 row.fetch_origin_cck = run_origin;
             }
             self.record_bitplane_fetch_timing(slots, rows_started, 0, None);

@@ -198,8 +198,10 @@ left to right it holds:
   (marked with the drive number) that opens a file dialog -- multi-select
   several images to queue a swap playlist for that drive -- plus a swap
   button that cycles to the next queued disk and an eject button. Swap and
-  eject grey out when there is nothing to swap to or eject. The label on
-  the disk button is that drive's activity LED: it turns the FDD LED's
+  eject grey out when there is nothing to swap to or eject. Hover over a
+  numbered disk button to see the currently mounted image's filename or
+  whether the drive is empty. The label on the disk button is that drive's
+  activity LED: it turns the FDD LED's
   amber while the drive's motor runs, as a real drive's LED does, so it
   stays lit for the seconds trackdisk.device leaves a motor on after an
   access and two drives light together during a disk copy. With three or
