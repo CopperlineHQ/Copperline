@@ -39,12 +39,14 @@ pub struct Cia {
     /// Clock-source and one-shot controls reach counting after two PHI2 edges.
     #[serde(default)]
     ta_control_pipe: Option<[u8; 2]>,
-    /// A zero OLD counter can carry before an automatic TAHI reload commits.
-    /// This carry does not stop the newly armed one-shot (A500 kind133).
+    /// An old stopped zero counter can carry during auto-start (A500 kind133).
     #[serde(default)]
     ta_auto_zero_carry_pending: bool,
     #[serde(default)]
     ta_auto_reload_pending: bool,
+    /// An underflow already due when TAHI was written keeps its original edge.
+    #[serde(default)]
+    ta_reload_carry_next_edge: bool,
 
     // Timer B
     pub tb_count: u16,
@@ -64,6 +66,8 @@ pub struct Cia {
     tb_auto_zero_carry_pending: bool,
     #[serde(default)]
     tb_auto_reload_pending: bool,
+    #[serde(default)]
+    tb_reload_carry_next_edge: bool,
     /// Timer-A underflows reach timer B one PHI2 edge later.
     #[serde(default)]
     tb_ta_pending_underflows: u32,
@@ -248,9 +252,11 @@ impl Cia {
             ta_control_pipe: None,
             ta_auto_zero_carry_pending: false,
             ta_auto_reload_pending: false,
+            ta_reload_carry_next_edge: false,
             tb_control_pipe: None,
             tb_auto_zero_carry_pending: false,
             tb_auto_reload_pending: false,
+            tb_reload_carry_next_edge: false,
             tb_ta_pending_underflows: 0,
             which,
             regs,
@@ -338,77 +344,25 @@ impl Cia {
     }
 
     pub fn next_underflow_ticks(&self) -> Option<u32> {
-        if self.ta_auto_reload_pending || self.tb_auto_reload_pending {
-            // Only the three automatic-load edges need this short simulation.
-            // A carry of the old zero is earlier than the new latch deadline;
-            // a new zero loaded over a nonzero counter carries after reload.
+        if self.timer_reload_or_control_pending() {
+            // Both counters can underflow while a reload or control change is
+            // in flight. Once the pipelines settle, use the arithmetic path.
             let mut probe = self.clone();
             for edge in 1..=3 {
-                let ta_carry = probe.ta_running
-                    && probe.ta_start_delay == 1
-                    && probe.ta_auto_zero_carry_pending
-                    && Self::enable_pipe(true, probe.ta_start_delay, probe.ta_enable_pipe) & 2 != 0
-                    && probe.effective_ta_control() & 0x20 == 0;
-                let tb_auto_carry = probe.tb_auto_reload_pending
-                    && probe.tb_running
-                    && probe.tb_start_delay == 1
-                    && probe.tb_auto_zero_carry_pending
-                    && Self::enable_pipe(true, probe.tb_start_delay, probe.tb_enable_pipe) & 2 != 0;
-                let tb_carry = probe.tb_pending_underflow_next_edge()
-                    || (TimerBInputMode::from_crb(probe.effective_tb_control())
-                        == TimerBInputMode::Phi2
-                        && if probe.tb_auto_reload_pending {
-                            tb_auto_carry
-                        } else {
-                            Self::timer_deadline(
-                                probe.tb_count,
-                                probe.tb_running,
-                                probe.tb_start_delay,
-                                probe.tb_enable_pipe,
-                            ) == Some(1)
-                        });
-                if ta_carry || tb_carry {
+                if probe.ta_phi2_underflow_next_edge()
+                    || probe.tb_phi2_underflow_next_edge()
+                    || probe.tb_pending_underflow_next_edge()
+                {
                     return Some(edge);
                 }
                 probe.tick(1);
-                if !probe.ta_auto_reload_pending && !probe.tb_auto_reload_pending {
+                if !probe.timer_reload_or_control_pending() {
                     return probe.next_underflow_ticks().map(|n| n + edge);
                 }
             }
         }
         if self.tb_pending_underflow_next_edge() {
             return Some(1);
-        }
-        if self.control_pipe_pending() {
-            let mut probe = self.clone();
-            for edge in 1..=2 {
-                if probe.tb_pending_underflow_next_edge() {
-                    return Some(edge);
-                }
-                for (count, running, delay, pipe, phi2) in [
-                    (
-                        probe.ta_count,
-                        probe.ta_running,
-                        probe.ta_start_delay,
-                        probe.ta_enable_pipe,
-                        probe.effective_ta_control() & 0x20 == 0,
-                    ),
-                    (
-                        probe.tb_count,
-                        probe.tb_running,
-                        probe.tb_start_delay,
-                        probe.tb_enable_pipe,
-                        TimerBInputMode::from_crb(probe.effective_tb_control())
-                            == TimerBInputMode::Phi2,
-                    ),
-                ] {
-                    if phi2 && Self::timer_deadline(count, running, delay, pipe) == Some(1) {
-                        return Some(edge);
-                    }
-                }
-                probe.tick(1);
-            }
-            return probe.next_underflow_ticks().map(|n| n + 2);
         }
         let mut min: Option<u32> = None;
         for (count, running, delay, pipe, phi2) in [
@@ -509,15 +463,28 @@ impl Cia {
                 .is_some_and(|p| p != [self.tb_count_control(); 2])
     }
 
+    fn timer_reload_or_control_pending(&self) -> bool {
+        self.ta_auto_reload_pending
+            || self.tb_auto_reload_pending
+            || self.ta_reload_carry_next_edge
+            || self.tb_reload_carry_next_edge
+            || self.control_pipe_pending()
+    }
+
     fn tb_pending_underflow_next_edge(&self) -> bool {
         let mode = TimerBInputMode::from_crb(self.effective_tb_control());
-        matches!(
+        if !matches!(
             mode,
             TimerBInputMode::TimerA | TimerBInputMode::TimerAWhileCntHigh
-        ) && (mode != TimerBInputMode::TimerAWhileCntHigh || self.cnt_pin_high)
-            && Self::enable_pipe(self.tb_running, self.tb_start_delay, self.tb_enable_pipe) & 2 != 0
-            && self.tb_start_delay == 0
-            && self.tb_ta_pending_underflows > u32::from(self.tb_count)
+        ) || (mode == TimerBInputMode::TimerAWhileCntHigh && !self.cnt_pin_high)
+        {
+            return false;
+        }
+        self.tb_reload_carry_next_edge
+            || (Self::enable_pipe(self.tb_running, self.tb_start_delay, self.tb_enable_pipe) & 2
+                != 0
+                && self.tb_start_delay == 0
+                && self.tb_ta_pending_underflows > u32::from(self.tb_count))
     }
 
     fn clock_control_pipe(pipe: &mut Option<[u8; 2]>, control: u8) {
@@ -531,7 +498,7 @@ impl Cia {
         self.ta_start_delay != 0
             || self.tb_start_delay != 0
             || self.enable_pipe_pending()
-            || self.control_pipe_pending()
+            || self.timer_reload_or_control_pending()
             || self.icr_read_race
             || (self.sdr_out.is_some() && self.ta_running)
             || self.sdr_output_flag_delay != 0
@@ -904,69 +871,65 @@ impl Cia {
             REG_TALO => self.ta_latch = (self.ta_latch & 0xFF00) | val as u16,
             REG_TAHI => {
                 self.ta_latch = (self.ta_latch & 0x00FF) | ((val as u16) << 8);
-                if !self.ta_running {
-                    // Per the 8520 datasheet: writing TAHI when the
-                    // timer isn't running loads the count from the
-                    // latch. In one-shot mode (CRA bit 3 = 1), it
-                    // ALSO auto-starts the timer for one underflow.
-                    // DiagROM's OLD CIA test relies on this: its
-                    // preamble sets CRA = $08 (oneshot, run=0) and
-                    // then re-arms each iteration by writing only
-                    // TALO/TAHI, expecting the timer to fire once
-                    // per re-arm. Reflect started_timer so the slice
-                    // gets preempted; otherwise the CPU's tight
-                    // poll-on-ICR loop would burn through a full
-                    // default slice before our CIA tick advances the
-                    // timer.
-                    let old_zero = self.ta_count == 0;
-                    self.ta_count = self.ta_latch;
-                    if self.ta_oneshot {
-                        self.ta_pb_output_high = true;
-                        self.ta_auto_zero_carry_pending = old_zero;
-                        self.ta_auto_reload_pending = true;
+                // TAHI decodes the programmed mode. A one-shot loads and
+                // starts even with START already set (8520 section 1.5.7).
+                if self.ta_oneshot {
+                    if !self.ta_auto_reload_pending {
+                        self.ta_reload_carry_next_edge = self.ta_phi2_underflow_next_edge();
+                        self.ta_auto_zero_carry_pending = !self.ta_running
+                            && !self.ta_reload_carry_next_edge
+                            && self.ta_count == 0;
+                        if !self.ta_running {
+                            self.ta_pb_output_high = true;
+                        }
                         self.ta_enable_pipe = Some(Self::enable_pipe(
                             self.ta_running,
                             self.ta_start_delay,
                             self.ta_enable_pipe,
                         ));
-                        self.ta_running = true;
-                        // The high-byte write loads and starts the timer,
-                        // like START|LOAD: three E-clock edges precede counting.
+                        self.ta_auto_reload_pending = true;
                         self.ta_start_delay = 3;
-                        started_timer = true;
-                        // The auto-started one-shot reads back as running:
-                        // the 8520 sets the CRA START bit, and clears it on
-                        // underflow (see the tick() underflow path). Without
-                        // this, code that polls CRA bit 0 to time a one-shot
-                        // delay (e.g. the Bitmap Brothers trackloader's motor
-                        // spin-up wait) sees START=0 immediately and skips the
-                        // delay entirely.
-                        self.regs[REG_CRA] |= 0x01;
                     }
+                    self.ta_running = true;
+                    // Recompute the CPU slice deadline even without an IRQ
+                    // mask. DiagROM polls ICR after arming with TAHI alone.
+                    started_timer = true;
+                    // Trackloaders poll the auto-started START bit.
+                    self.regs[REG_CRA] |= 0x01;
+                }
+                // A write during the hold replaces the value and leaves
+                // the in-flight carry and hold intact.
+                if !self.ta_running || self.ta_oneshot {
+                    self.ta_count = self.ta_latch;
                 }
             }
             REG_TBLO => self.tb_latch = (self.tb_latch & 0xFF00) | val as u16,
             REG_TBHI => {
                 self.tb_latch = (self.tb_latch & 0x00FF) | ((val as u16) << 8);
-                if !self.tb_running {
-                    let old_zero = self.tb_count == 0;
-                    self.tb_count = self.tb_latch;
-                    if self.tb_oneshot {
-                        self.tb_pb_output_high = true;
-                        self.tb_auto_zero_carry_pending = old_zero;
-                        self.tb_auto_reload_pending = true;
+                if self.tb_oneshot {
+                    if !self.tb_auto_reload_pending {
+                        self.tb_reload_carry_next_edge = self.tb_phi2_underflow_next_edge()
+                            || self.tb_pending_underflow_next_edge();
+                        self.tb_auto_zero_carry_pending = !self.tb_running
+                            && !self.tb_reload_carry_next_edge
+                            && self.tb_count == 0;
+                        if !self.tb_running {
+                            self.tb_pb_output_high = true;
+                        }
                         self.tb_enable_pipe = Some(Self::enable_pipe(
                             self.tb_running,
                             self.tb_start_delay,
                             self.tb_enable_pipe,
                         ));
-                        self.tb_running = true;
+                        self.tb_auto_reload_pending = true;
                         self.tb_start_delay = 3;
-                        started_timer = true;
-                        // Mirror the CRB START bit for the auto-started
-                        // one-shot, same as timer A above.
-                        self.regs[REG_CRB] |= 0x01;
                     }
+                    self.tb_running = true;
+                    started_timer = true;
+                    self.regs[REG_CRB] |= 0x01;
+                }
+                if !self.tb_running || self.tb_oneshot {
+                    self.tb_count = self.tb_latch;
                 }
             }
             REG_PRB => {
@@ -1175,13 +1138,12 @@ impl Cia {
                 let transient = self.ta_start_delay != 0
                     || self.tb_start_delay != 0
                     || self.enable_pipe_pending()
-                    || self.control_pipe_pending()
+                    || self.timer_reload_or_control_pending()
                     || self.icr_read_race
                     || self.sdr_output_flag_delay != 0
                     || self.ta_pb_pulse_high
                     || self.tb_pb_pulse_high
-                    || self.tb_ta_pending_underflows != 0
-                    || self.tb_auto_reload_pending;
+                    || self.tb_ta_pending_underflows != 0;
                 let span = if transient {
                     1
                 } else {
@@ -1208,28 +1170,22 @@ impl Cia {
         Self::clock_control_pipe(&mut self.tb_control_pipe, tb_current_control);
         let ta_ready = ta_pipe & 2 != 0 && self.ta_start_delay == 0;
         let tb_ready = tb_pipe & 2 != 0 && self.tb_start_delay == 0;
+        let ta_early_carry = std::mem::take(&mut self.ta_reload_carry_next_edge);
+        let tb_early_carry = std::mem::take(&mut self.tb_reload_carry_next_edge);
         let ta_load_slot = self.ta_running && ta_pipe & 2 != 0 && self.ta_start_delay == 1;
-        let ta_auto_load_carry =
-            ta_load_slot && self.ta_auto_reload_pending && self.ta_auto_zero_carry_pending;
-        let ta_zero_load_carry = ta_load_slot
-            && if self.ta_auto_reload_pending {
-                self.ta_auto_zero_carry_pending
-            } else {
-                self.ta_count == 0
-            };
+        let ta_reload_carry = ta_early_carry
+            || (ta_load_slot && self.ta_auto_reload_pending && self.ta_auto_zero_carry_pending);
+        let ta_zero_load_carry =
+            ta_reload_carry || (ta_load_slot && !self.ta_auto_reload_pending && self.ta_count == 0);
         if ta_load_slot {
             self.ta_auto_reload_pending = false;
             self.ta_auto_zero_carry_pending = false;
         }
         let tb_load_slot = self.tb_running && tb_pipe & 2 != 0 && self.tb_start_delay == 1;
-        let tb_auto_load_carry =
-            tb_load_slot && self.tb_auto_reload_pending && self.tb_auto_zero_carry_pending;
-        let tb_zero_load_carry = tb_load_slot
-            && if self.tb_auto_reload_pending {
-                self.tb_auto_zero_carry_pending
-            } else {
-                self.tb_count == 0
-            };
+        let tb_reload_carry = tb_early_carry
+            || (tb_load_slot && self.tb_auto_reload_pending && self.tb_auto_zero_carry_pending);
+        let tb_zero_load_carry =
+            tb_reload_carry || (tb_load_slot && !self.tb_auto_reload_pending && self.tb_count == 0);
         if tb_load_slot {
             self.tb_auto_reload_pending = false;
             self.tb_auto_zero_carry_pending = false;
@@ -1268,10 +1224,10 @@ impl Cia {
             } else {
                 advance(&mut self.ta_count, self.ta_latch, input_ticks)
             };
-            ta_last_edge_underflow =
-                ta_underflows != 0 && input_ticks == ticks && self.ta_count == self.ta_latch;
+            ta_last_edge_underflow = ta_zero_load_carry
+                || (ta_underflows != 0 && input_ticks == ticks && self.ta_count == self.ta_latch);
             timer_mask |= u8::from(ta_underflows != 0) * ICR_TA;
-            if timer_mask & ICR_TA != 0 && ta_control & 8 != 0 && !ta_auto_load_carry {
+            if timer_mask & ICR_TA != 0 && ta_control & 8 != 0 && !ta_reload_carry {
                 self.ta_running = false;
                 self.ta_enable_pipe = Some(0);
                 self.regs[REG_CRA] &= !0x01;
@@ -1296,6 +1252,7 @@ impl Cia {
             }
         };
         if (tb_ready
+            || tb_early_carry
             || (tb_zero_load_carry
                 && TimerBInputMode::from_crb(tb_control) == TimerBInputMode::Phi2))
             && tb_ticks > 0
@@ -1311,7 +1268,7 @@ impl Cia {
                 advance(&mut self.tb_count, self.tb_latch, input_ticks)
             };
             timer_mask |= u8::from(tb_underflows != 0) * ICR_TB;
-            if timer_mask & ICR_TB != 0 && tb_control & 8 != 0 && !tb_auto_load_carry {
+            if timer_mask & ICR_TB != 0 && tb_control & 8 != 0 && !tb_reload_carry {
                 self.tb_running = false;
                 self.tb_enable_pipe = Some(0);
                 self.regs[REG_CRB] &= !0x01;
@@ -1325,10 +1282,10 @@ impl Cia {
         // PHI2 PB output precedes the flag/counter underflow stage by one E.
         // Consecutive old-counter carry and new-zero events merge into a
         // longer pulse. PRB reads observe these same pins, with no preview.
-        if self.regs[REG_CRA] & CR_PBON != 0 && self.ta_pb_event_next_edge() {
+        if self.regs[REG_CRA] & CR_PBON != 0 && self.ta_phi2_underflow_next_edge() {
             self.update_pb_output(REG_CRA, true, ta_previous_pulse);
         }
-        if self.regs[REG_CRB] & CR_PBON != 0 && self.tb_pb_event_next_edge() {
+        if self.regs[REG_CRB] & CR_PBON != 0 && self.tb_phi2_underflow_next_edge() {
             self.update_pb_output(REG_CRB, false, tb_previous_pulse);
         }
         // Timer underflows drive the pin in the same E-cycle; serial
@@ -1633,7 +1590,7 @@ impl Cia {
         self.update_pb_output(REG_CRB, false, false);
     }
 
-    fn ta_pb_event_next_edge(&self) -> bool {
+    fn ta_phi2_underflow_next_edge(&self) -> bool {
         if self.effective_ta_control() & 0x20 != 0 {
             return false;
         }
@@ -1646,10 +1603,10 @@ impl Cia {
             } else {
                 self.ta_count == 0
             };
-        regular || carry
+        regular || carry || self.ta_reload_carry_next_edge
     }
 
-    fn tb_pb_event_next_edge(&self) -> bool {
+    fn tb_phi2_underflow_next_edge(&self) -> bool {
         if TimerBInputMode::from_crb(self.effective_tb_control()) != TimerBInputMode::Phi2 {
             return false;
         }
@@ -1662,7 +1619,7 @@ impl Cia {
             } else {
                 self.tb_count == 0
             };
-        regular || carry
+        regular || carry || self.tb_reload_carry_next_edge
     }
 
     fn update_pb_output(&mut self, control_reg: usize, timer_a: bool, previous_pulse: bool) {
@@ -2964,6 +2921,136 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn high_byte_write_reloads_a_running_one_shot() {
+        for (lo, hi, control, irq) in [
+            (REG_TALO, REG_TAHI, REG_CRA, ICR_TA),
+            (REG_TBLO, REG_TBHI, REG_CRB, ICR_TB),
+        ] {
+            let mut cia = Cia::new(Which::A);
+            cia.write(lo, 8);
+            cia.write(hi, 0);
+            cia.write(control, 0x09);
+            cia.tick(5);
+            assert_eq!(cia.read(lo), 5);
+
+            cia.write(hi, 1);
+            assert_eq!(cia.read(hi), 1);
+            assert_eq!(cia.read(lo), 8);
+            assert_eq!(cia.next_underflow_ticks(), Some(0x10C));
+            cia.tick(0x10B);
+            assert_eq!(cia.read(control) & 1, 1);
+            assert_eq!(cia.read(REG_ICR) & irq, 0);
+            cia.tick(1);
+            assert_eq!(cia.read(control) & 1, 0);
+            assert_eq!(cia.read(REG_ICR) & irq, irq);
+        }
+    }
+
+    #[test]
+    fn timer_a_deadline_stays_visible_during_timer_b_reload() {
+        for b_control in [0x08, 0x09] {
+            for a_count in 0..=2 {
+                let mut cia = Cia::new(Which::A);
+                cia.write(REG_TALO, a_count);
+                cia.write(REG_TAHI, 0);
+                cia.write(REG_TBLO, 0x20);
+                cia.write(REG_TBHI, 0);
+                cia.write(REG_CRA, 1);
+                cia.write(REG_CRB, b_control);
+                cia.write(REG_ICR, 0x80 | ICR_TA);
+                cia.tick(2);
+                cia.write(REG_TBHI, 1);
+                let deadline = u32::from(a_count) + 1;
+                assert_eq!(cia.next_underflow_ticks(), Some(deadline));
+                assert_eq!(cia.next_event_ticks(), Some(deadline));
+                assert!(!cia.tick(deadline - 1));
+                assert!(cia.tick(1));
+                assert_eq!(cia.read(REG_ICR) & (ICR_TA | ICR_TB), ICR_TA);
+            }
+        }
+    }
+
+    #[test]
+    fn high_byte_reload_keeps_a_running_zero_underflow_on_the_next_edge() {
+        for (lo, hi, control, irq, pb) in [
+            (REG_TALO, REG_TAHI, REG_CRA, ICR_TA, 0x40),
+            (REG_TBLO, REG_TBHI, REG_CRB, ICR_TB, 0x80),
+        ] {
+            let mut cia = Cia::new(Which::A);
+            cia.write(lo, 1);
+            cia.write(hi, 0);
+            cia.write(control, CR_PBON | CR_OUTMODE | 9);
+            cia.write(REG_ICR, 0x80 | irq);
+            cia.tick(3);
+            assert_eq!(cia.read(lo), 0);
+            assert_eq!(cia.read_at_transfer(control) & 1, 0);
+            assert_eq!(cia.port_b_pins() & pb, 0);
+
+            assert!(cia.write(hi, 1).timer_started);
+            assert_eq!(cia.port_b_pins() & pb, 0);
+            let saved = serde_json::to_vec(&cia).unwrap();
+            let mut cia: Cia = serde_json::from_slice(&saved).unwrap();
+            assert_eq!(cia.next_underflow_ticks(), Some(1));
+            assert!(cia.tick(1));
+            assert_eq!(cia.read(REG_ICR) & irq, irq);
+            assert_eq!(cia.read(control) & 1, 1);
+            assert_eq!(cia.next_underflow_ticks(), Some(0x104));
+            assert!(!cia.tick(0x103));
+            assert!(cia.tick(1));
+            assert_eq!(cia.read(REG_ICR) & irq, irq);
+            assert_eq!(cia.read(control) & 1, 0);
+        }
+    }
+
+    #[test]
+    fn high_byte_rewrite_during_auto_start_preserves_the_old_carry() {
+        for (lo, hi, control, irq) in [
+            (REG_TALO, REG_TAHI, REG_CRA, ICR_TA),
+            (REG_TBLO, REG_TBHI, REG_CRB, ICR_TB),
+        ] {
+            for elapsed in 0..=2 {
+                let mut cia = Cia::new(Which::A);
+                cia.write(lo, 0);
+                cia.write(hi, 0);
+                cia.write(control, 8);
+                cia.tick(2);
+                cia.write(lo, 4);
+                cia.write(hi, 0);
+                cia.tick(elapsed);
+                cia.write(hi, 1);
+                assert_eq!(cia.next_underflow_ticks(), Some(3 - elapsed));
+                cia.tick(3 - elapsed);
+                assert_eq!(cia.read(REG_ICR) & irq, irq);
+                assert_eq!(cia.read(control) & 1, 1);
+                assert_eq!(cia.next_underflow_ticks(), Some(0x105));
+                cia.tick(0x105);
+                assert_eq!(cia.read(REG_ICR) & irq, irq);
+                assert_eq!(cia.read(control) & 1, 0);
+            }
+        }
+    }
+
+    #[test]
+    fn timer_b_reload_preserves_a_due_cascade_underflow() {
+        let mut cia = Cia::new(Which::A);
+        cia.write(REG_TALO, 0);
+        cia.write(REG_TAHI, 0);
+        cia.write(REG_TBLO, 0);
+        cia.write(REG_TBHI, 0);
+        cia.write(REG_CRA, 9);
+        cia.write(REG_CRB, 0x49);
+        cia.tick(3);
+        assert_eq!(cia.read(REG_ICR) & (ICR_TA | ICR_TB), ICR_TA);
+
+        cia.write(REG_TBHI, 1);
+        assert_eq!(cia.next_underflow_ticks(), Some(1));
+        cia.tick(1);
+        assert_eq!(cia.read(REG_ICR) & (ICR_TA | ICR_TB), ICR_TB);
+        assert_eq!(cia.read(REG_CRB) & 1, 1);
+        assert_eq!(cia.read(REG_TBHI), 1);
     }
 
     #[test]

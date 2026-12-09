@@ -1290,8 +1290,10 @@ Timers A and B propagate START through two count-enable stages on PHI2.
 Clearing START reads back immediately, but counting continues for the two
 edges while those stages drain. A STOP-only delay sweep measured two extra
 decrements on both timers of both physical CIAs (320 trials). One-shot
-underflow stops counting directly. START+LOAD, including a stopped one-shot
-timer's high-byte auto-start, holds counting for three E-clock edges.
+underflow stops counting directly. A high-byte write to a one-shot reloads
+the counter and sets START even if the timer is already running, as specified
+in section 1.5.7 of the 8520 datasheet. START+LOAD and a stopped one-shot's
+high-byte auto-start hold counting for three E-clock edges.
 FORCE LOAD with START still set applies the same three-edge hold to an
 already-running timer; it does not require a stopped-to-running transition.
 A One ROM sweep on the physical A500 measured this on both timers of both
@@ -1309,6 +1311,8 @@ reconstruct the stages from their running flag and startup delay; legacy
 USS imports restore a steady running or stopped timer.
 
 The clock-source and one-shot qualifiers also pass through two PHI2 stages.
+The model decodes a high-byte write with the programmed one-shot bit. The
+delayed qualifiers govern counting and stopping on underflow.
 Changing a running timer B from PHI2 to timer-A underflows retains two final
 PHI2 decrements; changing back delays the first PHI2 decrement by two edges.
 Clearing one-shot together with START does not cancel a one-shot underflow
@@ -1337,12 +1341,21 @@ Timer-A PB6 and serial output behaviour on both CIAs. Pulse mode idles low
 and drives high for the underflow pulse, including when DDRB selects input.
 START initializes the toggle latch high. Adjacent zero-latch underflows
 merge into one asserted pulse and therefore produce only one toggle edge;
-a gap rearms the next edge. High-byte one-shot auto-start also initializes
-the toggle latch. Automatic high-byte start can carry from the old stopped
-counter before the new count's underflow. A500 kind133 crosses old count 0/1/3/15
-with new latch 0/1/3/15 on both CIAs: an old zero produces two carries, while
-an old non-zero produces one. Explicit LOAD and stopped controls remain separate.
+a gap rearms the next edge. High-byte auto-start of a stopped one-shot also
+initializes the toggle latch. Automatic high-byte start can carry from the
+old stopped counter before the new count's underflow. A500 kind133 crosses
+old count 0/1/3/15 with new latch 0/1/3/15 on both CIAs. An old zero produces
+two carries, while an old non-zero produces one. Explicit LOAD and stopped
+controls remain separate.
 The earlier new-zero-only rule confused counter history with latch value.
+
+For an already-running one-shot, the model uses the same three-edge reload
+hold and preserves the PB toggle level. An underflow already due on the
+transfer edge still fires on that edge, and the new one-shot keeps running.
+A second high-byte write during the hold replaces the loaded value and
+retains the scheduled carry and countdown to the end of the hold. The exact
+reload and overlapping-write phases for a running timer have yet to be
+measured on physical hardware.
 
 Serial output advances one bit per two Timer-A underflows and asserts SP
 after sixteen underflows for a clean byte. Serial input still shifts eight
