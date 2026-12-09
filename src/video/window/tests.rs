@@ -3878,6 +3878,28 @@ fn warp_input_yield_hint_stays_inside_narrow_cropped_playfields() {
 }
 
 #[test]
+fn floppy_hover_name_fits_the_cropped_osd() {
+    let full = "DF0: A very long demo filename that cannot fit across the playfield.adf";
+    for scale in [1, 2] {
+        let crop = (40, 20, 384, 200);
+        let corner = 4 * scale;
+        let fitted = super::osd_fitted_disk_name(full, scale, corner, crop);
+        assert!(fitted.starts_with("DF0: A very long"));
+        assert!(fitted.ends_with("..."));
+        let width = crate::video::font::text_width(&fitted, 2 * scale);
+        assert!(width <= (crop.2 - 24) * scale - corner);
+        assert_eq!(
+            super::osd_fitted_disk_name("DF1: Demo.adf", scale, corner, crop),
+            "DF1: Demo.adf"
+        );
+        assert_eq!(
+            super::osd_fitted_disk_name(full, scale, corner, (40, 20, 76, 200)),
+            "DF0"
+        );
+    }
+}
+
+#[test]
 fn cycle_warp_speed_walks_the_levels() {
     let mut app = test_app();
     app.warp_speed = WarpSpeed::X8;

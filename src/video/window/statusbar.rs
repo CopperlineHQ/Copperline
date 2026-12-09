@@ -2297,6 +2297,30 @@ pub(super) fn osd_fitted_text<'a>(
     }
 }
 
+pub(super) fn osd_fitted_disk_name(
+    text: &str,
+    texture_scale: usize,
+    corner_inset: usize,
+    anchor: (usize, usize, usize, usize),
+) -> std::borrow::Cow<'_, str> {
+    let room = osd_text_room(texture_scale, corner_inset, anchor);
+    let cells = room / (font::GLYPH_W * 2 * texture_scale);
+    let rendered = font::renderable(text);
+    if rendered.chars().count() <= cells {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    // Keep the drive label alone if the box cannot fit any of the filename
+    // and the ellipsis. Measure the folded name as the font will draw it.
+    let (keep, suffix) = if cells > "DF0: ...".len() {
+        (cells - 3, "...")
+    } else {
+        (cells.min("DF0".len()), "")
+    };
+    let mut fitted: String = rendered.chars().take(keep).collect();
+    fitted.push_str(suffix);
+    std::borrow::Cow::Owned(fitted)
+}
+
 pub(super) fn draw_osd(
     frame: &mut [u8],
     text: &str,

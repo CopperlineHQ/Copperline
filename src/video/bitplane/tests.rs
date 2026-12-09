@@ -40,6 +40,7 @@ fn repeated_frame_test_input() -> RenderInput {
         sprite_display_enable_x_by_y: Vec::new(),
         sprite_dma_observed: false,
         frame_lines: 312,
+        video_standard: VideoStandard::Pal,
         programmable_vertical_blank: None,
         programmable_horizontal_blank: None,
         emulated_seconds: 1.0,
@@ -3108,7 +3109,7 @@ fn render_sprite_dma_test_frame(
 }
 
 #[test]
-fn captured_sprite_dma_blocks_sprite_seven_when_ddfstrt_uses_early_fetch_slot() {
+fn captured_sprite_seven_survives_an_early_ddfstrt_in_the_frame_snapshot() {
     let mut state = blank_state();
     state.dmacon = DMACON_DMAEN | DMACON_SPREN | DMACON_BPLEN;
     state.bplcon0 = 0x1000;
@@ -3137,33 +3138,6 @@ fn captured_sprite_dma_blocks_sprite_seven_when_ddfstrt_uses_early_fetch_slot() 
         width_words: 1,
     }];
 
-    render_sprites(
-        &state,
-        &ram,
-        &mut fb,
-        SpriteClip {
-            x_start: 0,
-            x_stop: FB_WIDTH,
-            y_start: 0,
-            y_stop: FB_HEIGHT,
-        },
-        &base_palettes,
-        &palette_segments,
-        &base_controls,
-        &control_segments,
-        &playfield_mask,
-        &mut collision_pixels,
-        [false; 8],
-        &captured,
-        true,
-    );
-    assert_eq!(fb[0], rgb12_to_rgba8(0x0000));
-
-    state.ddfstrt = 0x0038;
-    state.ddfstop = 0x0038;
-    let base_palettes = [state.palette; FB_HEIGHT];
-    let base_controls = [ControlState::from_render_state(&state); FB_HEIGHT];
-    fb.fill(rgb12_to_rgba8(0));
     render_sprites(
         &state,
         &ram,

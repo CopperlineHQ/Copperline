@@ -431,6 +431,7 @@ impl Bus {
     }
 
     pub(super) fn advance_display_dma_for_clipped_rows(&mut self) {
+        // OCS/ECS normally advances these counters at the live fetch slots.
         if self.display_dma_clipped_rows_advanced {
             return;
         }
@@ -543,7 +544,8 @@ impl Bus {
             }
             let nplanes = bitplane_dma_planes_for_fmode(bplcon0, fmode, self.aga_enabled());
             let fetching = dmacon & (DMACON_DMAEN | DMACON_BPLEN) == (DMACON_DMAEN | DMACON_BPLEN)
-                && nplanes != 0;
+                && nplanes != 0
+                && !self.beam_vblank_active(vpos);
             let Some((ddf_start, _)) = ddf_window(ddfstrt, ddfstop).filter(|_| fetching) else {
                 // No fetch on this line: its pointer writes simply land.
                 while let Some(&(write_vpos, _, offset, value)) = pointer_writes.get(pointer_idx) {
@@ -1319,6 +1321,15 @@ impl Bus {
         })
     }
 
+    pub(super) fn bitplane_dma_capture_active_at(&self, vpos: u32) -> bool {
+        // The narrow fetcher can run above the canvas. Below it, stop at
+        // the capture boundary, including when the video slot moves it up.
+        vpos < self.current_frame_visible_start_vpos
+            + self.current_frame_geometry.visible_lines as u32
+            && self.ocs_same_line_diw_start_blocked_vpos != Some(vpos)
+            && !self.beam_vblank_active(vpos)
+    }
+
     pub(super) fn capture_bitplane_dma_words_if_due(
         &mut self,
         vpos: u32,
@@ -1326,7 +1337,7 @@ impl Bus {
         new_hpos: u32,
         old_emulated_cck: u64,
     ) {
-        if self.ocs_same_line_diw_start_blocked_vpos == Some(vpos) {
+        if !self.bitplane_dma_capture_active_at(vpos) {
             return;
         }
         if self.ddf_seq_active() {
@@ -1981,6 +1992,7 @@ impl Bus {
             // and modulo adds keep advancing; `denise.bplpt` is only the
             // last-written latch for the debugger's register view.
             bplpt: self.display_dma_bplpt,
+            visible_start_bplpt: None,
             bpldat: self.denise.bpldat,
             sprpt: self.denise.sprpt,
             sprpos: self.denise.sprpos,

@@ -26,8 +26,8 @@ use super::{
     BUS_RECORD_BLITTER, BUS_RECORD_COPPER, BUS_RECORD_CPU, BUS_RECORD_DISK, BUS_RECORD_SPRITE,
     CPU_WAIT_PC_CAP, DENISE_HPOS_LAG_CCK, DMACON_BLTEN, DMACON_BLTPRI, DMACON_BPLEN, DMACON_SPREN,
     IRQ_SOURCE_BITS, PAL_SPRITE_DMA_FIRST_ACTIVE_VPOS, RENDER_COPPER_WAIT_HPOS_FB0,
-    RENDER_DIW_HSTART_FB0, RENDER_MIN_OVERSCAN_START_VPOS, RENDER_VISIBLE_LINES,
-    RENDER_VISIBLE_START_VPOS, SPRITE_DMA_SLOT1_HPOS, SPRITE_OUTPUT_DELAY_LORES,
+    RENDER_DIW_HSTART_FB0, RENDER_MIN_OVERSCAN_START_VPOS, RENDER_VISIBLE_START_VPOS,
+    SPRITE_DMA_SLOT1_HPOS, SPRITE_OUTPUT_DELAY_LORES,
 };
 use crate::audio::AudioSink;
 use crate::chipset::agnus::{
@@ -6723,30 +6723,18 @@ fn vblank_window_bitplane_reload_frame(bus: &mut Bus, reload: u32) {
     bus.display_dma_bplpt[0] = 0x8000;
     bus.current_frame_render_base = bus.capture_render_snapshot();
 
-    bus.agnus.vpos = 25;
-    bus.agnus.hpos = 0x04;
-    bus.write_custom_word_from(0x096, 0x0100, BeamWriteSource::Copper);
-    bus.agnus.hpos = 0x10;
-    bus.write_custom_word_from(0x0E0, (reload >> 16) as u16, BeamWriteSource::Copper);
-    bus.agnus.hpos = 0x12;
-    bus.write_custom_word_from(0x0E2, reload as u16, BeamWriteSource::Copper);
-    bus.agnus.vpos = 26;
-    bus.agnus.hpos = 0x04;
-    bus.write_custom_word_from(0x096, 0x8100, BeamWriteSource::Copper);
+    write_at_beam(bus, 25, 0x04, 0x096, 0x0100);
+    write_at_beam(bus, 25, 0x10, 0x0E0, (reload >> 16) as u16);
+    write_at_beam(bus, 25, 0x12, 0x0E2, reload as u16);
+    write_at_beam(bus, 26, 0x04, 0x096, 0x8100);
 }
 
 #[test]
 fn clipped_rows_advance_bitplane_dma_only_after_vblank_pointer_reload() {
-    // BPLxPT is one live counter: the 24 DMA lines before the line-25
-    // reload fetched from the old value and are discarded by it, so the
-    // first visible line (28) starts two rows (lines 26 and 27) past the
-    // reloaded address, not 26.
+    // Only lines 26 and 27 fetch between the reload and the canvas top.
     let mut bus = empty_bus();
     vblank_window_bitplane_reload_frame(&mut bus, 0x2000);
-    bus.agnus.vpos = RENDER_MIN_OVERSCAN_START_VPOS;
-    bus.agnus.hpos = 0;
-
-    bus.capture_current_frame_display_start();
+    advance_to_pal_beam(&mut bus, RENDER_MIN_OVERSCAN_START_VPOS, 0);
 
     // DDFSTRT $38..DDFSTOP $D0 lores: 20 words a row, no modulo.
     assert_eq!(bus.display_dma_bplpt[0], 0x2000 + 2 * 40);
@@ -6759,6 +6747,7 @@ fn clipped_rows_render_fallback_starts_after_vblank_pointer_reload() {
     let mut bus = empty_bus();
     write_chip_word(&mut bus, 0x2000 + 2 * 40, 0xFFFF);
     vblank_window_bitplane_reload_frame(&mut bus, 0x2000);
+    advance_to_pal_beam(&mut bus, RENDER_MIN_OVERSCAN_START_VPOS, 0);
 
     let mut fb = vec![0; FB_PIXELS];
     bitplane::render(&mut bus, &mut fb);
@@ -6791,9 +6780,15 @@ fn clipped_line_one_plane_frame(bus: &mut Bus, ddfstrt: u16, ddfstop: u16) {
 }
 
 fn write_at_beam(bus: &mut Bus, vpos: u32, hpos: u32, offset: u16, value: u16) {
-    bus.agnus.vpos = vpos;
-    bus.agnus.hpos = hpos;
+    advance_to_pal_beam(bus, vpos, hpos);
     bus.write_custom_word_from(offset, value, BeamWriteSource::Copper);
+}
+
+fn advance_to_pal_beam(bus: &mut Bus, vpos: u32, hpos: u32) {
+    let target = vpos * COLORCLOCKS_PER_LINE + hpos;
+    let now = bus.agnus.vpos * COLORCLOCKS_PER_LINE + bus.agnus.hpos;
+    bus.advance_chipset(target - now);
+    assert_eq!((bus.agnus.vpos, bus.agnus.hpos), (vpos, hpos));
 }
 
 /// Bitplane pointer for the first captured line after the clipped span, as
@@ -6802,12 +6797,10 @@ fn write_at_beam(bus: &mut Bus, vpos: u32, hpos: u32, offset: u16, value: u16) {
 /// the address expected, holding $FFFF in otherwise empty chip RAM.
 fn clipped_line_first_visible_pointer(bus: &mut Bus, marker: u32) -> (u32, bool) {
     write_chip_word(bus, marker as usize, 0xFFFF);
+    advance_to_pal_beam(bus, RENDER_MIN_OVERSCAN_START_VPOS, 0);
     let mut fb = vec![0; FB_PIXELS];
     bitplane::render(bus, &mut fb);
     let rendered = fb[STANDARD_VISIBLE_X0 + 10] == rgb12_to_rgba8(0x0F00);
-    bus.agnus.vpos = RENDER_MIN_OVERSCAN_START_VPOS;
-    bus.agnus.hpos = 0;
-    bus.capture_current_frame_display_start();
     (bus.display_dma_bplpt[0], rendered)
 }
 
@@ -6825,6 +6818,100 @@ fn clipped_rows_land_pointer_write_before_plane_slot_ahead_of_the_row() {
         clipped_line_first_visible_pointer(&mut bus, 0x2000 + 40),
         (0x2000 + 40, true)
     );
+}
+
+#[test]
+fn clipped_rows_drop_a_pointer_write_only_when_its_plane_fetches() {
+    let mut bus = empty_bus();
+    clipped_line_one_plane_frame(&mut bus, 0x0038, 0x00D0);
+    // The same one-clock lead over the pending BPL1 slot ($3F) is safe
+    // during PAL vertical blank, and loses to DMA after blank ends.
+    bus.denise.diwstrt = 0x0581;
+    bus.current_frame_render_base = bus.capture_render_snapshot();
+    write_at_beam(&mut bus, 24, 0x3E, 0x0E2, 0x2000);
+    assert_eq!(bus.display_dma_bplpt[0], 0x2000);
+    write_at_beam(&mut bus, 25, 0x3E, 0x0E2, 0x3000);
+    assert_eq!(bus.display_dma_bplpt[0], 0x2000);
+    assert_eq!(
+        clipped_line_first_visible_pointer(&mut bus, 0x2000 + 3 * 40),
+        (0x2000 + 3 * 40, true)
+    );
+}
+
+#[test]
+fn clipped_rows_skip_pal_vertical_blank_with_or_without_a_video_slot_card() {
+    struct IdleCard;
+    impl crate::videoslot::VideoSlotDevice for IdleCard {
+        fn name(&self) -> &'static str {
+            "idle"
+        }
+
+        fn wants_completed_fields(&self) -> bool {
+            false
+        }
+    }
+
+    for (agnus, denise, card) in [
+        (AgnusRevision::Ocs, DeniseRevision::Ocs, false),
+        (AgnusRevision::Ocs, DeniseRevision::Ocs, true),
+        (AgnusRevision::AgaAlice, DeniseRevision::AgaLisa, false),
+    ] {
+        let mut bus = empty_bus();
+        bus.set_chipset_revisions(agnus, denise);
+        if card {
+            bus.attach_video_slot(Box::new(IdleCard));
+        }
+        clipped_line_one_plane_frame(&mut bus, 0x0038, 0x00D0);
+        bus.denise.diwstrt = 0x0581;
+        bus.current_frame_visible_start_vpos = bus.capture_start_vpos();
+        bus.refresh_frame_geometry_visible_start();
+        bus.current_frame_render_base = bus.capture_render_snapshot();
+        write_at_beam(&mut bus, 0, 0x12, 0x0E2, 0x2000);
+        advance_to_pal_beam(&mut bus, 28, 0);
+        assert_eq!(
+            bus.display_dma_bplpt[0],
+            0x2000 + 3 * 40,
+            "{agnus:?} card={card}"
+        );
+
+        if card {
+            // PAL line 310 is outside the card's captured rows and still
+            // unblanked, with DIW open. It must retain the old DMA frontier.
+            advance_to_pal_beam(&mut bus, 310, 0);
+            assert!(!bus.beam_vblank_active(310));
+            assert!(bus.diw_vertical_open_at(310));
+            let pointer = bus.display_dma_bplpt[0];
+            advance_to_pal_beam(&mut bus, 311, 0);
+            assert_eq!(bus.display_dma_bplpt[0], pointer);
+        }
+    }
+}
+
+#[test]
+fn bitplane_pointer_write_lands_during_programmable_bottom_blank() {
+    use crate::chipset::agnus::{BEAMCON0_PAL, BEAMCON0_VARBEAMEN, BEAMCON0_VARVBEN};
+
+    let mut bus = empty_bus();
+    bus.set_chipset_revisions(AgnusRevision::Ecs8372Rev4, DeniseRevision::Ecs8373);
+    clipped_line_one_plane_frame(&mut bus, 0x0038, 0x00D0);
+    bus.agnus.write_htotal(226);
+    bus.agnus.write_vtotal(625);
+    let beamcon0 = BEAMCON0_PAL | BEAMCON0_VARBEAMEN;
+    bus.agnus.write_beamcon0(beamcon0);
+    bus.begin_new_beam_frame();
+    bus.agnus.vpos = 615;
+    bus.diw_vertical_open = Some(true);
+    bus.advance_chipset(0x3E);
+    assert!(bus.bitplane_pointer_write_conflicts_with_dma(0, (615, 0x3E)));
+
+    // Switch blanking on while the frame still has full-height capture
+    // geometry. The same slot now does neither a fetch nor a pointer add.
+    bus.agnus.write_vbstrt(613);
+    bus.agnus.write_vbstop(44);
+    bus.agnus.write_beamcon0(beamcon0 | BEAMCON0_VARVBEN);
+    bus.write_custom_word_from(0x0E2, 0x2000, BeamWriteSource::Copper);
+    bus.advance_chipset(2);
+    assert_eq!(bus.display_dma_bplpt[0], 0x2000);
 }
 
 #[test]
@@ -6859,6 +6946,35 @@ fn clipped_rows_fetch_with_the_ddf_window_active_on_their_line() {
         clipped_line_first_visible_pointer(&mut bus, 0x2000 + 4),
         (0x2000 + 4, true)
     );
+}
+
+#[test]
+fn clipped_row_advances_each_plane_from_its_first_enabled_fetch_slot() {
+    let mut bus = empty_bus();
+    bus.set_chipset_revisions(AgnusRevision::Ocs, DeniseRevision::Ocs);
+    clipped_line_one_plane_frame(&mut bus, 0x0038, 0x00D0);
+    bus.denise.bplcon0 = 0x0200;
+    bus.denise.palette.write_ocs(2, 0x00F0);
+    bus.display_dma_bplpt[2] = 0x9002;
+    bus.display_dma_bplpt[4] = 0xA000;
+    bus.current_frame_render_base = bus.capture_render_snapshot();
+    write_chip_word(&mut bus, 0x9000 + 78, 0xFFFF);
+
+    write_at_beam(&mut bus, 26, 0x42, 0x100, 0x6400);
+    advance_to_pal_beam(&mut bus, RENDER_MIN_OVERSCAN_START_VPOS, 0);
+
+    // The write takes effect at $46, after BPL3's slot at $45 and in
+    // time for BPL5 and BPL1. The next row fetches all twenty words.
+    assert_eq!(bus.display_dma_bplpt[0], 0x8000 + 78);
+    assert_eq!(bus.display_dma_bplpt[2], 0x9000 + 78);
+    assert_eq!(bus.display_dma_bplpt[4], 0xA000 + 78);
+    assert!(bus
+        .frame_captured_bitplane_rows()
+        .iter()
+        .all(Option::is_none));
+    let mut fb = vec![0; FB_PIXELS];
+    bitplane::render(&mut bus, &mut fb);
+    assert_eq!(fb[STANDARD_VISIBLE_X0 + 10], rgb12_to_rgba8(0x00F0));
 }
 
 #[test]
@@ -7132,8 +7248,10 @@ fn bitplane_dma_capture_keeps_pal_overscan_bottom_rows() {
     write_chip_word(&mut bus, 0x0100, 0xFACE);
 
     bus.capture_current_frame_display_start();
-    let last_overscan_line = RENDER_VISIBLE_LINES - 1;
-    bus.agnus.vpos = RENDER_MIN_OVERSCAN_START_VPOS + last_overscan_line as u32;
+    // The final PAL line starts vertical blank. The preceding line is
+    // still in the captured overscan and can fetch bitplane data.
+    bus.agnus.vpos = bus.agnus.current_frame_lines() - 2;
+    let last_overscan_line = (bus.agnus.vpos - RENDER_MIN_OVERSCAN_START_VPOS) as usize;
     bus.agnus.hpos = 0x3E;
     bus.advance_chipset(2);
 

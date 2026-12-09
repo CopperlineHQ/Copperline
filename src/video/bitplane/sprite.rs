@@ -1729,23 +1729,10 @@ pub(super) fn collect_sprite_lines_into(
     sprite_timeline: &crate::bus::SpriteDmaMatchTimeline,
     lines: &mut Vec<SpriteLine>,
 ) {
-    let sprite_dma_blocked_by_ddf = sprite_dma_disabled_by_bitplane_ddf(
-        sprite,
-        state.agnus_revision,
-        state.bplcon0,
-        state.fmode,
-        state.dmacon,
-        state.ddfstrt,
-        state.ddfstop,
-        crate::chipset::agnus::ddf_hard_stop_lifted(
-            state.agnus_revision,
-            state.harddis,
-            state.bplcon0,
-        ),
-    );
     lines.clear();
 
-    if use_captured_sprite_dma && !sprite_dma_blocked_by_ddf {
+    // Agnus has already resolved DMA conflicts at each captured slot.
+    if use_captured_sprite_dma {
         lines.extend(
             captured_sprite_lines
                 .iter()

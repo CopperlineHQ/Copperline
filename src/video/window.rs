@@ -6386,6 +6386,24 @@ impl ApplicationHandler for App {
                 };
                 let osd = self.active_osd_text();
                 let osd_short = self.osd.as_ref().and_then(|osd| osd.short.clone());
+                let mut fit_disk_name = false;
+                let osd = osd.or_else(|| {
+                    let Some(BarControl::DriveLoad(drive)) = view.hover else {
+                        return None;
+                    };
+                    if super::status_bar_hidden()
+                        || self.mouse_captured
+                        || self.drop_hover
+                        || self.modal_ui_active()
+                        || view.media.drives[drive].bridged
+                    {
+                        return None;
+                    }
+                    let name = self.emu.bus().floppy.inserted_disk_name(drive);
+                    let name = name.as_deref().unwrap_or("Empty");
+                    fit_disk_name = true;
+                    Some((format!("DF{drive}: {name}"), false))
+                });
                 // Hoisted before the render borrow: the guest's fn-88
                 // overlay list is machine state on the bus.
                 let guest_overlay: Vec<crate::uaelib::OverlayCmd> =
@@ -6713,16 +6731,20 @@ impl ApplicationHandler for App {
                             }
                         }
                         if let Some((text, warning)) = &osd {
-                            let text = osd_fitted_text(
-                                text,
-                                osd_short.as_deref(),
-                                texture_scale,
-                                corner,
-                                overlay_anchor,
-                            );
+                            let text = if fit_disk_name {
+                                osd_fitted_disk_name(text, texture_scale, corner, overlay_anchor)
+                            } else {
+                                std::borrow::Cow::Borrowed(osd_fitted_text(
+                                    text,
+                                    osd_short.as_deref(),
+                                    texture_scale,
+                                    corner,
+                                    overlay_anchor,
+                                ))
+                            };
                             let rect = draw_osd(
                                 frame,
-                                text,
+                                &text,
                                 *warning,
                                 texture_scale,
                                 corner,
