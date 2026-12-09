@@ -284,6 +284,17 @@ impl Default for PotPins {
     }
 }
 
+impl PotPins {
+    fn released(self) -> [bool; 4] {
+        [
+            self.left_x_released,
+            self.left_y_released,
+            self.right_x_released,
+            self.right_y_released,
+        ]
+    }
+}
+
 /// Largest controller resistance specified by the Amiga Hardware Reference
 /// Manual. The recommended 470 kΩ +/- 10% part fits under this 528 kΩ limit.
 pub const POT_MAX_RESISTANCE_OHMS: u32 = 528_000;
@@ -1354,6 +1365,19 @@ impl Paula {
         self.pot_running
     }
 
+    pub fn pot_counter_clocking(&self, pins: PotPins) -> bool {
+        self.pot_running
+            || pins
+                .released()
+                .into_iter()
+                .enumerate()
+                .any(|(i, released)| !released && self.pot_output_enabled(i))
+    }
+
+    fn pot_output_enabled(&self, index: usize) -> bool {
+        self.potgo & (0x0200 << (2 * index)) != 0
+    }
+
     pub fn read_potdat(&self, port: usize) -> u16 {
         match port {
             0 => ((self.pot_counters[1] as u16) << 8) | self.pot_counters[0] as u16,
@@ -1416,17 +1440,19 @@ impl Paula {
     /// wrapping; output-high pins cross immediately unless an external button
     /// is holding the pin low.
     pub fn tick_pot_hsync(&mut self, pins: PotPins, discharge_lines: u8) {
+        let released = pins.released();
+
+        // A switch grounding an output clocks its counter even outside a
+        // START scan. A released switch leaves the last count latched.
+        for (i, released) in released.into_iter().enumerate() {
+            if !released && !self.pot_active[i] && self.pot_output_enabled(i) {
+                self.pot_counters[i] = self.pot_counters[i].wrapping_add(1);
+            }
+        }
         if !self.pot_running {
             return;
         }
         let potgo = self.potgo;
-
-        let released = [
-            pins.left_x_released,
-            pins.left_y_released,
-            pins.right_x_released,
-            pins.right_y_released,
-        ];
 
         // Output-high is a low-impedance charge path and trips immediately,
         // but the controller button is a switch to ground and overrides it.

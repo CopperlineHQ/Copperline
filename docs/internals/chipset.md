@@ -341,8 +341,10 @@ The rest of Paula:
   count 255 (the recommended 470 kOhm paddle reaches 227). Each channel
   latches independently; a disconnected, grounded-button, or output-low pin
   remains below threshold and wraps, while output-high charges immediately
-  unless the external button holds it low. POTGOR's production-Paula ID field
-  is explicitly zero. Software that writes POTGO=$FFFF to read POTxDAT back as
+  unless the external button holds it low. An output grounded by a controller
+  switch clocks its POTxDAT counter even without START. Releasing the switch
+  leaves that count latched. POTGOR's production-Paula ID field is explicitly
+  zero. Software that writes POTGO=$FFFF to read POTxDAT back as
   ~0 (e.g. the Bitmap Brothers input poll) depends on the output-high path.
 
 `JOY0DAT`/`JOY1DAT` (`$00A`/`$00C`) and `JOYTEST` (`$036`) sit on Denise's

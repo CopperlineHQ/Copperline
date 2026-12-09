@@ -8306,9 +8306,9 @@ impl Bus {
     pub fn next_pot_event_cck(&self) -> Option<u32> {
         // The pot counters step at H-sync, so while a scan is running cap the
         // advance at the next line boundary (the same deadline CIA-B TOD uses)
-        // so a CPU read of POTxDAT lands on the up-to-date value. When no scan
-        // is running the pots impose no deadline.
-        if !self.paula.pot_running() {
+        // so a CPU read of POTxDAT lands on the up-to-date value. An output
+        // grounded by a controller switch also clocks its counter.
+        if !self.paula.pot_counter_clocking(self.pot_pins()) {
             return None;
         }
         self.agnus.cck_until_line_ticks(1)
