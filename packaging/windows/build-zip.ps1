@@ -164,7 +164,7 @@ foreach ($f in @("hrtmon.rom", "README.md", "LICENSE")) {
 # does not run on Windows runners) and shipped unmodified next to the exe,
 # where whdload::find_whdboot_assets probes a sibling whdboot\ directory.
 $whdbootSources = @(
-    @{ Url = "https://whdload.de/whdload/WHDLoad_usr.lha"
+    @{ Url = "https://www.whdload.de/whdload/WHDLoad_usr.lha"
        Sha256 = "725b9255e6f55c57a57b2dd52dec221b223df5560d29153607088ffff6ae1bc1" },
     @{ Url = "https://copperline.dev/assets/third-party/skick/3.46/skick346.lha"
        Sha256 = "02b4d01852d12ab391c6469064f917221a0f7319fd0b3ba6c359403ec1d59f96" }
