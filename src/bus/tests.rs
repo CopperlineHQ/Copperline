@@ -15647,9 +15647,8 @@ fn grounded_pot_output_clocks_its_counter_without_start() {
     assert_eq!(bus.custom_read(0x012, 2), 0);
 
     bus.input.set_mouse_button(0, 1, true);
-    for _ in 0..3 {
-        bus.advance_devices(bus.next_pot_event_cck().unwrap());
-    }
+    assert_eq!(bus.next_pot_event_cck(), None);
+    bus.advance_devices(bus.agnus.cck_until_line_ticks(3).unwrap());
     assert_eq!(bus.custom_read(0x012, 2), 0x0300);
     assert_eq!(bus.custom_read(0x014, 2), 0);
 

@@ -339,13 +339,14 @@ The rest of Paula:
   comparator threshold. The fixed-threshold transfer is linear in resistance
   (`t = -RC ln(1-Vt/Vcc)`), calibrated so the HRM's 528 kOhm maximum reaches
   count 255 (the recommended 470 kOhm paddle reaches 227). Each channel
-  latches independently; a disconnected, grounded-button, or output-low pin
-  remains below threshold and wraps, while output-high charges immediately
-  unless the external button holds it low. An output grounded by a controller
-  switch clocks its POTxDAT counter even without START. Releasing the switch
-  leaves that count latched. POTGOR's production-Paula ID field is explicitly
-  zero. Software that writes POTGO=$FFFF to read POTxDAT back as
-  ~0 (e.g. the Bitmap Brothers input poll) depends on the output-high path.
+  latches independently. During a START scan, a disconnected pin or a pin
+  driven low by Paula remains below threshold and its counter wraps. A
+  controller switch grounding an output clocks its POTxDAT counter even
+  without START. When a pin configured as output-high is released, it
+  charges immediately and latches its current count. An output-high pin
+  that is already released at START stays at zero, as expected by software
+  writing POTGO=$FFFF (e.g. the Bitmap Brothers input poll). POTGOR's
+  production-Paula ID field is explicitly zero.
 
 `JOY0DAT`/`JOY1DAT` (`$00A`/`$00C`) and `JOYTEST` (`$036`) sit on Denise's
 quadrature counters (owned by the controller-port state in `src/bus.rs`):

@@ -1365,15 +1365,6 @@ impl Paula {
         self.pot_running
     }
 
-    pub fn pot_counter_clocking(&self, pins: PotPins) -> bool {
-        self.pot_running
-            || pins
-                .released()
-                .into_iter()
-                .enumerate()
-                .any(|(i, released)| !released && self.pot_output_enabled(i))
-    }
-
     fn pot_output_enabled(&self, index: usize) -> bool {
         self.potgo & (0x0200 << (2 * index)) != 0
     }
@@ -1432,13 +1423,12 @@ impl Paula {
         pot_resistance_position(resistance_ohms)
     }
 
-    /// Advance the pot capacitor scan by one horizontal line. Paula holds all
-    /// four capacitors discharged for the first 8 PAL or 7 NTSC lines after
-    /// START. It then increments an input channel once per H-sync until the
-    /// channel's RC charge crosses the comparator threshold, latching that
-    /// count. Floating, grounded, or output-low pins never cross and keep
-    /// wrapping; output-high pins cross immediately unless an external button
-    /// is holding the pin low.
+    /// Clock the pot counters at H-sync. START holds all four counters at zero
+    /// for 8 PAL or 7 NTSC lines. After discharge, each active counter runs
+    /// until its pin reaches the charge threshold. A released output-high pin
+    /// reaches the threshold immediately and latches its current count.
+    /// A controller switch grounding an output can clock its counter even
+    /// when that channel has no active START scan.
     pub fn tick_pot_hsync(&mut self, pins: PotPins, discharge_lines: u8) {
         let released = pins.released();
 
@@ -1459,7 +1449,6 @@ impl Paula {
         for (i, active) in self.pot_active.iter_mut().enumerate() {
             if *active && released[i] && Self::pot_pin_driven_high(potgo, i) {
                 *active = false;
-                self.pot_counters[i] = 0;
             }
         }
 
@@ -4948,16 +4937,48 @@ mod tests {
     #[test]
     fn grounded_button_overrides_output_high_pot_charge() {
         let (mut paula, _) = paula_with_collect_sink();
-        let pins = PotPins {
+        let held = PotPins {
             left_x_released: false,
             ..PotPins::default()
         };
+        paula.write_potgo(0x0300); // POT0X output-high
+        paula.tick_pot_hsync(held, 8);
+        assert_eq!(paula.read_potdat(0), 1);
+
         paula.write_potgo(0x0301); // POT0X output-high + START
-        for _ in 0..12 {
+        assert_eq!(paula.read_potdat(0), 0);
+        for _ in 0..8 {
+            paula.tick_pot_hsync(held, 8);
+            assert_eq!(paula.read_potdat(0), 0);
+        }
+        for _ in 0..4 {
+            paula.tick_pot_hsync(held, 8);
+        }
+        assert_eq!(paula.read_potdat(0), 0x0404);
+
+        // Releasing POT0X latches its count while the other pins keep scanning.
+        paula.tick_pot_hsync(PotPins::default(), 8);
+        assert_eq!(paula.read_potdat(0), 0x0504);
+        assert!(paula.pot_running());
+
+        // Another press clocks the latched counter while the scan continues.
+        paula.tick_pot_hsync(held, 8);
+        assert_eq!(paula.read_potdat(0), 0x0605);
+    }
+
+    #[test]
+    fn pot_output_driven_low_counts_in_a_start_scan() {
+        let (mut paula, _) = paula_with_collect_sink();
+        let pins = PotPins::default();
+        paula.write_potgo(0x0200); // POT0X output-low
+        paula.tick_pot_hsync(pins, 8);
+        assert_eq!(paula.read_potdat(0), 0);
+
+        paula.write_potgo(0x0201); // POT0X output-low + START
+        for _ in 0..11 {
             paula.tick_pot_hsync(pins, 8);
         }
-        assert_eq!(paula.read_potdat(0) & 0x00FF, 4);
-        assert!(paula.pot_running());
+        assert_eq!(paula.read_potdat(0) & 0x00FF, 3);
     }
 
     #[test]
