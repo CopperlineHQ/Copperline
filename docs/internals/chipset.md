@@ -729,6 +729,11 @@ DD drive's ID is all ones, so it holds `/RDY` asserted whenever it is selected
 with the motor off; software can probe for a connected external drive that
 way at any time, long after Kickstart's own ID read at boot.
 
+When internal DD `DF0:` latches motor-off with `/RDY` asserted, the line
+stays asserted for 30 colour clocks before returning to the `/TRK0` level.
+The hold applies to the CIA status input. The motor latch stops disk-cell
+delivery immediately.
+
 Disk DMA against a mechanism that cannot deliver cells -- no media in the
 drive, or the motor line off -- arms normally and then pends: Paula has no
 readiness interlock and waits for data forever, so the guest's own timeout

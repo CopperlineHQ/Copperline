@@ -1021,14 +1021,24 @@ fn cia_status_ready_line_tracks_motor_spinup_and_off() -> Result<()> {
     ctrl.tick(1, 0, &mut []);
     assert_eq!(ctrl.cia_a_status_bits() & CIAA_DSKRDY, 0);
 
-    // While the motor line is off the ready line drops immediately...
+    // Switching the motor off holds the ready output briefly, even away
+    // from cylinder 0. Re-selecting an already stopped drive cannot extend it.
     ctrl.write_prb(0xFF);
     ctrl.write_prb(selected_motor_off);
+    assert_eq!(ctrl.cia_a_status_bits() & CIAA_DSKRDY, 0);
+    ctrl.tick(DF0_READY_HOLD_CCK - 1, 0, &mut []);
+    ctrl.write_prb(0xFF);
+    ctrl.write_prb(selected_motor_off);
+    assert_eq!(ctrl.cia_a_status_bits() & CIAA_DSKRDY, 0);
+    ctrl.tick(1, 0, &mut []);
     assert_ne!(ctrl.cia_a_status_bits() & CIAA_DSKRDY, 0);
-    // ...but the platter keeps spinning (inertia), so a brief off/on
-    // toggle with no elapsed time re-asserts ready without a respin.
+
+    // The platter is still coasting and reaches speed again after only
+    // the time it spent winding down.
     ctrl.write_prb(0xFF);
     ctrl.write_prb(selected_motor_on);
+    assert_ne!(ctrl.cia_a_status_bits() & CIAA_DSKRDY, 0);
+    ctrl.tick(DF0_READY_HOLD_CCK, 0, &mut []);
     assert_eq!(ctrl.cia_a_status_bits() & CIAA_DSKRDY, 0);
 
     // A sustained motor-off spins the platter down: once enough time has
@@ -2017,9 +2027,11 @@ fn internal_df0_rdy_mirrors_track0_while_motor_is_off() {
     ctrl.tick(MOTOR_READY_CCK, 0, &mut []);
     assert_eq!(ctrl.cia_a_status_bits() & CIAA_DSKRDY, 0);
 
-    // Motor off again at cylinder 1: high. Step back out to 0: low again.
+    // At cylinder 1, /RDY goes high once the motor-off hold expires.
+    // Step back out to 0: low again.
     ctrl.write_prb(0xFF);
     ctrl.write_prb(selected_off);
+    ctrl.tick(DF0_READY_HOLD_CCK, 0, &mut []);
     assert_ne!(ctrl.cia_a_status_bits() & CIAA_DSKRDY, 0);
     ctrl.write_prb(selected_off & !CIAB_DSKSTEP);
     ctrl.write_prb(selected_off);
