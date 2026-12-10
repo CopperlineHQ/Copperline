@@ -8448,6 +8448,55 @@ fn unchanged_board_reuses_scanout_and_capture_until_a_guest_write() {
     assert_eq!((capture.width, capture.height), (FB_WIDTH as u32, 2));
 }
 
+/// A recording started on an RTG screen is the board's frame at its own
+/// resolution, pixel for pixel, not resampled onto the chipset canvas.
+#[test]
+fn recording_under_rtg_is_the_boards_native_frame() {
+    use crate::zorro_device::{BoardDevice, DeviceHost, ZorroDevice};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("rtg.avi");
+    let mut app = test_app();
+    let mut board = crate::z3660::Z3660::new();
+    let mut host = DeviceHost::new(&mut app.emu.bus_mut().mem);
+    board.write(0x18c, 4, (4 << 16) | 2, &mut host); // ORIG_RES
+    board.write(0x100, 4, 0x216, &mut host); // 32-bit colour
+    board.write(0x0020_0000, 4, 0x2040_80ff, &mut host);
+    app.emu.bus_mut().devices.push(BoardDevice::Z3660(board));
+    assert_eq!(app.render_rtg_frame_if_active(), Some(true));
+    let native = app.rtg_fb.native[..4 * 2].to_vec();
+    assert_eq!(native[0], 0xff20_4080);
+
+    assert!(app.start_recording_to(path.clone()));
+    for _ in 0..2 {
+        step_to_next_video_frame(&mut app);
+        assert_eq!(app.render_rtg_frame_if_active(), Some(true));
+    }
+    assert!(app.finish_recording().unwrap().starts_with("Saved "));
+
+    let data = std::fs::read(path).unwrap();
+    let word = |at: usize| u32::from_le_bytes(data[at..at + 4].try_into().unwrap());
+    assert_eq!((word(64), word(68)), (4, 2)); // avih dwWidth, dwHeight
+    assert_eq!(word(48), 2);
+    // The first video chunk is an intra frame: a 7-byte header, then the
+    // zlib-deflated BGR0 picture.
+    let chunk = data.windows(4).position(|w| w == b"movi").unwrap() + 4;
+    assert_eq!(&data[chunk..chunk + 4], b"00dc");
+    let payload = &data[chunk + 8..chunk + 8 + word(chunk + 4) as usize];
+    assert_eq!(payload[0], 0x01);
+    let mut bgr0 = Vec::with_capacity(4 * 2 * 4);
+    flate2::Decompress::new(true)
+        .decompress_vec(&payload[7..], &mut bgr0, flate2::FlushDecompress::Sync)
+        .unwrap();
+    let expected: Vec<u8> = native
+        .iter()
+        .flat_map(|px| {
+            let [r, g, b, _] = px.to_le_bytes();
+            [b, g, r, 0]
+        })
+        .collect();
+    assert_eq!(bgr0, expected);
+}
+
 /// Step the fixture until it has rendered `frames` emulated frames,
 /// feeding the active recording (none are fed while `frames` is 0: that
 /// only waits for the first renderable frame).
@@ -8536,6 +8585,44 @@ fn mp4_recording_is_made_from_its_avi_when_it_stops() {
         ))
     );
     assert!(!avi.exists(), "the AVI goes once the MP4 is there");
+}
+
+/// An MP4 recording started on an RTG screen keeps the board's own size,
+/// padded to even dimensions for 4:2:0, rather than doubling it: a large
+/// desktop doubled would be past what 4K-capped decoders play.
+#[test]
+fn rtg_mp4_recording_keeps_the_boards_size() {
+    use crate::zorro_device::{BoardDevice, DeviceHost, ZorroDevice};
+    let Some(ffmpeg) = crate::ffmpeg::find(None, &[]) else {
+        eprintln!("no ffmpeg on this host; skipping");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = test_app();
+    app.ffmpeg_path = Some(ffmpeg);
+    let mut board = crate::z3660::Z3660::new();
+    let mut host = DeviceHost::new(&mut app.emu.bus_mut().mem);
+    board.write(0x18c, 4, (5 << 16) | 3, &mut host); // ORIG_RES
+    board.write(0x100, 4, 0x216, &mut host); // 32-bit colour
+    app.emu.bus_mut().devices.push(BoardDevice::Z3660(board));
+    assert_eq!(app.render_rtg_frame_if_active(), Some(true));
+
+    let mp4 = dir.path().join("rtg.mp4");
+    assert!(app.start_recording_to(mp4.clone()));
+    for _ in 0..5 {
+        step_to_next_video_frame(&mut app);
+        assert_eq!(app.render_rtg_frame_if_active(), Some(true));
+    }
+    app.stop_recording();
+    wait_for_mp4_saves(&mut app);
+    let osd = app.active_osd_text().map(|(text, _)| text).unwrap();
+    if osd.starts_with("MP4 failed") {
+        eprintln!("this host's ffmpeg made no MP4; skipping the file checks");
+        return;
+    }
+    assert!(osd.starts_with("Saved rtg.mp4 ("), "{osd}");
+    let bytes = std::fs::read(&mp4).unwrap();
+    assert_eq!(crate::recorder::mp4::h264_dimensions(&bytes), Some((6, 4)));
 }
 
 /// A GIF clip is written on a thread that wakes nothing when it is done:

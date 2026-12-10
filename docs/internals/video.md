@@ -2169,7 +2169,15 @@ repeated picture reuses the last scaled image with the new interval's
 audio. A full queue applies backpressure. Stopping
 drains outstanding renders and writes the final audio tail before the AVI
 is closed. Recordings use the whole presentation buffer, including
-pair-averaging a 35 ns canvas down to `FB_WIDTH`. At
+pair-averaging a 35 ns canvas down to `FB_WIDTH`. The frame size is
+fixed when recording starts, from the picture on show: the chipset
+capture canvas (`FB_WIDTH` x `capture_height()`), or an RTG board's
+native frame, recorded one file pixel per board pixel. RTG is never
+resampled onto the chipset canvas, where a non-integer nearest-neighbour
+scale would repeat some rows and columns of 1-pixel desktop text and drop
+others. A picture whose shape differs from the canvas -- a mode switch
+after recording started -- is fitted whole by one scale on both axes,
+centred on black (`recording.rs`, `fit_onto`). At
 finish the AVI's video rate/scale is patched from the exact
 frames-to-audio-samples ratio, so a nominal "50 fps" label never drifts
 against PAL's true field rate and warp-speed captures play back at normal
@@ -2189,7 +2197,11 @@ next to the GIF clip writer, flashing the outcome on the OSD. The filter
 doubles the picture with nearest-neighbour sampling, so each source pixel
 keeps a chroma sample of its own through 4:2:0 and the TV canvas's odd
 537 rows become even (libx264 refuses odd 4:2:0 heights), and converts and
-tags BT.709, the matrix players assume at that size. A conversion only
+tags BT.709, the matrix players assume at that size. A recording whose
+canvas is an RTG board's native frame (`Recording::native`) is encoded at
+that size instead (`Mp4Options::native`), padded right and bottom to even
+dimensions: doubled, a 2560x1440 board would need H.264 level 6 and
+exceed 4K-capped decoders. A conversion only
 trades the AVI for the MP4 once ffmpeg has succeeded and the MP4 exists;
 dropping a running one (quitting) detaches ffmpeg rather than killing it,
 so the MP4 still appears and the AVI stays. The Video Toaster's Program
