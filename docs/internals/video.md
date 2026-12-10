@@ -249,6 +249,22 @@ replace the captured origin. The corrected complete probe agrees with the
 vAmiga v5 OCS reference at every pixel after two-line alignment and a
 bijective palette mapping.
 
+A run can start with zero bitplanes selected. The capture keeps leading
+empty word intervals in the first run that supplies data. A run at `$20`
+whose first two-plane fetches are at `$2B` and `$2F` puts those words in the
+second group. Denise's display and lores collision gates use the actual
+BPL1DAT transfer at `$2F`. If the first run ends without any transfers, a
+later run supplies its own origin and word positions. The sequencer counts
+word intervals at the resolution in effect as it walks the line, so a
+later resolution change cannot overwrite words captured earlier.
+
+When ECS starts DMA on an odd colour clock, the first fetch unit can
+already be past counter zero. Transfers from that partial unit occupy the
+first word interval. Counting from the next counter-zero slot would
+assign the same index to the first two words and let the second overwrite
+the first before Denise has finished shifting it. The
+`a500-display-boundaries` probe observes this through CLXDAT bit 0.
+
 BPLCON1-delayed samples at the left edge of a scanline do not reuse the
 previous line's final bitplane word. Before the current line's shifter has a
 sample for a delayed tap, replay marks playfield output active but returns

@@ -90,8 +90,8 @@ pub(super) struct DdfSeqLine {
     event_at: [u8; DDF_SEQ_MAX_LINE_CCKS],
     /// First fetch colour clock of the line, if any.
     pub first_fetch_cck: Option<u16>,
-    /// The run's first fetch-unit boundary (first fetch minus its unit
-    /// offset): the position that anchors word 0 on the display. `None`
+    /// Start of the first run that supplies data. Its leading unfetched
+    /// slots still occupy word positions in the row. `None`
     /// when the line began inside a run carried across the line wrap: the
     /// continuation tail is not a comparator-anchored origin (its unit
     /// counter carries over mid-word), so the renderer keeps the register
@@ -120,7 +120,7 @@ impl DdfSeqLine {
         }
     }
 
-    fn record_fetch(&mut self, fetch: seq::DdfFetch, shres: bool, hires: bool, carried: bool) {
+    fn record_fetch(&mut self, fetch: seq::DdfFetch, carried: bool) {
         let idx = usize::from(fetch.cck);
         if idx >= DDF_SEQ_MAX_LINE_CCKS {
             return;
@@ -128,21 +128,28 @@ impl DdfSeqLine {
         let plane = usize::from(fetch.plane).min(7);
         self.plane_at[idx] = fetch.plane + 1;
         self.modulo_at[idx] = fetch.apply_modulo;
-        // Word addressing is unit-based: a plane enabled mid-line keeps
-        // fetching into its unit's word position, leaving earlier words
-        // zero (matching the hardware's per-unit pointer cadence).
-        self.word_idx_at[idx] = if shres {
-            fetch.unit_ord * 4 + u16::from(fetch.counter >> 1)
-        } else if hires {
-            fetch.unit_ord * 2 + u16::from(fetch.counter >= 4)
+        let word_idx = if let Some(key) = self.static_key.filter(|_| carried) {
+            // Static continuation rows keep the register-based layout. The
+            // wrapped tail has no display origin on this line.
+            let words_per_unit = if bitplane_shres(key.state.bplcon0) {
+                4
+            } else if bitplane_hires(key.state.bplcon0) {
+                2
+            } else {
+                1
+            };
+            fetch.unit_ord * words_per_unit + u16::from(fetch.counter) / (8 / words_per_unit)
         } else {
-            fetch.unit_ord
+            // A resolution change within a word interval can schedule the
+            // same plane twice. Preserve both words in transfer order.
+            fetch.word_idx.max(self.words_per_plane[plane])
         };
-        self.words_per_plane[plane] = self.words_per_plane[plane].max(self.word_idx_at[idx] + 1);
+        self.word_idx_at[idx] = word_idx;
+        self.words_per_plane[plane] = self.words_per_plane[plane].max(word_idx + 1);
         if self.first_fetch_cck.is_none() {
             self.first_fetch_cck = Some(fetch.cck);
             if !carried {
-                self.run_origin_cck = Some(fetch.cck.saturating_sub(u16::from(fetch.counter)));
+                self.run_origin_cck = Some(fetch.origin_cck);
             }
         }
     }
@@ -357,8 +364,6 @@ impl Bus {
 
             drop(writes);
             let carried = state.bprun;
-            let shres = crate::chipset::agnus::bitplane_shres(state.bplcon0);
-            let hires = crate::chipset::agnus::bitplane_hires(state.bplcon0);
             let mut line = DdfSeqLine::empty(vpos, state, Some(key));
             if usize::from(ddfstrt) < DDF_SEQ_MAX_LINE_CCKS {
                 line.event_at[usize::from(ddfstrt)] |= DDF_TRACE_STRT;
@@ -377,7 +382,7 @@ impl Bus {
                 hard_stop,
                 line_ccks,
                 &mut state,
-                |fetch| line.record_fetch(fetch, shres, hires, carried),
+                |fetch| line.record_fetch(fetch, carried),
             );
             line.finish(state);
             return line;
@@ -499,10 +504,8 @@ impl Bus {
         if usize::from(hard_stop) < DDF_SEQ_MAX_LINE_CCKS {
             line.event_at[usize::from(hard_stop)] |= DDF_TRACE_STOP2;
         }
-        let shres = crate::chipset::agnus::bitplane_shres(state.bplcon0);
-        let hires = crate::chipset::agnus::bitplane_hires(state.bplcon0);
         for fetch in fetches {
-            line.record_fetch(fetch, shres, hires, run_carried_in);
+            line.record_fetch(fetch, run_carried_in);
         }
         line.finish(state);
         line
@@ -772,8 +775,8 @@ impl Bus {
                 .annotate_at(vpos, hpos, |record| {
                     record.events |= BUS_EVENT_BPL_FETCH_UPDATE;
                 });
-            if fb_y.is_some_and(|y| {
-                self.capture_bitplane_fetch_word(
+            if let Some(y) = fb_y {
+                if self.capture_bitplane_fetch_word(
                     y,
                     display_planes,
                     dma_planes,
@@ -781,9 +784,19 @@ impl Bus {
                     plane,
                     word_idx.min(words_per_row.saturating_sub(1)),
                     fetched,
-                )
-            }) {
-                rows_started += 1;
+                ) {
+                    rows_started += 1;
+                }
+                if let Some(row) = self.current_frame_bitplane_rows[y].as_mut() {
+                    row.first_bpl1dat = match row.first_bpl1dat {
+                        loaded @ Bpl1DatCapture::Loaded { .. } => loaded,
+                        _ if plane == 0 => Bpl1DatCapture::Loaded {
+                            hpos: hpos as u16,
+                            word_idx: word_idx as u16,
+                        },
+                        _ => Bpl1DatCapture::Pending,
+                    };
+                }
             }
             self.denise.write_bpldat(plane, fetched);
             self.display_dma_bplpt[plane] =
@@ -877,6 +890,101 @@ mod tests {
         // Plane 1 fetches at the end of each unit ($3F, $47, ...).
         assert_eq!(table.plane_at[0x3F], 1);
         assert_eq!(table.plane_at[0x38], 0);
+    }
+
+    #[test]
+    fn enabling_planes_after_the_first_group_keeps_the_ddf_origin() {
+        for revision in [AgnusRevision::Ocs, AgnusRevision::Ecs8372Rev4] {
+            let mut bus = empty_bus();
+            bus.set_chipset_revisions(revision, DeniseRevision::Ocs);
+            bus.agnus.dmacon = DMACON_DMAEN | DMACON_BPLEN;
+            bus.denise.diwstrt = 0x2C81;
+            bus.denise.diwstop = 0xF4C1;
+            bus.denise.ddfstrt = 0x0020;
+            bus.denise.ddfstop = 0x00D8;
+            bus.agnus.vpos = 0x50;
+            bus.agnus.hpos = 0x24;
+            bus.ddf_seq_on_line_rollover(0x4F);
+
+            bus.write_custom_word_from(0x100, 0x2200, BeamWriteSource::Copper);
+
+            {
+                let table = bus.ddf_seq_line_table();
+                assert_eq!(table.first_fetch_cck, Some(0x2B), "{revision:?}");
+                assert_eq!(table.word_idx_at[0x2B], 1, "{revision:?}");
+                assert_eq!(table.run_origin_cck, Some(0x20), "{revision:?}");
+            }
+            let y = (0x50 - bus.current_frame_visible_start_vpos) as usize;
+            bus.advance_chipset(8);
+            assert_eq!(
+                bus.current_frame_bitplane_rows[y]
+                    .as_ref()
+                    .unwrap()
+                    .first_bpl1dat,
+                Bpl1DatCapture::Pending
+            );
+            bus.advance_chipset(4);
+            assert_eq!(
+                bus.current_frame_bitplane_rows[y]
+                    .as_ref()
+                    .unwrap()
+                    .first_bpl1dat
+                    .load(),
+                Some((0x2F, 1)),
+                "{revision:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn empty_ecs_run_does_not_anchor_a_later_run() {
+        let mut bus = empty_bus();
+        bus.set_chipset_revisions(AgnusRevision::Ecs8372Rev4, DeniseRevision::Ocs);
+        bus.agnus.dmacon = DMACON_DMAEN | DMACON_BPLEN;
+        bus.denise.diwstrt = 0x2C81;
+        bus.denise.diwstop = 0xF4C1;
+        bus.denise.ddfstrt = 0x0020;
+        bus.denise.ddfstop = 0x0038;
+        bus.agnus.vpos = 0x50;
+        bus.agnus.hpos = 0x58;
+        bus.ddf_seq_on_line_rollover(0x4F);
+
+        bus.write_custom_word_from(0x092, 0x0080, BeamWriteSource::Copper);
+        bus.write_custom_word_from(0x094, 0x00A0, BeamWriteSource::Copper);
+        bus.write_custom_word_from(0x100, 0x2200, BeamWriteSource::Copper);
+
+        let table = bus.ddf_seq_line_table();
+        assert_eq!(table.first_fetch_cck, Some(0x83));
+        assert_eq!(table.word_idx_at[0x83], 0);
+        assert_eq!(table.run_origin_cck, Some(0x80));
+    }
+
+    #[test]
+    fn hires_words_keep_their_indices_when_the_line_switches_to_lores() {
+        let mut bus = empty_bus();
+        bus.agnus.dmacon = DMACON_DMAEN | DMACON_BPLEN;
+        bus.denise.diwstrt = 0x2C81;
+        bus.denise.diwstop = 0xF4C1;
+        bus.denise.ddfstrt = 0x0020;
+        bus.denise.ddfstop = 0x00D8;
+        bus.denise.bplcon0 = 0xA200;
+        bus.agnus.vpos = 0x50;
+        bus.agnus.hpos = 0x5C;
+        bus.ddf_seq_on_line_rollover(0x4F);
+
+        bus.write_custom_word_from(0x100, 0x2200, BeamWriteSource::Copper);
+
+        let table = bus.ddf_seq_line_table();
+        let indices = table
+            .plane_at
+            .iter()
+            .zip(table.word_idx_at)
+            .filter_map(|(&plane, word)| (plane == 1).then_some(word))
+            .collect::<Vec<_>>();
+        assert_eq!(indices, (0..32).collect::<Vec<_>>());
+        assert_eq!(table.words_per_row, 32);
+        assert_eq!(table.word_idx_at[0x5F], 15);
+        assert_eq!(table.word_idx_at[0x67], 16);
     }
 
     #[test]

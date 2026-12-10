@@ -23,6 +23,7 @@ fn repeated_frame_test_input() -> RenderInput {
         words_per_row: 1,
         planes: std::array::from_fn(|_| Vec::new()),
         fetch_origin_cck: None,
+        first_bpl1dat: Default::default(),
     };
     row.planes[0].push(0xA55A);
     RenderInput {
@@ -9880,6 +9881,7 @@ fn manual_bpl1dat_snapshots_dma_updated_bpldat_latches() {
         nplanes: 3,
         words_per_row: 1,
         fetch_origin_cck: None,
+        first_bpl1dat: Default::default(),
         planes,
     });
     let events = [beam_event(PAL_VISIBLE_LINE0 as u32, hpos, 0x0110, 0x0000)];
@@ -10896,6 +10898,49 @@ fn off_grid_lores_ddfstrt_opens_gate_at_bpl1dat_write_before_reload_slot() {
     );
     assert_eq!(bpl1dat, Some(0x3F));
     assert_eq!(dma_display_gate_x(painted, bpl1dat), painted);
+}
+
+#[test]
+fn cropped_playfield_keeps_the_border_until_the_first_real_bpl1dat() {
+    let mut input = repeated_frame_test_input();
+    input.render_base = ocs_snapshot(0x2C60, 0x2DC1, 0x38, 0xD0);
+    input.render_base.agnus_revision = AgnusRevision::Ecs8372Rev4;
+    input.render_base.denise_revision = DeniseRevision::Ecs8373;
+    input.render_base.dmacon = DMACON_DMAEN | DMACON_BPLEN;
+    input.render_base.bplcon0 = BPLCON0_ECSENA;
+    input.render_base.bplcon3 = BPLCON3_BRDRBLNK;
+    input.render_base.palette.write_ocs(0, 0xF00);
+    input.render_base.palette.write_ocs(1, 0x0F0);
+    input.frame_render_events = vec![beam_event(0x2C, 0x40, 0x100, 0x2201)];
+    let mut row = CapturedBitplaneRow {
+        nplanes: 2,
+        words_per_row: 20,
+        planes: std::array::from_fn(|_| vec![0; 20]),
+        fetch_origin_cck: Some(0x38),
+        first_bpl1dat: crate::bus::Bpl1DatCapture::Loaded {
+            hpos: 0x47,
+            word_idx: 1,
+        },
+    };
+    row.planes[0][1] = 0xFFFF;
+    input.captured_bitplane_rows = std::sync::Arc::new(vec![Some(row)]);
+    input.sprite_display_enable_x_by_y = vec![Some(0)];
+
+    let mut fb = vec![0; FB_PIXELS];
+    render_from_input(&input, &mut fb);
+
+    let gate_x = bitplane_fetch_framebuffer_x(0x47) + 6;
+    assert_eq!(&fb[gate_x - 8..gate_x], &[0; 8]);
+    assert_eq!(fb[gate_x], rgb12_to_rgba8(0xF00));
+    assert!(fb[gate_x..gate_x + 32].contains(&rgb12_to_rgba8(0x0F0)));
+
+    std::sync::Arc::make_mut(&mut input.captured_bitplane_rows)[0]
+        .as_mut()
+        .unwrap()
+        .first_bpl1dat = Bpl1DatCapture::Pending;
+    input.sprite_display_enable_x_by_y[0] = None;
+    render_from_input(&input, &mut fb);
+    assert_eq!(&fb[gate_x - 8..gate_x + 8], &[0; 16]);
 }
 
 #[test]

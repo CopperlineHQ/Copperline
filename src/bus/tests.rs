@@ -2061,6 +2061,7 @@ fn captured_row(
         nplanes,
         words_per_row,
         fetch_origin_cck: None,
+        first_bpl1dat: Default::default(),
         planes,
     }
 }
@@ -5228,6 +5229,7 @@ fn copper_move_palette_write_affects_pixels_after_second_dma_slot() {
         nplanes: 1,
         words_per_row,
         fetch_origin_cck: None,
+        first_bpl1dat: Default::default(),
         planes: [
             vec![0xFFFF; words_per_row],
             vec![0; words_per_row],
@@ -6467,6 +6469,40 @@ fn bitplane_dmacon_enable_reaches_fetcher_after_two_cck() {
 }
 
 #[test]
+fn odd_cck_dma_start_keeps_the_first_partial_fetch_unit() {
+    let mut bus = empty_bus();
+    bus.set_chipset_revisions(AgnusRevision::Ecs8372Rev4, DeniseRevision::Ocs);
+    bus.agnus.vpos = 0x40;
+    bus.agnus.hpos = 0x4D;
+    bus.denise.diwstrt = 0x2C81;
+    bus.denise.diwstop = 0xF4C1;
+    bus.denise.ddfstrt = 0x0038;
+    bus.denise.ddfstop = 0x00D0;
+    bus.denise.bplcon0 = 0x2200;
+    bus.display_dma_bplpt[..2].copy_from_slice(&[0x0100, 0x0200]);
+    write_chip_word(&mut bus, 0x0100, 0xFFFF);
+    write_chip_word(&mut bus, 0x0200, 0xFFFF);
+    bus.ddf_seq_on_line_rollover(0x3F);
+
+    // The enable reaches Agnus at $4F, past counter zero. Both planes
+    // still fetch in this partial unit, at $51 and $55, then again eight
+    // clocks later. The second unit must not overwrite the first words.
+    bus.write_custom_word_from(
+        0x096,
+        0x8000 | DMACON_DMAEN | DMACON_BPLEN,
+        BeamWriteSource::Cpu,
+    );
+    bus.advance_chipset(0x5E - 0x4D);
+
+    let y = (0x40 - bus.current_frame_visible_start_vpos) as usize;
+    let row = bus.frame_captured_bitplane_rows()[y].as_ref().unwrap();
+    assert_eq!(row.fetch_origin_cck, Some(0x4E));
+    assert_eq!(row.first_bpl1dat.load(), Some((0x55, 0)));
+    assert_eq!(&row.planes[0][..2], &[0xFFFF, 0]);
+    assert_eq!(&row.planes[1][..2], &[0xFFFF, 0]);
+}
+
+#[test]
 fn bitplane_dmacon_clear_reaches_fetcher_after_two_cck() {
     let mut bus = empty_bus();
     bus.set_agnus_revision(AgnusRevision::Ecs8372Rev4);
@@ -7375,6 +7411,7 @@ fn beam_timed_display_window_changes_clip_later_bitplane_rows() {
             nplanes: 1,
             words_per_row: 3,
             fetch_origin_cck: None,
+            first_bpl1dat: Default::default(),
             planes: [
                 vec![0x4000, 0, 0],
                 vec![0; 3],
@@ -7432,6 +7469,7 @@ fn render_reports_the_playfield_content_envelope() {
             nplanes: 1,
             words_per_row: 3,
             fetch_origin_cck: None,
+            first_bpl1dat: Default::default(),
             planes: [
                 vec![0x4000, 0, 0],
                 vec![0; 3],
@@ -7513,6 +7551,7 @@ fn beam_timed_diwstrt_rewrite_after_window_open_does_not_reclip_line() {
         nplanes: 1,
         words_per_row: 3,
         fetch_origin_cck: None,
+        first_bpl1dat: Default::default(),
         planes: [
             vec![0xFFFF, 0xFFFF, 0xFFFF],
             vec![0; 3],
@@ -7559,6 +7598,7 @@ fn beam_timed_diwstrt_clips_hidden_bitplane_pixels_without_rebasing_fetch_origin
         nplanes: 1,
         words_per_row: 3,
         fetch_origin_cck: None,
+        first_bpl1dat: Default::default(),
         planes: [
             vec![0x0400, 0, 0],
             vec![0; 3],
@@ -7603,6 +7643,7 @@ fn beam_timed_diwstrt_extends_later_bitplane_pixels_left_on_same_line() {
         nplanes: 1,
         words_per_row: 3,
         fetch_origin_cck: None,
+        first_bpl1dat: Default::default(),
         planes: [
             vec![0xFFFF, 0xFFFF, 0xFFFF],
             vec![0; 3],
@@ -7651,6 +7692,7 @@ fn beam_timed_diwstrt_can_enable_current_bitplane_line() {
         nplanes: 1,
         words_per_row: 3,
         fetch_origin_cck: None,
+        first_bpl1dat: Default::default(),
         planes: [
             vec![0xFFFF, 0xFFFF, 0xFFFF],
             vec![0; 3],
@@ -7693,6 +7735,7 @@ fn beam_timed_diwstop_can_enable_current_bitplane_line() {
         nplanes: 1,
         words_per_row: 3,
         fetch_origin_cck: None,
+        first_bpl1dat: Default::default(),
         planes: [
             vec![0xFFFF, 0xFFFF, 0xFFFF],
             vec![0; 3],
@@ -7738,6 +7781,7 @@ fn beam_timed_diwstop_extends_later_bitplane_pixels_on_same_line() {
         nplanes: 1,
         words_per_row: 3,
         fetch_origin_cck: None,
+        first_bpl1dat: Default::default(),
         planes: [
             vec![0xFFFF, 0xFFFF, 0xFFFF],
             vec![0; 3],
@@ -8036,6 +8080,7 @@ fn bpl1dat_write_triggers_output_while_bitplane_dma_enabled() {
         nplanes: 1,
         words_per_row: 2,
         fetch_origin_cck: None,
+        first_bpl1dat: Default::default(),
         planes: [
             vec![0, 0],
             vec![0, 0],
@@ -8301,6 +8346,7 @@ fn same_line_ham_enable_does_not_retime_earlier_playfield_color() {
         nplanes: 6,
         words_per_row: 1,
         fetch_origin_cck: None,
+        first_bpl1dat: Default::default(),
         planes: [
             vec![0xC000],
             vec![0x0000],
@@ -8507,6 +8553,7 @@ fn same_line_bplcon2_killehb_changes_later_extra_half_brite_pixels() {
         nplanes: 6,
         words_per_row: 1,
         fetch_origin_cck: None,
+        first_bpl1dat: Default::default(),
         planes: [
             vec![0xFFFF],
             vec![0],
@@ -8549,6 +8596,7 @@ fn beam_timed_bplcon0_hires_narrows_later_bitplane_pixels() {
         nplanes: 1,
         words_per_row: 4,
         fetch_origin_cck: None,
+        first_bpl1dat: Default::default(),
         planes: [
             vec![0x0000, 0x0000, 0x2000, 0x0000],
             vec![0; 4],
@@ -8597,6 +8645,7 @@ fn beam_timed_bplcon0_lowres_widens_later_bitplane_pixels() {
         nplanes: 1,
         words_per_row: 2,
         fetch_origin_cck: None,
+        first_bpl1dat: Default::default(),
         planes: [
             vec![0x0000, 0x4000],
             vec![0; 2],
@@ -8646,6 +8695,7 @@ fn same_line_bplcon2_priority_change_reveals_later_sprite_pixels() {
         nplanes: 1,
         words_per_row: 1,
         fetch_origin_cck: None,
+        first_bpl1dat: Default::default(),
         planes: [
             vec![0xFFFF],
             vec![0],
@@ -8745,6 +8795,7 @@ fn same_line_bplcon3_pf2of_changes_later_dual_playfield_pixels() {
         nplanes: 2,
         words_per_row: 1,
         fetch_origin_cck: None,
+        first_bpl1dat: Default::default(),
         planes: [
             vec![0],
             vec![0xFFFF],
@@ -10473,6 +10524,7 @@ fn state_load_resets_transient_video_latches() {
         nplanes: 1,
         words_per_row: 1,
         fetch_origin_cck: None,
+        first_bpl1dat: Default::default(),
         planes: std::array::from_fn(|_| vec![0xFFFF]),
     });
     bus.current_frame_sprite_lines.push(CapturedSpriteLine {
@@ -10547,6 +10599,7 @@ fn state_load_after_display_start_suppresses_partial_render_frame() {
         nplanes: 1,
         words_per_row: 1,
         fetch_origin_cck: None,
+        first_bpl1dat: Default::default(),
         planes: std::array::from_fn(|_| vec![0xFFFF]),
     });
     bus.current_frame_sprite_lines.push(CapturedSpriteLine {
@@ -10577,6 +10630,7 @@ fn state_load_after_display_start_suppresses_partial_render_frame() {
         nplanes: 1,
         words_per_row: 1,
         fetch_origin_cck: None,
+        first_bpl1dat: Default::default(),
         planes: std::array::from_fn(|_| vec![0xAAAA]),
     });
     bus.current_frame_sprite_lines.push(CapturedSpriteLine {
@@ -11550,6 +11604,7 @@ fn manual_sprite_data_writes_accumulate_live_sprite_playfield_clxdat() {
         nplanes: 1,
         words_per_row: 1,
         fetch_origin_cck: None,
+        first_bpl1dat: Default::default(),
         planes: [
             vec![0x4000],
             vec![0],
@@ -11583,6 +11638,7 @@ fn stage_one_plane_collision_row(bus: &mut Bus) {
         nplanes: 1,
         words_per_row: 1,
         fetch_origin_cck: None,
+        first_bpl1dat: Default::default(),
         planes: [
             vec![0x4000],
             vec![0],
@@ -11744,6 +11800,7 @@ fn attached_manual_sprite_data_writes_accumulate_live_sprite_playfield_clxdat() 
         nplanes: 1,
         words_per_row: 1,
         fetch_origin_cck: None,
+        first_bpl1dat: Default::default(),
         planes: [
             vec![0x8000],
             vec![0],
@@ -11848,6 +11905,7 @@ fn aga_sprite_meets_a_quarter_pixel_scrolled_playfield_at_35ns_positions() {
         nplanes: 1,
         words_per_row: 20,
         fetch_origin_cck: None,
+        first_bpl1dat: Default::default(),
         planes,
     };
     let first_touch = |revision, bplcon1: u16| {
@@ -12159,6 +12217,7 @@ fn shifted_horizontal_diw_offsets_live_playfield_clxdat_fetch_origin() {
         nplanes: 2,
         words_per_row: 2,
         fetch_origin_cck: None,
+        first_bpl1dat: Default::default(),
         planes: [
             vec![0, 0x1000],
             vec![0, 0x1000],
@@ -12200,6 +12259,78 @@ fn shifted_horizontal_diw_offsets_live_playfield_clxdat_fetch_origin() {
 }
 
 #[test]
+fn late_bpl1dat_keeps_playfield_collisions_off_until_the_actual_transfer() {
+    let row = CapturedBitplaneRow {
+        nplanes: 2,
+        words_per_row: 24,
+        fetch_origin_cck: Some(0x38),
+        first_bpl1dat: crate::bus::Bpl1DatCapture::Loaded {
+            hpos: 0x47,
+            word_idx: 1,
+        },
+        planes: std::array::from_fn(|_| vec![0; 24]),
+    };
+    let control = LiveCollisionControl::from_current(
+        AgnusRevision::Ocs,
+        0x2200,
+        0,
+        0,
+        0,
+        0,
+        0x2C50,
+        0x2DC1,
+        DiwHigh::ocs_implicit(),
+        0x38,
+        [0; 8],
+    );
+    let replay = LiveCollisionLineReplay {
+        line_start: control,
+        segments: Vec::new(),
+    };
+    let source = LiveSpriteCollisionSource {
+        group: 0,
+        hstart: 0x8C - SPRITE_OUTPUT_DELAY_LORES,
+        hsub_70ns: false,
+        hsub_35ns: false,
+        words: [0xFFFF, 0, 0, 0],
+        requires_odd_enable: false,
+        wide_presence: [0; 3],
+        width_words: 1,
+    };
+    let beam_y = RENDER_VISIBLE_START_VPOS as i32;
+    let gate_x = super::framebuffer_x_for_collision_beam(0x49) - 2;
+    let bitplane_bits = |row: &CapturedBitplaneRow, start, stop| {
+        super::live_bitplane_collision_bits_in_range(row, &replay, beam_y, start, stop)
+    };
+    let sprite_bits = |row: &CapturedBitplaneRow, start, stop| {
+        live_sprite_playfield_collision_bits_in_range(
+            row,
+            &[source],
+            &replay,
+            &replay,
+            beam_y,
+            start,
+            stop,
+            Some(0),
+            0,
+        )
+    };
+
+    // CLXCON=0 matches the zero pixels as soon as comparison is enabled.
+    assert_eq!(bitplane_bits(&row, gate_x - 12, gate_x), 0);
+    assert_eq!(sprite_bits(&row, gate_x - 12, gate_x), 0);
+    assert_eq!(bitplane_bits(&row, gate_x, gate_x + 2), 1);
+    assert_eq!(sprite_bits(&row, gate_x, gate_x + 2), (1 << 1) | (1 << 5));
+
+    let pending = CapturedBitplaneRow {
+        first_bpl1dat: crate::bus::Bpl1DatCapture::Pending,
+        ..row
+    };
+    assert_eq!(bitplane_bits(&pending, gate_x - 12, gate_x + 2), 0);
+    assert_eq!(sprite_bits(&pending, gate_x - 12, gate_x + 2), 0);
+}
+
+#[test]
 fn denise_horizontal_delay_aligns_sprite_playfield_collision_domain() {
     let display_x = live_display_window_x(0x2C81, 0x2DC1, DiwHigh::ocs_implicit()).0;
     // The hardware window edge (62) is off the 4-px copper/register grid;
@@ -12215,6 +12346,7 @@ fn denise_horizontal_delay_aligns_sprite_playfield_collision_domain() {
         nplanes: 1,
         words_per_row: 1,
         fetch_origin_cck: None,
+        first_bpl1dat: Default::default(),
         planes: [
             vec![0x8000],
             vec![0],
@@ -12603,6 +12735,7 @@ fn live_sprite_playfield_clxdat_skips_already_latched_bits() {
         nplanes: 1,
         words_per_row: 1,
         fetch_origin_cck: None,
+        first_bpl1dat: Default::default(),
         planes: [
             vec![0x8000],
             vec![0],
@@ -16887,6 +17020,7 @@ fn render_input_refill_from_bus_matches_fresh_snapshot() {
         nplanes: 1,
         words_per_row,
         fetch_origin_cck: None,
+        first_bpl1dat: Default::default(),
         planes: [
             vec![0xFFFF; words_per_row],
             vec![0; words_per_row],
@@ -16953,6 +17087,7 @@ fn line_without_captured_fetch_paints_no_playfield() {
             nplanes: 1,
             words_per_row,
             fetch_origin_cck: None,
+            first_bpl1dat: Default::default(),
             planes: std::array::from_fn(|plane| {
                 if plane == 0 {
                     vec![0xFFFF; words_per_row]
@@ -17129,6 +17264,7 @@ fn debug_plane_mask_hides_pixels_but_not_collisions() {
         nplanes: 1,
         words_per_row,
         fetch_origin_cck: None,
+        first_bpl1dat: Default::default(),
         planes: [
             vec![0xFFFF; words_per_row],
             vec![0; words_per_row],
@@ -17504,6 +17640,7 @@ fn beam_timed_live_pixel_decode_applies_clxcon2_like_the_renderer() {
         nplanes: 8,
         words_per_row: 2,
         fetch_origin_cck: None,
+        first_bpl1dat: Default::default(),
         planes: [
             vec![0, 0],
             vec![0, 0xFFFF],

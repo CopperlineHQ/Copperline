@@ -12,8 +12,8 @@ use super::FrameGeometry;
 use super::FB_PIXELS;
 use super::{FB_HEIGHT, FB_WIDTH, MAX_VISIBLE_LINES};
 use crate::bus::{
-    beam_vblank_active_at, BeamChipRamWrite, BeamRegisterWrite, BeamWriteSource, Bus,
-    CapturedBitplaneRow, CapturedSpriteLine, HeldSpriteLine, RenderRegisterSnapshot,
+    beam_vblank_active_at, BeamChipRamWrite, BeamRegisterWrite, BeamWriteSource, Bpl1DatCapture,
+    Bus, CapturedBitplaneRow, CapturedSpriteLine, HeldSpriteLine, RenderRegisterSnapshot,
     VideoRenderFrameTiming,
 };
 use crate::chipset::agnus::{
@@ -1106,8 +1106,13 @@ const BPL1DAT_DISPLAY_GATE_LAG_FB: usize = 6;
 /// placed ahead of its fetch slot is not cut back.
 fn dma_display_gate_x(painted_start_x: usize, bpl1dat_fetch_hpos: Option<u32>) -> usize {
     bpl1dat_fetch_hpos.map_or(painted_start_x, |hpos| {
-        (bitplane_fetch_framebuffer_x(hpos) + BPL1DAT_DISPLAY_GATE_LAG_FB).min(painted_start_x)
+        bpl1dat_gate_x(hpos).min(painted_start_x)
     })
+}
+
+fn bpl1dat_gate_x(hpos: u32) -> usize {
+    (bitplane_fetch_framebuffer_x_unclamped(hpos) + BPL1DAT_DISPLAY_GATE_LAG_FB as i32)
+        .clamp(0, FB_WIDTH as i32) as usize
 }
 
 /// Colour clock of a line's first BPL1DAT load, given the start of its
@@ -3908,7 +3913,11 @@ fn bitplane_fetch_hpos(control: ControlState, word_idx: usize) -> u32 {
 }
 
 fn bitplane_fetch_framebuffer_x(hpos: u32) -> usize {
-    ((hpos as i32 * 2 - diw_hstart_fb0()) * 2).clamp(0, FB_WIDTH as i32) as usize
+    bitplane_fetch_framebuffer_x_unclamped(hpos).clamp(0, FB_WIDTH as i32) as usize
+}
+
+fn bitplane_fetch_framebuffer_x_unclamped(hpos: u32) -> i32 {
+    (hpos as i32 * 2 - diw_hstart_fb0()) * 2
 }
 
 fn apply_bitplane_pointer_write(ptrs: &mut [u32; 8], off: u16, val: u16) {
@@ -5881,6 +5890,10 @@ fn render_from_input_with_scratch(
         for y in 0..rows {
             let row_control_segments = &control_segments[y];
             let row_captured_open = captured_open_rows[y];
+            let row_capture = captured_bitplane_rows.get(y).and_then(Option::as_ref);
+            if row_capture.is_some_and(|row| row.first_bpl1dat == Bpl1DatCapture::Pending) {
+                continue;
+            }
             let Some(LineDisplayWindowBounds {
                 x_start,
                 x_stop,
@@ -6207,17 +6220,33 @@ fn render_from_input_with_scratch(
                 fetched_pixels,
                 row_captured_open,
             );
+            let captured_bpl1dat = row_capture.and_then(|row| row.first_bpl1dat.load());
+            let bpl1dat_fetch_hpos =
+                captured_bpl1dat
+                    .map(|(hpos, _)| u32::from(hpos))
+                    .or_else(|| {
+                        bpl1dat_first_fetch_hpos(
+                            pixel_control,
+                            line_fetch_plan_for_word(base_controls[y], row_control_segments, 0, 1)
+                                .word_fetch_hpos,
+                        )
+                    });
+            let dma_output_start_x = if let Some((hpos, 1..)) = captured_bpl1dat {
+                // Word zero is an empty part of the captured row. Keep it in
+                // the sample coordinates but start painting at the first load.
+                Some(
+                    dma_output_start_x
+                        .unwrap_or(0)
+                        .max(bpl1dat_gate_x(hpos.into())),
+                )
+            } else {
+                dma_output_start_x
+            };
             let bpl_output_start_x = dma_output_start_x.unwrap_or(0);
             dma_output_start_x_by_line[y] = dma_output_start_x;
-            let bpl1dat_fetch_hpos = bpl1dat_first_fetch_hpos(
-                pixel_control,
-                line_fetch_plan_for_word(base_controls[y], row_control_segments, 0, 1)
-                    .word_fetch_hpos,
-            );
-            dma_display_gate_x_by_line[y] = Some(dma_display_gate_x(
-                dma_painted_start_x(pixel_control, x_start, bpl_output_start_x),
-                bpl1dat_fetch_hpos,
-            ));
+            let painted_start_x = dma_painted_start_x(pixel_control, x_start, bpl_output_start_x);
+            dma_display_gate_x_by_line[y] =
+                Some(dma_display_gate_x(painted_start_x, bpl1dat_fetch_hpos));
             render_planned_playfield_line_with_subpixels(
                 &line_plan,
                 fb,
