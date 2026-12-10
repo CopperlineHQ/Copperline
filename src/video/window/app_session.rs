@@ -1581,9 +1581,10 @@ impl App {
         };
         // The capture canvas: a recording is the aspect's own picture,
         // whatever the window is drawing (integer scaling of the tv aspect
-        // draws from a square canvas the recording never sees).
+        // draws from a square canvas the recording never sees), or the RTG
+        // board's native frame when one is on show.
         let rows = crate::video::capture_height();
-        let started = match recording::Recording::create(&capture, rows) {
+        let started = match recording::Recording::create(&capture, rows, self.rtg_present_dims) {
             Ok(rec) => {
                 // The Paula tap collects the mixed stereo output from this
                 // point on. Each submitted render takes its own interval.

@@ -1334,6 +1334,14 @@ at 44.1 kHz. It plays directly in VLC, mpv, and anything else built on
 ffmpeg, but not in QuickTime, a web browser, or most of the places a video
 is shared; an MP4 recording does.
 
+The video is the picture on show when the recording starts: the Amiga
+display at the **Pixel Aspect** setting's capture size, or an RTG
+screen at the board's own resolution, every board pixel kept as it is. A
+switch between them, or to another RTG resolution, partway through is
+scaled to fit that first picture's size, with black bars where the shapes
+differ; to record an RTG desktop pixel for pixel, start recording once it
+is showing.
+
 Frames and audio are captured on the emulated timeline, not the host
 clock: the recording stays in sync even when the host stutters, and a
 capture made under Warp Speed plays back at normal speed. The audio
