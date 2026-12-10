@@ -3884,17 +3884,23 @@ fn floppy_hover_name_fits_the_cropped_osd() {
         let crop = (40, 20, 384, 200);
         let corner = 4 * scale;
         let fitted = super::osd_fitted_disk_name(full, scale, corner, crop);
-        assert!(fitted.starts_with("DF0: A very long"));
-        assert!(fitted.ends_with("..."));
+        assert!(fitted.starts_with("DF0: A"));
+        assert!(fitted.contains("..."));
+        assert!(fitted.ends_with("field.adf"));
         let width = crate::video::font::text_width(&fitted, 2 * scale);
         assert!(width <= (crop.2 - 24) * scale - corner);
         assert_eq!(
             super::osd_fitted_disk_name("DF1: Demo.adf", scale, corner, crop),
             "DF1: Demo.adf"
         );
+        let narrow = (40, 20, 76, 200);
         assert_eq!(
-            super::osd_fitted_disk_name(full, scale, corner, (40, 20, 76, 200)),
+            super::osd_fitted_disk_name(full, scale, corner, narrow),
             "DF0"
+        );
+        assert_eq!(
+            super::osd_fitted_disk_name("Reset with DF1: Demo.adf", scale, corner, narrow),
+            "DF1"
         );
     }
 }
@@ -11466,7 +11472,21 @@ fn drop_chooser_click_routes_playlist_to_drive() {
     assert!(!app.emu.bus().floppy.disk_inserted(0));
     assert_eq!(app.disk_playlists[1], vec![disk1.clone(), disk2.clone()]);
     assert_eq!(app.disk_playlist_index[1], 0);
-    assert!(app.osd.as_ref().unwrap().text.contains("(1/2)"));
+    let osd = app.osd.as_ref().unwrap();
+    assert!(osd.text.contains("(1/2)"));
+    assert!(osd.wrap, "a floppy insert notice wraps long filenames");
+    assert_eq!(
+        app.mounted_floppy_label(1).unwrap(),
+        format!("DF1: {}", disk1.file_name().unwrap().to_string_lossy())
+    );
+    app.swap_drive_disk(1);
+    let osd = app.osd.as_ref().unwrap();
+    assert!(osd.text.contains("(2/2)"));
+    assert!(osd.wrap, "a floppy swap notice wraps long filenames");
+    assert_eq!(
+        app.mounted_floppy_label(1).unwrap(),
+        format!("DF1: {}", disk2.file_name().unwrap().to_string_lossy())
+    );
     std::fs::remove_file(&disk1).unwrap();
     std::fs::remove_file(&disk2).unwrap();
 }
@@ -15456,6 +15476,45 @@ fn corner_overlays_report_a_box_holding_every_pixel_they_paint() {
         super::draw_perf_overlay(&mut frame, &[], 1, false, 0, full_anchor()),
         None
     );
+}
+
+#[test]
+fn floppy_notice_wraps_within_a_crop_and_paints_the_filename_suffix() {
+    let anchor = (40, 30, 352, 192);
+    for scale in [1, 2] {
+        let draw = |variant| {
+            let mut frame = vec![0; texture_width(scale) * texture_height(scale) * 4];
+            let text = format!(
+                "DF0: Megademo (1989-01-07)(Jungle Command - Magnificent Force - Joy)[{variant}].adf"
+            );
+            let rect = super::draw_wrapped_osd(&mut frame, &text, false, scale, 0, anchor);
+            (frame, rect)
+        };
+        let (original, rect) = draw("a2");
+        let (alternate, other_rect) = draw("a3");
+        assert_eq!(rect, other_rect);
+        assert!(rect.x >= anchor.0 * scale && rect.y >= anchor.1 * scale);
+        assert!(rect.x + rect.w <= (anchor.0 + anchor.2) * scale);
+        assert!(rect.y + rect.h <= (anchor.1 + anchor.3) * scale);
+        assert!(rect.h > 24 * scale, "the filename needs multiple lines");
+        assert_ne!(
+            original, alternate,
+            "the rendered suffix distinguishes variants"
+        );
+    }
+}
+
+#[test]
+fn floppy_notice_with_no_spaces_in_the_filename_fits_a_two_line_crop() {
+    let anchor = (40, 30, 664, 50);
+    let name = format!("DF0: {}.adf", "0123456789".repeat(6));
+    for scale in [1, 2] {
+        let mut frame = vec![0; texture_width(scale) * texture_height(scale) * 4];
+        let rect = super::draw_wrapped_osd(&mut frame, &name, false, scale, 0, anchor);
+        assert_eq!(rect.h, 42 * scale);
+        assert_eq!(rect.y, anchor.1 * scale);
+        assert!(rect.x + rect.w <= (anchor.0 + anchor.2) * scale);
+    }
 }
 
 /// The RTG pass draws over the display's rows of the display rect: the

@@ -2262,8 +2262,6 @@ pub(super) fn draw_perf_overlay(
 /// direction the corner is missing in, and it is the placement the figure
 /// was solved for. Moving on one axis alone would need a different figure
 /// and a much longer run.
-/// Returns the rect it painted, in texture pixels: the box, widened to
-/// the text when a message too long for the display runs out of it.
 /// Texture pixels the message text has inside its box over `anchor`, the
 /// display region [`draw_osd`] places it in (in canvas pixels), before it
 /// runs out of the box.
@@ -2305,25 +2303,63 @@ pub(super) fn osd_fitted_disk_name(
 ) -> std::borrow::Cow<'_, str> {
     let room = osd_text_room(texture_scale, corner_inset, anchor);
     let cells = room / (font::GLYPH_W * 2 * texture_scale);
+    // The compact form keeps the drive and disk name visible after a reset.
+    let text = text.strip_prefix(RESET_OSD_PREFIX).unwrap_or(text);
     let rendered = font::renderable(text);
     if rendered.chars().count() <= cells {
         return std::borrow::Cow::Borrowed(text);
     }
-    // Keep the drive label alone if the box cannot fit any of the filename
-    // and the ellipsis. Measure the folded name as the font will draw it.
-    let (keep, suffix) = if cells > "DF0: ...".len() {
-        (cells - 3, "...")
-    } else {
-        (cells.min("DF0".len()), "")
-    };
-    let mut fitted: String = rendered.chars().take(keep).collect();
-    fitted.push_str(suffix);
-    std::borrow::Cow::Owned(fitted)
+    // Keep the drive label alone if the box cannot fit the filename and
+    // its ellipsis.
+    if cells <= "DF0: ...".len() {
+        return rendered[..cells.min("DF0".len())].to_owned().into();
+    }
+    font::middle_truncate(text, cells)
 }
 
 pub(super) fn draw_osd(
     frame: &mut [u8],
     text: &str,
+    warning: bool,
+    texture_scale: usize,
+    corner_inset: usize,
+    anchor: (usize, usize, usize, usize),
+) -> Rect {
+    draw_osd_lines(frame, &[text], warning, texture_scale, corner_inset, anchor)
+}
+
+pub(super) fn draw_wrapped_osd(
+    frame: &mut [u8],
+    text: &str,
+    warning: bool,
+    texture_scale: usize,
+    corner_inset: usize,
+    anchor: (usize, usize, usize, usize),
+) -> Rect {
+    let room = osd_text_room(texture_scale, corner_inset, anchor);
+    let columns = room / (2 * texture_scale * font::GLYPH_W);
+    let rendered = font::renderable(text);
+    let lines: Vec<_> = font::wrap_filename(&rendered, columns).collect();
+    // Very small crops may have room for the compact label only. Account
+    // for the bottom margin and missing corner before laying out the rows.
+    let height = osd_box_height(lines.len(), texture_scale);
+    if columns <= "DF0: ...".len()
+        || height + 8 * texture_scale + corner_inset > anchor.3 * texture_scale
+    {
+        let fitted = osd_fitted_disk_name(text, texture_scale, corner_inset, anchor);
+        return draw_osd(frame, &fitted, warning, texture_scale, corner_inset, anchor);
+    }
+    draw_osd_lines(frame, &lines, warning, texture_scale, corner_inset, anchor)
+}
+
+fn osd_box_height(lines: usize, scale: usize) -> usize {
+    lines * font::text_height(2 * scale) + lines.saturating_sub(1) * 2 * scale + 8 * scale
+}
+
+/// Return the painted extent in texture pixels, including any text outside the box.
+fn draw_osd_lines(
+    frame: &mut [u8],
+    lines: &[&str],
     warning: bool,
     texture_scale: usize,
     corner_inset: usize,
@@ -2341,9 +2377,15 @@ pub(super) fn draw_osd(
     let anchor_right = ((anchor.0 + anchor.2) * s).min(fw);
     let display_h = (anchor.1 + anchor.3) * s;
 
-    let text_w = font::text_width(text, px).min(osd_text_room(s, corner_inset, anchor));
+    let drawn_text_w = lines
+        .iter()
+        .map(|line| font::text_width(line, px))
+        .max()
+        .unwrap_or(0);
+    let text_w = drawn_text_w.min(osd_text_room(s, corner_inset, anchor));
     let text_h = font::text_height(px);
-    let box_h = text_h + 2 * pad;
+    let line_gap = 2 * s;
+    let box_h = osd_box_height(lines.len(), s);
     let box_x = anchor.0 * s + margin + corner_inset;
     // What is left of the width once the box has come in off the corner.
     let box_w = (text_w + 2 * pad).min(anchor_right.saturating_sub(box_x + margin));
@@ -2357,30 +2399,32 @@ pub(super) fn draw_osd(
 
     fill_rect_blend(frame, rect, OSD_BG, 0.68, s);
     let text_x = box_x + pad;
-    let text_y = box_y + pad;
-    font::draw_text(
-        frame,
-        fw,
-        texture_height(s),
-        text_x + s,
-        text_y + s,
-        text,
-        OSD_SHADOW,
-        px,
-    );
-    font::draw_text(
-        frame,
-        fw,
-        texture_height(s),
-        text_x,
-        text_y,
-        text,
-        if warning { OSD_TEXT_WARNING } else { OSD_TEXT },
-        px,
-    );
-    // The text is not clipped to the box: a message too long for it runs
-    // on, its shadow a pixel past the glyphs, until the frame edge.
-    let drawn_w = pad + s + font::text_width(text, px);
+    let mut text_y = box_y + pad;
+    let color = if warning { OSD_TEXT_WARNING } else { OSD_TEXT };
+    for line in lines {
+        font::draw_text(
+            frame,
+            fw,
+            texture_height(s),
+            text_x + s,
+            text_y + s,
+            line,
+            OSD_SHADOW,
+            px,
+        );
+        font::draw_text(
+            frame,
+            fw,
+            texture_height(s),
+            text_x,
+            text_y,
+            line,
+            color,
+            px,
+        );
+        text_y += text_h + line_gap;
+    }
+    let drawn_w = pad + s + drawn_text_w;
     Rect {
         w: rect.w.max(drawn_w.min(fw.saturating_sub(rect.x))),
         ..rect

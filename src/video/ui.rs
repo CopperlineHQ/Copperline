@@ -1305,10 +1305,11 @@ fn panel_dims(panel: &Panel) -> (usize, usize) {
         // clicked.
         Panel::Launcher(_) => (LAUNCHER_W, LAUNCHER_H.min(present_height())),
         Panel::DropChooser(state) => (
-            460,
+            DROP_CHOOSER_W,
             TITLE_H
                 + DROP_HEADER_H
                 + state.drives.len() * (DROP_BUTTON_H + DROP_BUTTON_GAP)
+                + drop_drive_detail_height(state)
                 + DROP_FOOTER_H,
         ),
         Panel::States(_) => states_panel_dims(),
@@ -1464,6 +1465,23 @@ const DROP_BUTTON_H: usize = 30;
 const DROP_BUTTON_GAP: usize = 8;
 const DROP_HEADER_H: usize = 46;
 const DROP_FOOTER_H: usize = 24;
+const DROP_CHOOSER_W: usize = 460;
+const DROP_DRIVE_COLUMNS: usize = (DROP_CHOOSER_W - 40) / font::GLYPH_W;
+const DROP_DETAIL_LINE_H: usize = font::GLYPH_H + 2;
+
+/// Reserve space for the longest drive label so hover and focus never
+/// move the targets. Each button reserves three columns for its shortcut.
+fn drop_drive_detail_height(state: &DropChooserState) -> usize {
+    state
+        .drives
+        .iter()
+        .map(|entry| font::renderable(&entry.label))
+        .filter(|label| label.len() > DROP_DRIVE_COLUMNS - 3)
+        .map(|label| font::wrap_filename(&label, DROP_DRIVE_COLUMNS).count())
+        .max()
+        .unwrap_or(0)
+        * DROP_DETAIL_LINE_H
+}
 
 fn drop_chooser_button_rects(rect: Rect, state: &DropChooserState) -> Vec<(UiControl, Rect)> {
     state
@@ -2906,12 +2924,8 @@ fn draw_drop_chooser(
 ) {
     // The title bar carries the verb ("Insert Disk"); the header just
     // names the image, truncated to the panel width.
-    let max_chars = (rect.w - 32) / 16;
-    let mut header = state.disk_label.clone();
-    if header.chars().count() > max_chars {
-        header = header.chars().take(max_chars.saturating_sub(2)).collect();
-        header.push_str("..");
-    }
+    let max_chars = (rect.w - 32) / (2 * font::GLYPH_W);
+    let header = font::middle_truncate(&state.disk_label, max_chars);
     let mut y = rect.y + TITLE_H + 10;
     draw_panel_text(frame, rect.x + 16, y, &header, PANEL_TEXT, 2, scale);
     y += 20;
@@ -2926,17 +2940,30 @@ fn draw_drop_chooser(
         .into_iter()
         .enumerate()
     {
-        let mut label = format!("{}  {}", index + 1, state.drives[index].label);
-        // draw_text_button does not clip; keep long disk names inside.
-        let max_label_chars = button_rect.w.saturating_sub(8) / font::GLYPH_W;
-        if label.chars().count() > max_label_chars {
-            label = label
-                .chars()
-                .take(max_label_chars.saturating_sub(2))
-                .collect();
-            label.push_str("..");
+        let name = &state.drives[index].label;
+        let shown = font::middle_truncate(name, DROP_DRIVE_COLUMNS - 3);
+        let label = format!("{}  {shown}", index + 1);
+        let light = lit(hover, control);
+        draw_text_button(frame, button_rect, &label, true, light, scale);
+
+        let full = font::renderable(name);
+        if light != 0.0 && shown.len() < full.len() {
+            let y = rect.y
+                + TITLE_H
+                + DROP_HEADER_H
+                + state.drives.len() * (DROP_BUTTON_H + DROP_BUTTON_GAP);
+            for (line, text) in font::wrap_filename(&full, DROP_DRIVE_COLUMNS).enumerate() {
+                draw_panel_text(
+                    frame,
+                    rect.x + 16,
+                    y + line * DROP_DETAIL_LINE_H,
+                    text,
+                    PANEL_TEXT,
+                    1,
+                    scale,
+                );
+            }
         }
-        draw_text_button(frame, button_rect, &label, true, lit(hover, control), scale);
     }
     let hint = format!("1-{} selects - Esc cancels", state.drives.len());
     draw_panel_text(

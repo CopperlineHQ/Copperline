@@ -100,9 +100,9 @@ impl App {
             self.disk_playlists[drive_idx] = paths;
             self.disk_playlist_index[drive_idx] = 0;
             if count > 1 {
-                self.show_osd(format!("DF{drive_idx}: {name} (1/{count})"));
+                self.show_floppy_osd(format!("DF{drive_idx}: {name} (1/{count})"));
             } else {
-                self.show_osd(format!("DF{drive_idx}: {name}"));
+                self.show_floppy_osd(format!("DF{drive_idx}: {name}"));
             }
             true
         } else {
@@ -141,7 +141,7 @@ impl App {
         let name = display_file_name(&path);
         if self.insert_disk_image(drive_idx, path, write_protected) {
             self.disk_playlist_index[drive_idx] = next;
-            self.show_osd(format!("DF{drive_idx}: {name} ({}/{count})", next + 1));
+            self.show_floppy_osd(format!("DF{drive_idx}: {name} ({}/{count})", next + 1));
         } else {
             self.show_osd(format!("DF{drive_idx}: swap failed (see log)"));
         }
@@ -616,8 +616,10 @@ impl App {
         if target == DropTarget::InsertAndReset && inserted && !failed && !booting_whdload {
             self.power_cycle();
             // The insert's own notice names the disk; say it was booted.
-            if let Some(text) = self.osd.as_ref().map(|osd| osd.text.clone()) {
-                self.show_osd(format!("Reset with {text}"));
+            if let Some(osd) = self.osd.as_mut() {
+                osd.text.insert_str(0, RESET_OSD_PREFIX);
+                osd.expires_at = Instant::now() + OSD_DURATION;
+                self.request_redraw();
             }
         }
         if !handled {
@@ -648,18 +650,24 @@ impl App {
         }
     }
 
+    pub(super) fn mounted_floppy_label(&self, drive: usize) -> Option<String> {
+        self.emu
+            .bus()
+            .floppy
+            .inserted_disk_name(drive)
+            .map(|name| format!("DF{drive}: {name}"))
+    }
+
     /// Open the modal drive chooser for dropped floppy images. Drive labels
     /// are snapshotted now; the panel is modal, so they cannot go stale
     /// under it.
     pub(super) fn open_drop_chooser(&mut self, disks: Vec<PathBuf>, connected: Vec<usize>) {
-        let floppy = &self.emu.bus().floppy;
         let drives = connected
             .into_iter()
             .map(|drive| {
-                let label = match floppy.inserted_disk_name(drive) {
-                    Some(name) => format!("DF{drive}: {name}"),
-                    None => format!("DF{drive} (empty)"),
-                };
+                let label = self
+                    .mounted_floppy_label(drive)
+                    .unwrap_or_else(|| format!("DF{drive} (empty)"));
                 ui::DropDriveEntry { drive, label }
             })
             .collect();
