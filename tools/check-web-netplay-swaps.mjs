@@ -123,9 +123,15 @@ for (const [model, video, delay, window] of [['A500', 'PAL', 0, 8], ['A500', 'PA
       console.log(`${model}/${video} delay=${delay} window=${window}: DF${drive} ${value === null ? 'ejected' : 'replaced'}, checked frame ${next}; spectator at ${seen[1]} with ${seen[4]} changes`);
     }
     // A late spectator replays every change from frame zero; replacement
-    // images travel whole rather than in the usual small batches.
+    // images travel whole rather than in the usual small batches. Keep the
+    // players at the confirmed frame while the wall-clock-limited replay
+    // catches up, even if a slow runner can only replay one frame per tick.
+    const replayThrough = peers[0].netplay_status()[2];
     spectators.push(spectate());
-    await pump(() => spectators[1].emu.spectate_status()[2] === 0 && spectators[1].emu.spectate_status()[1] === peers[0].netplay_status()[2]);
+    await pump(() => {
+      const [, frame, behind] = spectators[1].emu.spectate_status();
+      return behind === 0 && frame === replayThrough;
+    }, replayThrough);
     assert.deepEqual([...spectators[1].emu.spectate_status()], [...spectators[0].emu.spectate_status()]);
     assert.equal(spectators[1].emu.spectate_status()[4], 5);
     assert.ok(spectators[1].largest > 65536, 'a disk change is returned whole');
