@@ -2048,6 +2048,57 @@ fn internal_df0_rdy_mirrors_track0_while_motor_is_off() {
     assert_ne!(ctrl.cia_a_status_bits() & CIAA_DSKRDY, 0);
 }
 
+#[test]
+fn internal_df0_motor_off_ready_hold_needs_an_asserted_ready_line() {
+    // The motor-off hold keeps an asserted /RDY asserted for a moment; it
+    // never asserts a line that was not, and it ends with the medium.
+    // Cylinder 1 keeps the /TRK0 level that /RDY falls back to high.
+    let mut ctrl = FloppyController::default();
+    ctrl.insert_disk_image_bytes(0, vec![0; ADF_SIZE], PathBuf::from("hold.adf"), true)
+        .unwrap();
+    let selected_off = !CIAB_DSKSEL0;
+    let selected_on = selected_off & !CIAB_DSKMOTOR;
+    let reselect = |ctrl: &mut FloppyController, prb: u8| {
+        ctrl.write_prb(0xFF);
+        ctrl.write_prb(prb);
+    };
+    let rdy_asserted = |ctrl: &FloppyController| ctrl.cia_a_status_bits() & CIAA_DSKRDY == 0;
+
+    ctrl.write_prb(selected_off & !CIAB_DSKDIREC);
+    ctrl.write_prb(selected_off & !CIAB_DSKDIREC & !CIAB_DSKSTEP);
+    ctrl.write_prb(selected_off);
+    assert_ne!(ctrl.cia_a_status_bits() & CIAA_DSKTRACK0, 0);
+
+    // Stopping the motor part way through spin-up: /RDY was high, so it
+    // takes the /TRK0 level at once with no hold.
+    reselect(&mut ctrl, selected_on);
+    ctrl.tick(MOTOR_READY_CCK / 2, 0, &mut []);
+    assert!(!rdy_asserted(&ctrl));
+    reselect(&mut ctrl, selected_off);
+    assert_eq!(ctrl.df0_ready_hold_cck, 0);
+    assert!(!rdy_asserted(&ctrl));
+
+    // Spun up, an off/on toggle with no time between keeps /RDY asserted
+    // throughout: the platter has not slowed, so no respin is needed.
+    reselect(&mut ctrl, selected_on);
+    ctrl.tick(MOTOR_READY_CCK, 0, &mut []);
+    assert!(rdy_asserted(&ctrl));
+    reselect(&mut ctrl, selected_off);
+    assert!(rdy_asserted(&ctrl));
+    reselect(&mut ctrl, selected_on);
+    assert_eq!(ctrl.df0_ready_hold_cck, 0);
+    assert!(rdy_asserted(&ctrl));
+
+    // Ejecting the disk during the hold drops /RDY to the /TRK0 level
+    // straight away rather than at the end of the hold.
+    reselect(&mut ctrl, selected_off);
+    ctrl.tick(DF0_READY_HOLD_CCK / 2, 0, &mut []);
+    assert!(rdy_asserted(&ctrl));
+    ctrl.eject_disk_image(0).unwrap();
+    assert_ne!(ctrl.df0_ready_hold_cck, 0);
+    assert!(!rdy_asserted(&ctrl));
+}
+
 /// The reference the sync index must reproduce: walk the revolution one
 /// cell at a time from `from` and report how many cells until a 16-bit
 /// window equal to `sync` has been read in full.
