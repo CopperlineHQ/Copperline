@@ -155,6 +155,9 @@ const BRIDGE_POLL_INTERVAL_CCK: u64 = (PAULA_CLOCK_HZ / 1_000) as u64;
 #[cfg(feature = "fluxbridge")]
 const BRIDGE_PARTIAL_MIN_BITS: usize = 20_000;
 const DISK_STATUS_SETTLE_CCK: u32 = PAULA_CLOCK_HZ / 1_000;
+// The internal DD drive holds an asserted /RDY briefly after latching
+// motor-off. WinUAE models this propagation delay as 30 colour clocks.
+const DF0_READY_HOLD_CCK: u32 = 30;
 const INDEX_PULSE_CCK: u32 = PAULA_CLOCK_HZ / 250;
 const INDEX_FLAG_SYNC_CCK: u32 = 1;
 // HRM lists 3 ms step spacing and 18 ms direction-reversal spacing as drive
@@ -367,6 +370,8 @@ pub struct FloppyController {
     drives: [FloppyDrive; 4],
     prb: u8,
     side: usize,
+    #[serde(default)]
+    df0_ready_hold_cck: u32,
 
     dskpt: u32,
     dsklen: u16,
@@ -462,6 +467,7 @@ impl Default for FloppyController {
             drives,
             prb: 0xFF,
             side: 0,
+            df0_ready_hold_cck: 0,
             dskpt: 0,
             dsklen: 0,
             dskdat: 0,
@@ -633,17 +639,15 @@ impl FloppyController {
         if drive.cylinder != 0 {
             bits |= CIAA_DSKTRACK0;
         }
-        // The internal DD mechanism has no drive-ID circuit; with its motor
-        // off, the /RDY line it presents mirrors the /TRK0 sensor instead
-        // (the behaviour WinUAE derived from A500/A2000 hardware, where the
-        // external units answer with their ID shift register). An HD
-        // mechanism (the A3000/A4000 internal unit) does carry the ID
+        // The internal DD mechanism has no drive-ID circuit. After the
+        // motor-off ready hold expires, /RDY mirrors the /TRK0 sensor.
+        // An HD mechanism (the A3000/A4000 internal unit) carries the ID
         // circuit -- trackdisk sizes its 22-sector geometry from the ID
         // answer -- so with HD medium inserted DF0 shifts its ID out on
         // /RDY like an external unit. With the motor on, /RDY is the
         // spun-up platter as on every drive.
         let rdy_asserted = if !drive.has_id_circuit(idx) && !drive.motor_on {
-            drive.cylinder == 0
+            drive.cylinder == 0 || (self.df0_ready_hold_cck != 0 && drive.has_media())
         } else {
             drive.rdy_line_asserted()
         };
@@ -1429,10 +1433,18 @@ impl FloppyController {
             // mechanism has no ID circuit.
             if select_activated {
                 let motor_on = (prev & CIAB_DSKMOTOR == 0) || (val & CIAB_DSKMOTOR == 0);
-                if self.drives[idx].has_id_circuit(idx) {
-                    self.drives[idx].latch_mtrxd(motor_on);
+                let drive = &mut self.drives[idx];
+                if drive.has_id_circuit(idx) {
+                    drive.latch_mtrxd(motor_on);
                 } else {
-                    self.drives[idx].set_motor(motor_on);
+                    if drive.motor_on != motor_on {
+                        self.df0_ready_hold_cck = if !motor_on && drive.ready() {
+                            DF0_READY_HOLD_CCK
+                        } else {
+                            0
+                        };
+                    }
+                    drive.set_motor(motor_on);
                 }
             } else if select_deactivated && self.drives[idx].has_id_circuit(idx) {
                 self.drives[idx].advance_external_id();
@@ -1704,6 +1716,7 @@ impl FloppyController {
             && self.direct_write.is_none()
             && self.index_pulse_cck == 0
             && self.index_flag_sync_cck == 0
+            && self.df0_ready_hold_cck == 0
             && self.selected_drive().is_none()
             && self.drives.iter().all(FloppyDrive::is_settled)
     }
@@ -1760,6 +1773,7 @@ impl FloppyController {
             drives
                 .max(self.index_pulse_cck)
                 .max(self.index_flag_sync_cck)
+                .max(self.df0_ready_hold_cck)
                 .max(1),
         )
     }
@@ -1777,6 +1791,7 @@ impl FloppyController {
         if self.idle_cache {
             return false;
         }
+        self.df0_ready_hold_cck = self.df0_ready_hold_cck.saturating_sub(cck);
         self.tick_index_pulse(cck);
         let active_dma = self
             .dma
@@ -3421,7 +3436,7 @@ impl FloppyDrive {
     /// Whether this mechanism runs the drive-ID shift register: every
     /// external unit does, and so does an internal unit answering the
     /// HD ID (the A3000/A4000 HD mechanism); the internal DD mechanism
-    /// does not (its /RDY mirrors /TRK0 with the motor off instead).
+    /// mirrors /TRK0 once the motor-off /RDY hold expires.
     /// Read from the latched ID rather than the image, so CIA status
     /// reads never walk an extended image's tracks.
     fn has_id_circuit(&self, idx: usize) -> bool {
