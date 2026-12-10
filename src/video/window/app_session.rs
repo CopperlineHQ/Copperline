@@ -2269,6 +2269,7 @@ impl App {
         self.osd = Some(Osd {
             text: text.into(),
             short: None,
+            wrap: false,
             expires_at: Instant::now() + OSD_DURATION,
             warning: false,
         });
@@ -2284,6 +2285,14 @@ impl App {
         }
     }
 
+    /// Show a floppy filename at the usual text size, wrapping it to fit.
+    pub(super) fn show_floppy_osd(&mut self, text: impl Into<String>) {
+        self.show_osd(text);
+        if let Some(osd) = self.osd.as_mut() {
+            osd.wrap = true;
+        }
+    }
+
     /// Say something that did not go as asked, in amber. Otherwise as
     /// [`Self::show_osd`].
     #[cfg(any(feature = "mt32", feature = "coppersynth"))]
@@ -2291,6 +2300,7 @@ impl App {
         self.osd = Some(Osd {
             text: text.into(),
             short: None,
+            wrap: false,
             expires_at: Instant::now() + OSD_DURATION,
             warning: true,
         });

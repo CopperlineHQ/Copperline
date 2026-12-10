@@ -286,6 +286,51 @@ pub fn text_width(text: &str, px: usize) -> usize {
     renderable(text).chars().count() * GLYPH_W * px
 }
 
+/// Fit a filename label in one row, preserving its title and suffix.
+#[cfg(any(feature = "frontend", test))]
+pub(in crate::video) fn middle_truncate(text: &str, columns: usize) -> std::borrow::Cow<'_, str> {
+    let text = renderable(text);
+    if text.len() <= columns {
+        return text;
+    }
+    const DOTS: &str = "...";
+    if columns <= DOTS.len() {
+        return DOTS[..columns].into();
+    }
+    let kept = columns - DOTS.len();
+    let head = kept / 2;
+    let tail = kept - head;
+    format!("{}{DOTS}{}", &text[..head], &text[text.len() - tail..]).into()
+}
+
+/// Wrap a filename label by character count. Keep a leading label such as
+/// "DF0: " with the filename and omit spaces at each line break.
+#[cfg(any(feature = "frontend", test))]
+pub(in crate::video) fn wrap_filename(text: &str, columns: usize) -> impl Iterator<Item = &str> {
+    let columns = columns.max(1);
+    let mut text = text.trim_matches(' ');
+    let mut first_break = text.split_once(": ").map_or(0, |(_, name)| {
+        text.len() - name.trim_start_matches(' ').len()
+    });
+    std::iter::from_fn(move || {
+        if text.is_empty() {
+            return None;
+        }
+        let end = match text.char_indices().nth(columns) {
+            None => text.len(),
+            Some((end, ' ')) => end,
+            Some((end, _)) => text[..end]
+                .rfind(' ')
+                .filter(|&space| space >= first_break)
+                .unwrap_or(end),
+        };
+        let (line, rest) = text.split_at(end);
+        first_break = 0;
+        text = rest.trim_start_matches(' ');
+        Some(line.trim_end_matches(' '))
+    })
+}
+
 /// Device-pixel height of one text row at `px` device pixels per font
 /// pixel.
 pub fn text_height(px: usize) -> usize {
@@ -387,6 +432,33 @@ mod tests {
         );
         // Something outside the table is visible rather than a gap.
         assert_eq!(renderable("\u{4e2d}"), "?");
+    }
+
+    #[test]
+    fn floppy_filename_labels_keep_the_suffix_in_one_line() {
+        let name = "DF1: Megademo  (1989-01-07)(Jungle Command)(Disk 2 of 3)[a2].adf";
+        let clipped = middle_truncate(name, 35);
+        assert_eq!(clipped.len(), 35);
+        assert!(clipped.starts_with("DF1: Megademo"));
+        assert!(clipped.ends_with("3)[a2].adf"));
+        assert_eq!(middle_truncate("Disk.adf", 8), "Disk.adf");
+    }
+
+    #[test]
+    fn floppy_filename_labels_wrap_without_isolating_the_drive_label() {
+        let name = format!("DF0: {}.adf", "0123456789".repeat(6));
+        let lines: Vec<_> = wrap_filename(&name, 40).collect();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].len(), 40);
+        assert_eq!(lines.concat(), name);
+    }
+
+    #[test]
+    fn floppy_filename_labels_trim_wrap_spaces_and_split_on_character_boundaries() {
+        let lines: Vec<_> = wrap_filename("DF1: Alpha  Beta  Gamma.adf", 12).collect();
+        assert_eq!(lines, ["DF1: Alpha", "Beta", "Gamma.adf"]);
+        let lines: Vec<_> = wrap_filename("D\u{e9}j\u{e0}vu.adf", 4).collect();
+        assert_eq!(lines, ["D\u{e9}j\u{e0}", "vu.a", "df"]);
     }
 
     #[test]

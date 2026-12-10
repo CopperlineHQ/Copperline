@@ -198,17 +198,15 @@ left to right it holds:
   (marked with the drive number) that opens a file dialog -- multi-select
   several images to queue a swap playlist for that drive -- plus a swap
   button that cycles to the next queued disk and an eject button. Swap and
-  eject grey out when there is nothing to swap to or eject. Hover over a
-  numbered disk button to see the currently mounted image's filename or
-  whether the drive is empty. The label on the disk button is that drive's
-  activity LED: it turns the FDD LED's
-  amber while the drive's motor runs, as a real drive's LED does, so it
-  stays lit for the seconds trackdisk.device leaves a motor on after an
-  access and two drives light together during a disk copy. With three or
-  four drives the clusters stack two-up. A bay driving a physical floppy drive
-  keeps its numbered disk button, so you can see the drive is there, but
-  loading, swapping and ejecting do nothing for it -- the disk is in a real
-  drive, and changing it is done by hand (see [](fluxbridge.md)).
+  eject grey out when there is nothing to swap to or eject. With the menu
+  and panels closed, hover over a numbered disk button or move keyboard or
+  gamepad focus to it to see the mounted filename or whether the drive is
+  empty. Long filenames wrap in the readout and in insert and swap notices.
+  The disk button's label turns amber while the drive's motor runs, including
+  the seconds trackdisk.device leaves it on after an access. Two drives light
+  together during a disk copy. With three or four drives the clusters stack two-up.
+  A physical drive keeps its numbered disk button. Change its disk by hand
+  (see [](fluxbridge.md)).
 - **CD controls** on machines with a CD drive (CDTV, CD32, or a SCSI
   CD-ROM unit): a CD button that loads (or swaps) a CD image
   (`.cue`/`.iso`/`.nrg`/`.chd`) with the proper media-change notification, and a
@@ -367,7 +365,9 @@ What a drop does depends on the kind of file:
   ZIP-packed ADF): with one connected drive the disk is inserted
   immediately. With several, a drive chooser opens over the display --
   click a drive, press its position in the list (`1`-`4`), or press `Esc`
-  to cancel. Dropping several floppies
+  to cancel. Long filenames in this chooser keep their beginning and end
+  with dots in the middle. Hover over or focus a drive row to read its full
+  mounted filename. Dropping several floppies
   at once queues them all as the target drive's swap playlist, exactly
   like a multi-selection in the disk dialog. A dropped `.zip` is checked
   for a WHDLoad slave; without one, it is loaded as a floppy image, just

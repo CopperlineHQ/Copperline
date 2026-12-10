@@ -750,6 +750,7 @@ fn mouse_sensitivity_factor(sensitivity: u8) -> f64 {
 /// How long a transient on-screen overlay message (screenshot saved,
 /// disk swapped) stays visible.
 const OSD_DURATION: std::time::Duration = std::time::Duration::from_millis(2500);
+const RESET_OSD_PREFIX: &str = "Reset with ";
 
 /// How long the pad's Quit hotkey (Select on the standard layout, a
 /// calibrated Quit or Menu control otherwise) must be held before the
@@ -830,6 +831,7 @@ struct Osd {
     /// message sits over (narrowed by autocrop to the guest's playfield)
     /// has no room for the whole of `text`.
     short: Option<String>,
+    wrap: bool,
     expires_at: Instant,
     /// Drawn in amber rather than white: something did not go as asked.
     warning: bool,
@@ -5993,7 +5995,9 @@ impl ApplicationHandler for App {
                 self.analyzer_dragging = false;
                 self.menu_hover_arm = None;
                 let layout = bar_layout(&self.media_bar());
-                if bar_hover_changed(&layout, previous_cursor_pos, self.cursor_pos) {
+                if bar_hover_changed(&layout, previous_cursor_pos, self.cursor_pos)
+                    || self.main_ui_hover_changed(previous_cursor_pos, self.cursor_pos)
+                {
                     self.request_redraw();
                 }
             }
@@ -6384,26 +6388,9 @@ impl ApplicationHandler for App {
                     hover,
                     control_connected,
                 };
-                let osd = self.active_osd_text();
+                let mut osd = self.active_osd_text();
+                let mut osd_wrap = self.osd.as_ref().is_some_and(|osd| osd.wrap);
                 let osd_short = self.osd.as_ref().and_then(|osd| osd.short.clone());
-                let mut fit_disk_name = false;
-                let osd = osd.or_else(|| {
-                    let Some(BarControl::DriveLoad(drive)) = view.hover else {
-                        return None;
-                    };
-                    if super::status_bar_hidden()
-                        || self.mouse_captured
-                        || self.drop_hover
-                        || self.modal_ui_active()
-                        || view.media.drives[drive].bridged
-                    {
-                        return None;
-                    }
-                    let name = self.emu.bus().floppy.inserted_disk_name(drive);
-                    let name = name.as_deref().unwrap_or("Empty");
-                    fit_disk_name = true;
-                    Some((format!("DF{drive}: {name}"), false))
-                });
                 // Hoisted before the render borrow: the guest's fn-88
                 // overlay list is machine state on the bus.
                 let guest_overlay: Vec<crate::uaelib::OverlayCmd> =
@@ -6414,6 +6401,28 @@ impl ApplicationHandler for App {
                 let (nav_target, nav_mix) = self.nav_light();
                 let nav_is_open = self.nav.open();
                 let (nav_bar_target, nav_bar_mix) = self.nav_bar_light();
+                if osd.is_none()
+                    && !super::status_bar_hidden()
+                    && !self.mouse_captured
+                    && !self.drop_hover
+                    && !self.modal_ui_active()
+                {
+                    let control = if self.nav.showing() {
+                        nav_bar_target
+                    } else {
+                        view.hover
+                    };
+                    match control {
+                        Some(BarControl::DriveLoad(drive)) if !view.media.drives[drive].bridged => {
+                            let label = self
+                                .mounted_floppy_label(drive)
+                                .unwrap_or_else(|| format!("DF{drive}: Empty"));
+                            osd = Some((label, false));
+                            osd_wrap = true;
+                        }
+                        _ => {}
+                    }
+                }
                 // The configuration screen, when egui draws it, is laid out
                 // here and painted over the presented frame below.
                 let (egui_job, on_egui) = self.prepare_egui_overlay(
@@ -6731,25 +6740,16 @@ impl ApplicationHandler for App {
                             }
                         }
                         if let Some((text, warning)) = &osd {
-                            let text = if fit_disk_name {
-                                osd_fitted_disk_name(text, texture_scale, corner, overlay_anchor)
-                            } else {
-                                std::borrow::Cow::Borrowed(osd_fitted_text(
-                                    text,
-                                    osd_short.as_deref(),
-                                    texture_scale,
-                                    corner,
-                                    overlay_anchor,
-                                ))
-                            };
-                            let rect = draw_osd(
-                                frame,
-                                &text,
-                                *warning,
+                            let text = osd_fitted_text(
+                                text,
+                                osd_short.as_deref(),
                                 texture_scale,
                                 corner,
                                 overlay_anchor,
                             );
+                            let draw = if osd_wrap { draw_wrapped_osd } else { draw_osd };
+                            let rect =
+                                draw(frame, text, *warning, texture_scale, corner, overlay_anchor);
                             if rtg_gpu {
                                 rtg_ui.capture(
                                     frame,
