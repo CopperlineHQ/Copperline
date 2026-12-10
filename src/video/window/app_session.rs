@@ -1634,6 +1634,7 @@ impl App {
         self.drain_recording_renders();
         let rec = self.recorder.take()?;
         let mp4 = self.recording_mp4.take();
+        let native = rec.native();
         let samples = self.emu.bus_mut().paula.take_captured_audio();
         self.emu.bus_mut().paula.set_audio_capture_enabled(false);
         let avi = rec.path().to_path_buf();
@@ -1662,7 +1663,14 @@ impl App {
                 display_file_name(&avi)
             ));
         };
-        let options = crate::recorder::mp4::Mp4Options::doubled();
+        // A chipset picture is doubled so each hires pixel keeps its own
+        // chroma; an RTG board's frame is already a desktop's size, and
+        // doubling a large one would put it past what decoders play.
+        let options = if native {
+            crate::recorder::mp4::Mp4Options::native()
+        } else {
+            crate::recorder::mp4::Mp4Options::doubled()
+        };
         match crate::recorder::mp4::Conversion::start(&ffmpeg, &avi, &mp4, &options) {
             Ok(conversion) => {
                 info!(

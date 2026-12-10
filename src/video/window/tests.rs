@@ -8581,6 +8581,44 @@ fn mp4_recording_is_made_from_its_avi_when_it_stops() {
     assert!(!avi.exists(), "the AVI goes once the MP4 is there");
 }
 
+/// An MP4 recording started on an RTG screen keeps the board's own size,
+/// padded to even dimensions for 4:2:0, rather than doubling it: a large
+/// desktop doubled would be past what 4K-capped decoders play.
+#[test]
+fn rtg_mp4_recording_keeps_the_boards_size() {
+    use crate::zorro_device::{BoardDevice, DeviceHost, ZorroDevice};
+    let Some(ffmpeg) = crate::ffmpeg::find(None, &[]) else {
+        eprintln!("no ffmpeg on this host; skipping");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = test_app();
+    app.ffmpeg_path = Some(ffmpeg);
+    let mut board = crate::z3660::Z3660::new();
+    let mut host = DeviceHost::new(&mut app.emu.bus_mut().mem);
+    board.write(0x18c, 4, (5 << 16) | 3, &mut host); // ORIG_RES
+    board.write(0x100, 4, 0x216, &mut host); // 32-bit colour
+    app.emu.bus_mut().devices.push(BoardDevice::Z3660(board));
+    assert_eq!(app.render_rtg_frame_if_active(), Some(true));
+
+    let mp4 = dir.path().join("rtg.mp4");
+    assert!(app.start_recording_to(mp4.clone()));
+    for _ in 0..5 {
+        step_to_next_video_frame(&mut app);
+        assert_eq!(app.render_rtg_frame_if_active(), Some(true));
+    }
+    app.stop_recording();
+    wait_for_mp4_saves(&mut app);
+    let osd = app.active_osd_text().map(|(text, _)| text).unwrap();
+    if osd.starts_with("MP4 failed") {
+        eprintln!("this host's ffmpeg made no MP4; skipping the file checks");
+        return;
+    }
+    assert!(osd.starts_with("Saved rtg.mp4 ("), "{osd}");
+    let bytes = std::fs::read(&mp4).unwrap();
+    assert_eq!(crate::recorder::mp4::h264_dimensions(&bytes), Some((6, 4)));
+}
+
 /// A GIF clip is written on a thread that wakes nothing when it is done:
 /// until its outcome is collected the event loop keeps polling, paused or
 /// not, so the "Saved" notice arrives with the file rather than with the

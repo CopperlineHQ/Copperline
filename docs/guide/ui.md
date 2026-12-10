@@ -1368,7 +1368,11 @@ emulation keeps the host while it works.
 The MP4 shows the recorded picture at twice its size, every pixel doubled
 with nearest-neighbour sampling, so the picture stays sharp and a hires
 pixel keeps its own colour through H.264's 4:2:0 colour sampling (and the
-TV aspect's 537 rows become an even number, which 4:2:0 needs). It is
+TV aspect's 537 rows become an even number, which 4:2:0 needs). A
+recording started on an RTG screen is not doubled: the MP4 is the board's
+own resolution, with one black column or row added to an odd size, since
+a large desktop doubled (2560x1440 becoming 5120x2880) would be more than
+many players can decode. It is
 encoded at CRF 18 with 192 kb/s AAC, in BT.709 colour, with its index at
 the front so it can play while it is still downloading.
 

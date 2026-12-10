@@ -28,6 +28,17 @@ const DOUBLED_FILTER: &str = "scale=iw*2:ih*2:flags=neighbor:out_color_matrix=bt
      format=yuv420p,setsar=1,\
      setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv";
 
+/// An RTG recording's filter chain: the board's pixels one to one, with
+/// a black column or row added on the right or at the bottom of an odd
+/// size, as 4:2:0 needs even dimensions, in the same tagged BT.709.
+/// Doubling a board frame as [`DOUBLED_FILTER`] does a chipset picture
+/// would put a 2560x1440 desktop past 4K (H.264 level 6), which decoders
+/// capped at 4K refuse to play.
+const NATIVE_FILTER: &str = "pad=ceil(iw/2)*2:ceil(ih/2)*2:0:0:black,\
+     scale=out_color_matrix=bt709:out_range=tv,\
+     format=yuv420p,setsar=1,\
+     setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv";
+
 /// Whether `path` names an MP4 (or QuickTime) file. A recording to one is
 /// captured into [`avi_beside`] it and made into it when it stops.
 pub fn is_mp4(path: &Path) -> bool {
@@ -61,6 +72,15 @@ impl Mp4Options {
             video_filter: DOUBLED_FILTER.into(),
             crf: 18,
             audio_kbps: 192,
+        }
+    }
+
+    /// The window's recordings of an RTG screen: the board's frame at its
+    /// own size (see [`NATIVE_FILTER`]), CRF 18 and 192 kb/s.
+    pub fn native() -> Self {
+        Self {
+            video_filter: NATIVE_FILTER.into(),
+            ..Self::doubled()
         }
     }
 
@@ -415,6 +435,21 @@ mod tests {
     }
 
     #[test]
+    fn native_options_keep_the_size_and_pad_it_even() {
+        let args = args_of(&Mp4Options::native(), "out.mp4");
+        let vf = value_after(&args, "-vf");
+        assert!(
+            vf.starts_with("pad=ceil(iw/2)*2:ceil(ih/2)*2:0:0:black,"),
+            "{vf}"
+        );
+        assert!(!vf.contains("iw*2"), "{vf}");
+        assert!(vf.contains("out_color_matrix=bt709"), "{vf}");
+        assert!(vf.contains("colorspace=bt709"), "{vf}");
+        assert_eq!(value_after(&args, "-crf"), "18");
+        assert_eq!(value_after(&args, "-b:a"), "192k");
+    }
+
+    #[test]
     fn scaled_options_and_the_muxer_follow_the_name() {
         let args = args_of(&Mp4Options::scaled(640, 480, true), "out.MOV");
         assert_eq!(
@@ -548,48 +583,50 @@ mod tests {
         assert!(avi.is_file(), "nobody is left to remove the AVI");
     }
 
-    /// The real thing, when the host has an ffmpeg: a recorder AVI with an
-    /// odd height (as the TV-aspect picture's 537 rows are) becomes a
-    /// playable MP4.
+    /// The real thing, when the host has an ffmpeg: a recorder AVI with
+    /// odd dimensions (as the TV-aspect picture's 537 rows, or an RTG
+    /// mode's, are) becomes a playable MP4 at twice its size, or at its
+    /// own size padded even.
     #[test]
     fn the_hosts_ffmpeg_makes_an_mp4_from_a_recorder_avi() {
         let Some(ffmpeg) = crate::ffmpeg::find(None, &[]) else {
             eprintln!("no ffmpeg on this host; skipping");
             return;
         };
-        let dir = tempfile::tempdir().unwrap();
-        let mp4 = dir.path().join("rec.mp4");
-        let avi = avi_beside(&mp4);
         let (w, h) = (43, 21);
-        let mut rec = crate::recorder::VideoRecorder::create(&avi, w, h).unwrap();
-        let sound = vec![(0.25f32, -0.25f32); 882];
-        for i in 0..10u32 {
-            let frame: Vec<u32> = (0..(w * h) as u32)
-                .map(|p| u32::from_le_bytes([(p * 7 + i) as u8, (p * 3) as u8, 0x40, 0xFF]))
-                .collect();
-            rec.push_audio(&sound);
-            rec.push_frame(&frame).unwrap();
-        }
-        rec.finish().unwrap();
-        drop(rec);
-        if let Err(e) = convert(&ffmpeg, &avi, &mp4, &Mp4Options::doubled()) {
-            // An ffmpeg built without libx264 cannot make one; that is the
-            // host's, not this code's.
-            if format!("{e:#}").contains("libx264") {
-                eprintln!("this host's ffmpeg has no libx264; skipping: {e:#}");
-                assert!(avi.is_file());
-                return;
+        for (options, size) in [
+            (Mp4Options::doubled(), (2 * w as u16, 2 * h as u16)),
+            (Mp4Options::native(), (w as u16 + 1, h as u16 + 1)),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let mp4 = dir.path().join("rec.mp4");
+            let avi = avi_beside(&mp4);
+            let mut rec = crate::recorder::VideoRecorder::create(&avi, w, h).unwrap();
+            let sound = vec![(0.25f32, -0.25f32); 882];
+            for i in 0..10u32 {
+                let frame: Vec<u32> = (0..(w * h) as u32)
+                    .map(|p| u32::from_le_bytes([(p * 7 + i) as u8, (p * 3) as u8, 0x40, 0xFF]))
+                    .collect();
+                rec.push_audio(&sound);
+                rec.push_frame(&frame).unwrap();
             }
-            panic!("converting with {}: {e:#}", ffmpeg.display());
+            rec.finish().unwrap();
+            drop(rec);
+            if let Err(e) = convert(&ffmpeg, &avi, &mp4, &options) {
+                // An ffmpeg built without libx264 cannot make one; that is
+                // the host's, not this code's.
+                if format!("{e:#}").contains("libx264") {
+                    eprintln!("this host's ffmpeg has no libx264; skipping: {e:#}");
+                    assert!(avi.is_file());
+                    return;
+                }
+                panic!("converting with {}: {e:#}", ffmpeg.display());
+            }
+            let bytes = std::fs::read(&mp4).unwrap();
+            assert_eq!(&bytes[4..8], b"ftyp");
+            assert_eq!(h264_dimensions(&bytes), Some(size), "{options:?}");
+            assert!(bytes.windows(4).any(|w| w == b"mp4a"), "the sound is AAC");
+            assert!(!avi.exists());
         }
-        let bytes = std::fs::read(&mp4).unwrap();
-        assert_eq!(&bytes[4..8], b"ftyp");
-        assert_eq!(
-            h264_dimensions(&bytes),
-            Some((2 * w as u16, 2 * h as u16)),
-            "H.264 at twice the captured size"
-        );
-        assert!(bytes.windows(4).any(|w| w == b"mp4a"), "the sound is AAC");
-        assert!(!avi.exists());
     }
 }

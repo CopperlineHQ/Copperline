@@ -69,15 +69,13 @@ impl Picture {
     }
 }
 
-/// The frame size a recording keeps throughout: the picture on show when
-/// it starts. An RTG board's frame is recorded at the board's resolution,
-/// one file pixel per board pixel, since any resample of a desktop's 1-pixel
-/// text strokes duplicates some rows and columns and drops others.
-fn recording_canvas(chipset_rows: usize, rtg: Option<(u32, u32)>) -> (usize, usize) {
-    match rtg {
-        Some((width, rows)) if width > 0 && rows > 0 => (width as usize, rows as usize),
-        _ => (FB_WIDTH, chipset_rows),
-    }
+/// The frame size a recording keeps throughout when it starts on an RTG
+/// screen: the board's resolution, one file pixel per board pixel, since
+/// any resample of a desktop's 1-pixel text strokes duplicates some rows
+/// and columns and drops others. `None` records the chipset canvas.
+fn rtg_canvas(rtg: Option<(u32, u32)>) -> Option<(usize, usize)> {
+    rtg.filter(|&(width, rows)| width > 0 && rows > 0)
+        .map(|(width, rows)| (width as usize, rows as usize))
 }
 
 /// Fit a `width` x `rows` picture whole onto `canvas` in `out`: one scale
@@ -122,6 +120,8 @@ pub(super) struct Recording {
     writer: JoinHandle<Result<VideoRecorder>>,
     generation: Option<u64>,
     last_emulated_frame: Option<u64>,
+    /// Whether the canvas is an RTG board's native frame.
+    native: bool,
     pub(super) failed: bool,
 }
 
@@ -142,7 +142,8 @@ impl Recording {
         rtg: Option<(u32, u32)>,
         mut encode: impl FnMut(&mut VideoRecorder, &[u32]) -> Result<()> + Send + 'static,
     ) -> Result<Self> {
-        let canvas = recording_canvas(chipset_rows, rtg);
+        let native = rtg_canvas(rtg);
+        let canvas = native.unwrap_or((FB_WIDTH, chipset_rows));
         let mut recorder = VideoRecorder::create(path, canvas.0, canvas.1)?;
         let (sender, receiver) = sync_channel::<Frame>(2);
         let writer = Builder::new()
@@ -165,12 +166,19 @@ impl Recording {
             writer,
             generation: None,
             last_emulated_frame: None,
+            native: native.is_some(),
             failed: false,
         })
     }
 
     pub(super) fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// Whether this recording's frames are an RTG board's native pixels
+    /// (it started on an RTG screen) rather than the chipset canvas.
+    pub(super) fn native(&self) -> bool {
+        self.native
     }
 
     pub(super) fn begin_frame(&mut self, frame: u64) -> bool {
@@ -263,15 +271,15 @@ mod tests {
     fn rtg_recording_keeps_the_boards_native_pixels() {
         // 640x480 on the chipset canvas would repeat every ninth row and
         // column of the board's frame; its own canvas keeps each one once.
-        let canvas = recording_canvas(537, Some((640, 480)));
+        let canvas = rtg_canvas(Some((640, 480))).unwrap();
         assert_eq!(canvas, (640, 480));
         let picture = rtg(640, 480);
         let Picture::Rtg { pixels, .. } = &picture else {
             unreachable!()
         };
         assert_eq!(&render(&picture, 537, canvas), pixels.as_slice());
-        assert_eq!(recording_canvas(537, None), (FB_WIDTH, 537));
-        assert_eq!(recording_canvas(537, Some((0, 480))), (FB_WIDTH, 537));
+        assert_eq!(rtg_canvas(None), None);
+        assert_eq!(rtg_canvas(Some((0, 480))), None);
     }
 
     #[test]
