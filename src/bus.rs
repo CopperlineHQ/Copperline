@@ -333,6 +333,28 @@ const SPRITE_DMA_SLOT1_HPOS: [u32; 8] = [0x15, 0x19, 0x1D, 0x21, 0x25, 0x29, 0x2
 const VIDEO_FETCH_TIMING_SAMPLE_RATE: u128 = 128;
 const VIDEO_COLLISION_TIMING_SAMPLE_RATE: u128 = 16;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Bpl1DatCapture {
+    /// This row has no narrow DMA timing capture.
+    #[default]
+    Untracked,
+    /// Other bitplanes have fetched and BPL1DAT has yet to load.
+    Pending,
+    Loaded {
+        hpos: u16,
+        word_idx: u16,
+    },
+}
+
+impl Bpl1DatCapture {
+    pub(crate) fn load(self) -> Option<(u16, u16)> {
+        match self {
+            Self::Loaded { hpos, word_idx } => Some((hpos, word_idx)),
+            Self::Untracked | Self::Pending => None,
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CapturedBitplaneRow {
     pub nplanes: usize,
@@ -343,6 +365,9 @@ pub struct CapturedBitplaneRow {
     /// stops draining to the hardware stop, late starts). None when the
     /// register-derived geometry already matches (and for wide-FMODE rows).
     pub fetch_origin_cck: Option<u16>,
+    /// First narrow DMA load of BPL1DAT, if the row has reached it.
+    #[serde(default)]
+    pub first_bpl1dat: Bpl1DatCapture,
 }
 
 impl Clone for CapturedBitplaneRow {
@@ -352,6 +377,7 @@ impl Clone for CapturedBitplaneRow {
             words_per_row: self.words_per_row,
             planes: self.planes.clone(),
             fetch_origin_cck: self.fetch_origin_cck,
+            first_bpl1dat: self.first_bpl1dat,
         }
     }
 
@@ -365,6 +391,7 @@ impl Clone for CapturedBitplaneRow {
             plane.clone_from(from);
         }
         self.fetch_origin_cck = source.fetch_origin_cck;
+        self.first_bpl1dat = source.first_bpl1dat;
     }
 }
 
@@ -13172,7 +13199,7 @@ fn live_bitplane_collision_bits_in_range(
     x_start: i32,
     x_stop: i32,
 ) -> u16 {
-    if row.nplanes < 2 {
+    if row.nplanes < 2 || row.first_bpl1dat == Bpl1DatCapture::Pending {
         return 0;
     }
 
@@ -13184,31 +13211,23 @@ fn live_bitplane_collision_bits_in_range(
 
     for x in x_start..x_stop {
         let control = control_replay.control_for_x(x);
-        let collision_x = if !live_collision_aga_decode(control.agnus_revision)
-            && !bitplane_hires(control.bplcon0)
-            && !bitplane_shres(control.bplcon0)
-        {
-            row.fetch_origin_cck.map(|origin| {
-                // BPL1's transfer is the last slot of the eight-CCK lores
-                // fetch unit. A500 isolated first/last-bit gates place
-                // the live lores stream two CCK after that transfer.
-                // Its startup is independent of DIW and render placement.
-                let data_hpos = u32::from(origin) + 7 + 2;
-                data_hpos as i32 * 4 - RENDER_DIW_HSTART_FB0 * 2
-            })
-        } else {
-            None
-        };
+        let classic_lores =
+            !control.aga() && !bitplane_hires(control.bplcon0) && !bitplane_shres(control.bplcon0);
         let (window_start, window_stop) =
             live_display_window_x(control.diwstrt, control.diwstop, control.diwhigh);
         if x < window_start || (window_stop > window_start && x >= window_stop) {
             continue;
         }
-        let collision = if let Some(data_x) = collision_x {
-            // The first BPL1 trigger enables comparison one lores pixel
-            // before copied data reaches the shifters. Before that trigger
-            // there is no comparison, even with DIW already open.
-            if x < data_x - 2 {
+        let dma_data_x = row
+            .fetch_origin_cck
+            .filter(|_| classic_lores)
+            .map(|origin| live_lores_dma_word_x(origin + 7));
+        let collision = if let Some(data_x) = dma_data_x {
+            let first_word_x = row
+                .first_bpl1dat
+                .load()
+                .map_or(data_x, |(hpos, _)| live_lores_dma_word_x(hpos));
+            if x < first_word_x - 2 {
                 continue;
             }
             live_dma_playfield_collision_pixel_at(row, control, x - data_x)
@@ -13235,6 +13254,12 @@ fn live_bitplane_collision_bits_in_range(
         }
     }
     0
+}
+
+/// The A500's lores samples reach the shifters two colour clocks after
+/// the BPL1DAT transfer. Comparison starts one lores pixel earlier.
+fn live_lores_dma_word_x(hpos: u16) -> i32 {
+    (i32::from(hpos) + 2) * 4 - RENDER_DIW_HSTART_FB0 * 2
 }
 
 // Classic lores DMA data before the first shifted sample is zero, rather
@@ -13978,7 +14003,20 @@ fn live_playfield_collision_halves(
     control: LiveCollisionControl,
     framebuffer_x: i32,
 ) -> Option<[LivePlayfieldCollisionPixel; 2]> {
+    if row.first_bpl1dat == Bpl1DatCapture::Pending {
+        return None;
+    }
     if !control.aga() {
+        if !bitplane_hires(control.bplcon0) && !bitplane_shres(control.bplcon0) {
+            if let (Some(origin), Some((hpos, 1..))) =
+                (row.fetch_origin_cck, row.first_bpl1dat.load())
+            {
+                return (framebuffer_x >= live_lores_dma_word_x(hpos) - 2).then(|| {
+                    let relative_x = framebuffer_x - live_lores_dma_word_x(origin + 7);
+                    [live_dma_playfield_collision_pixel_at(row, control, relative_x); 2]
+                });
+            }
+        }
         return live_bitplane_collision_pixel_at(
             row,
             control.agnus_revision,

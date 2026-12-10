@@ -87,14 +87,14 @@ pub struct DdfFetch {
     pub cck: u16,
     /// 0-based plane index.
     pub plane: u8,
-    /// Fetch-unit ordinal within the line's run(s): which 8-cck unit this
-    /// slot belongs to, counting units the sequencer actually ran. Word
-    /// addressing is unit-based on the hardware, so a plane enabled
-    /// mid-line keeps fetching at its unit's word position.
+    /// Fetch-unit ordinal across all of the line's runs.
     pub unit_ord: u16,
-    /// Unit offset of the slot (0..7), for sub-unit word placement in
-    /// hires/SHRES units.
+    /// Offset of the transfer within its eight-colour-clock fetch unit.
     pub counter: u8,
+    /// Row word position, accumulated using the resolution at each slot.
+    pub word_idx: u16,
+    /// Start of the first run that supplies data, including its empty slots.
+    pub origin_cck: u16,
     /// This is the plane's fetch in the final unit: the plane's modulo is
     /// added after the word (BPLxMOD).
     pub apply_modulo: bool,
@@ -109,15 +109,14 @@ fn plane_count(bplcon0: u16, aga: bool) -> u8 {
 /// Per-unit fetch layout: `slots[counter]` = Some(plane) when a DMA slot for
 /// that plane sits at unit offset `counter` (0..7 colour clocks; hires
 /// fetches two words per unit per plane; SHRES four).
-fn unit_slot(bplcon0: u16, aga: bool, counter: u8) -> Option<u8> {
-    let planes = plane_count(bplcon0, aga);
+fn unit_slot(planes: u8, word_ccks: u8, counter: u8) -> Option<u8> {
     let has = |p: u8| -> Option<u8> { (planes >= p).then_some(p - 1) };
-    if crate::chipset::agnus::bitplane_shres(bplcon0) {
+    if word_ccks == 2 {
         match counter & 1 {
             0 => has(2),
             _ => has(1),
         }
-    } else if crate::chipset::agnus::bitplane_hires(bplcon0) {
+    } else if word_ccks == 4 {
         match counter & 3 {
             0 => has(4),
             1 => has(2),
@@ -146,20 +145,6 @@ fn unit_slot(bplcon0: u16, aga: bool, counter: u8) -> Option<u8> {
             7 => has(1),
             _ => None,
         }
-    }
-}
-
-/// Whether a fetch at unit offset `counter` in the final unit is the plane's
-/// last of that unit (modulo applies). Lores planes fetch once per unit
-/// (always last); hires planes fetch twice (second half is last); SHRES four
-/// times (last quarter).
-fn modulo_slot(bplcon0: u16, counter: u8) -> bool {
-    if crate::chipset::agnus::bitplane_shres(bplcon0) {
-        counter >= 6
-    } else if crate::chipset::agnus::bitplane_hires(bplcon0) {
-        counter >= 4
-    } else {
-        true
     }
 }
 
@@ -313,6 +298,14 @@ fn process_signal_ecs(bits: u32, state: &mut DdfState) {
     }
 }
 
+#[derive(Default)]
+struct LineWords {
+    origin_cck: Option<u16>,
+    index: u16,
+    has_fetch: bool,
+    unit_ord: Option<u16>,
+}
+
 /// Emulate the fetch logic for colour clocks `[start, stop)`, appending
 /// produced DMA slots. Transcribed from vAmiga's
 /// `Sequencer::computeBplEvents`.
@@ -322,9 +315,17 @@ fn walk_span(
     start: u16,
     stop: u16,
     state: &mut DdfState,
-    unit_ord: &mut Option<u16>,
+    words: &mut LineWords,
     emit: &mut impl FnMut(DdfFetch),
 ) {
+    let planes = plane_count(state.bplcon0, aga);
+    let word_ccks = if crate::chipset::agnus::bitplane_shres(state.bplcon0) {
+        2
+    } else if crate::chipset::agnus::bitplane_hires(state.bplcon0) {
+        4
+    } else {
+        8
+    };
     for j in start..stop {
         let counter = (state.cnt << 1) | (j & 1) as u8;
 
@@ -342,28 +343,43 @@ fn walk_span(
                 state.last_fu = true;
             }
             if state.bprun {
-                *unit_ord = Some(match *unit_ord {
-                    Some(ord) => ord.saturating_add(1),
-                    None => 0,
-                });
+                words.unit_ord = Some(words.unit_ord.map_or(0, |ord| ord + 1));
             }
         }
 
         if state.bprun {
-            if let Some(plane) = unit_slot(state.bplcon0, aga, counter) {
+            let origin_cck = *words.origin_cck.get_or_insert_with(|| {
+                words.index = u16::from(counter / word_ccks);
+                j.saturating_sub(u16::from(counter))
+            });
+            if let Some(plane) = unit_slot(planes, word_ccks, counter) {
+                words.has_fetch = true;
                 emit(DdfFetch {
                     cck: j,
                     plane,
-                    unit_ord: unit_ord.unwrap_or(0),
+                    unit_ord: words.unit_ord.unwrap_or(0),
                     counter,
-                    apply_modulo: state.last_fu && modulo_slot(state.bplcon0, counter),
+                    word_idx: words.index,
+                    origin_cck,
+                    // Only the last word interval in the final eight-clock unit
+                    // applies the plane's modulo.
+                    apply_modulo: state.last_fu && counter >= 8 - word_ccks,
                 });
+            }
+            // Unfetched word intervals still occupy positions in the run.
+            if counter & (word_ccks - 1) == word_ccks - 1 {
+                words.index += 1;
             }
             if j & 1 == 1 {
                 state.cnt = (state.cnt + 1) & 3;
             }
         } else {
             state.cnt = 0;
+            // If this run never supplied data, the next run starts with its
+            // own origin and word indices. The gap is outside both runs.
+            if !words.has_fetch {
+                words.origin_cck = None;
+            }
         }
     }
 }
@@ -442,9 +458,9 @@ pub fn walk_line_into(
     mut emit: impl FnMut(DdfFetch),
 ) {
     let mut cycle = 0u16;
-    let mut unit_ord: Option<u16> = None;
+    let mut words = LineWords::default();
     for signal in signals {
-        walk_span(aga, ecs, cycle, signal.cck, state, &mut unit_ord, &mut emit);
+        walk_span(aga, ecs, cycle, signal.cck, state, &mut words, &mut emit);
         process_signal(ecs, signal, state);
         if signal.bits & sig::DONE != 0 {
             break;

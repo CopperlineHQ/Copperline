@@ -58,6 +58,7 @@ fn a500_copper_gates_pin_match_delay_startup_and_first_last_bits() {
             nplanes: 2,
             words_per_row: words,
             fetch_origin_cck: Some(bus.denise.ddfstrt),
+            first_bpl1dat: Default::default(),
             planes: std::array::from_fn(|plane| vec![if plane < 2 { word } else { 0 }; words]),
         };
         assert_eq!(
@@ -124,6 +125,7 @@ fn a500_paired_single_dual_pf_pf_uses_match_masks_including_zero_pixels() {
             nplanes: 2,
             words_per_row: 2,
             fetch_origin_cck: None,
+            first_bpl1dat: Default::default(),
             planes: std::array::from_fn(|plane| {
                 if plane < 2 {
                     vec![0, if pixel & (1 << plane) != 0 { 0xffff } else { 0 }]

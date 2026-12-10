@@ -1708,10 +1708,14 @@ impl Bus {
                     words_per_row: 0,
                     planes: std::array::from_fn(|_| Vec::new()),
                     fetch_origin_cck: None,
+                    first_bpl1dat: Bpl1DatCapture::Untracked,
                 });
             row.nplanes = display_planes;
             row.words_per_row = words_per_row;
             row.fetch_origin_cck = None;
+            row.first_bpl1dat = old_row
+                .as_ref()
+                .map_or(Bpl1DatCapture::Untracked, |row| row.first_bpl1dat);
             for plane in &mut row.planes {
                 plane.resize(words_per_row, 0);
                 plane.fill(0);
