@@ -1329,6 +1329,15 @@ finalizes the file. A red REC badge sits in the display's top-right corner
 while a recording runs. Like the screenshot overlay, the badge, status
 bar, and menus are never part of the captured video.
 
+If the name is taken, Copperline adds a number such as `-1` before the
+extension. You can start another recording while a previous MP4 is being
+encoded. The same naming rule applies to automatic Toaster recordings.
+
+Both formats use a single AVI during capture. If the next frame or its
+audio would bring the file to 4 GiB, Copperline stops and saves the AVI
+through the last complete frame. For MP4 captures, look for the
+`.recording.avi` file. Start another recording to continue.
+
 The file is an AVI with lossless ZMBV video (the DOSBox capture codec:
 zlib-compressed keyframes plus frame deltas, which keeps typical Amiga
 output to a few MB per minute) and uncompressed 16-bit stereo PCM audio

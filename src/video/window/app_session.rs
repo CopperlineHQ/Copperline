@@ -1561,31 +1561,27 @@ impl App {
                 no_ffmpeg = true;
             }
         }
-        if self.start_recording_to(path.clone()) && no_ffmpeg {
-            self.show_osd(format!(
-                "Recording {} (no ffmpeg for MP4)",
-                display_file_name(&path)
-            ));
+        if self.start_recording_to(path) && no_ffmpeg {
+            if let Some(rec) = &self.recorder {
+                self.show_osd(format!(
+                    "Recording {} (no ffmpeg for MP4)",
+                    display_file_name(rec.path())
+                ));
+            }
         }
     }
 
-    /// Start recording to `path`: as it is for an AVI, or for an MP4 (by
-    /// its name, see [`crate::recorder::mp4::is_mp4`]) into an AVI beside
-    /// it that becomes the MP4 when the recording stops. Whether it
-    /// started.
+    /// Start recording with a generated name, adding a suffix on collision.
     pub(super) fn start_recording_to(&mut self, path: PathBuf) -> bool {
-        let (capture, mp4) = if crate::recorder::mp4::is_mp4(&path) {
-            (crate::recorder::mp4::avi_beside(&path), Some(path.clone()))
-        } else {
-            (path.clone(), None)
-        };
         // The capture canvas: a recording is the aspect's own picture,
         // whatever the window is drawing (integer scaling of the tv aspect
         // draws from a square canvas the recording never sees), or the RTG
         // board's native frame when one is on show.
         let rows = crate::video::capture_height();
-        let started = match recording::Recording::create(&capture, rows, self.rtg_present_dims) {
-            Ok(rec) => {
+        let started = match recording::Recording::create(&path, rows, self.rtg_present_dims) {
+            Ok((rec, mp4)) => {
+                let capture = rec.path();
+                let path = mp4.as_deref().unwrap_or(capture);
                 // The Paula tap collects the mixed stereo output from this
                 // point on. Each submitted render takes its own interval.
                 self.emu.bus_mut().paula.set_audio_capture_enabled(true);
@@ -1598,7 +1594,7 @@ impl App {
                 } else {
                     info!("recording video+audio to {}", path.display());
                 }
-                self.show_osd(format!("Recording {}", display_file_name(&path)));
+                self.show_osd(format!("Recording {}", display_file_name(path)));
                 self.recorder = Some(rec);
                 self.recording_mp4 = mp4;
                 true
@@ -1640,6 +1636,13 @@ impl App {
         let avi = rec.path().to_path_buf();
         let seconds = match rec.finish(&samples) {
             Ok(seconds) => seconds,
+            Err(e) if e.is::<crate::recorder::AviSizeLimit>() => {
+                warn!("{e}; kept {}", avi.display());
+                return Some(format!(
+                    "AVI limit (4 GiB), kept {}",
+                    display_file_name(&avi)
+                ));
+            }
             Err(e) => {
                 warn!("recording save failed ({}): {e:#}", avi.display());
                 return Some("Recording save failed (see log)".into());

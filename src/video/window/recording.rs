@@ -132,7 +132,7 @@ impl Recording {
         path: &Path,
         chipset_rows: usize,
         rtg: Option<(u32, u32)>,
-    ) -> Result<Self> {
+    ) -> Result<(Self, Option<PathBuf>)> {
         Self::create_with_encoder(path, chipset_rows, rtg, VideoRecorder::push_frame)
     }
 
@@ -141,10 +141,11 @@ impl Recording {
         chipset_rows: usize,
         rtg: Option<(u32, u32)>,
         mut encode: impl FnMut(&mut VideoRecorder, &[u32]) -> Result<()> + Send + 'static,
-    ) -> Result<Self> {
+    ) -> Result<(Self, Option<PathBuf>)> {
         let native = rtg_canvas(rtg);
         let canvas = native.unwrap_or((FB_WIDTH, chipset_rows));
-        let mut recorder = VideoRecorder::create(path, canvas.0, canvas.1)?;
+        let (mut recorder, mp4) = VideoRecorder::create_auto(path, canvas.0, canvas.1)?;
+        let capture = recorder.path().to_owned();
         let (sender, receiver) = sync_channel::<Frame>(2);
         let writer = Builder::new()
             .name("copperline-recorder".into())
@@ -160,15 +161,18 @@ impl Recording {
                 }
                 Ok(recorder)
             })?;
-        Ok(Self {
-            path: path.to_owned(),
-            sender,
-            writer,
-            generation: None,
-            last_emulated_frame: None,
-            native: native.is_some(),
-            failed: false,
-        })
+        Ok((
+            Self {
+                path: capture,
+                sender,
+                writer,
+                generation: None,
+                last_emulated_frame: None,
+                native: native.is_some(),
+                failed: false,
+            },
+            mp4,
+        ))
     }
 
     pub(super) fn path(&self) -> &Path {
@@ -232,7 +236,8 @@ mod tests {
                 // Exercise the real ZMBV frame-size error on the second frame.
                 avi.push_frame(if calls == 2 { &[] } else { pixels })
             })
-            .unwrap(),
+            .unwrap()
+            .0,
         );
 
         // Sending past the bounded queue guarantees the producer observes

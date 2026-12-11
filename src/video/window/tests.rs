@@ -8536,6 +8536,53 @@ fn wait_for_mp4_saves(app: &mut super::App) {
     }
 }
 
+#[test]
+fn restarting_a_recording_with_the_same_name_preserves_both_takes() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = test_app();
+    let path = dir.path().join("take.avi");
+    for frames in [3, 1] {
+        assert!(app.start_recording_to(path.clone()));
+        for _ in 0..frames {
+            app.record_presented_picture(vec![(0., 0.); 882]);
+        }
+        app.stop_recording();
+    }
+    for (file, count) in [("take.avi", 3), ("take-1.avi", 1)] {
+        let data = std::fs::read(dir.path().join(file)).unwrap();
+        assert_eq!(u32::from_le_bytes(data[48..52].try_into().unwrap()), count);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn pending_mp4_conversion_cannot_remove_the_next_recording() {
+    if crate::envcfg::var_os("COPPERLINE_FFMPEG").is_some() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = test_app();
+    app.ffmpeg_path = Some(crate::recorder::mp4::fake_ffmpeg(
+        dir.path(),
+        "for last; do :; done; echo mp4 > \"$last\"",
+    ));
+    let path = dir.path().join("take.mp4");
+    assert!(app.start_recording_to(path.clone()));
+    app.record_presented_picture(vec![(0., 0.); 882]);
+    app.stop_recording();
+    assert_eq!(app.mp4_saves.len(), 1);
+    assert!(app.start_recording_to(path.clone()));
+    let next = dir.path().join("take-1.mp4");
+    assert_eq!(app.recording_mp4.as_ref(), Some(&next));
+    wait_for_mp4_saves(&mut app);
+    assert!(path.is_file());
+    assert!(crate::recorder::mp4::avi_beside(&next).is_file());
+    app.record_presented_picture(vec![(0., 0.); 882]);
+    app.stop_recording();
+    wait_for_mp4_saves(&mut app);
+    assert!(next.is_file());
+}
+
 /// An MP4 recording is captured into an AVI beside it, and on Stop the
 /// host's ffmpeg makes the MP4 from it in the background: H.264 at twice
 /// the captured picture (even rows, as 4:2:0 needs, from the TV aspect's

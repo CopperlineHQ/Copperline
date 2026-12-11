@@ -641,7 +641,11 @@ impl CardOutput {
                 };
                 rec.push_audio(&samples);
                 if let Err(e) = rec.push_frame(pixels) {
-                    log::warn!("{} recording stopped: {e:#}", self.name);
+                    log::warn!(
+                        "{} recording stopped ({}): {e:#}",
+                        self.name,
+                        rec.path().display()
+                    );
                     let _ = rec.finish();
                     *recorder = None;
                 }
@@ -689,6 +693,15 @@ impl CardOutput {
     /// is, or for an `.mp4` an AVI beside it that becomes the MP4 when
     /// the recording stops.
     pub fn start_recording(&self, path: &std::path::Path) -> anyhow::Result<()> {
+        self.start_recording_at(path, false).map(drop)
+    }
+
+    fn start_recording_at(
+        &self,
+        path: &std::path::Path,
+        auto: bool,
+    ) -> anyhow::Result<std::path::PathBuf> {
+        use crate::recorder::{mp4, VideoRecorder};
         let mut st = self.state();
         if st.width == 0 || st.height == 0 {
             anyhow::bail!("{} has not produced a frame yet", self.name);
@@ -696,20 +709,21 @@ impl CardOutput {
         if let Some(mut old) = st.recorder.take() {
             let _ = old.finish();
         }
-        let (avi, mp4) = if crate::recorder::mp4::is_mp4(path) {
+        let (rec, mp4) = if auto {
+            VideoRecorder::create_auto(path, st.width, st.height)?
+        } else if mp4::is_mp4(path) {
             (
-                crate::recorder::mp4::avi_beside(path),
-                Some(path.to_path_buf()),
+                VideoRecorder::create(&mp4::avi_beside(path), st.width, st.height)?,
+                Some(path.to_owned()),
             )
         } else {
-            (path.to_path_buf(), None)
+            (VideoRecorder::create(path, st.width, st.height)?, None)
         };
-        st.recorder = Some(crate::recorder::VideoRecorder::create(
-            &avi, st.width, st.height,
-        )?);
+        let target = mp4.as_deref().unwrap_or(rec.path()).to_owned();
+        st.recorder = Some(rec);
         st.mp4 = mp4;
         st.audio_carry = 0.0;
-        Ok(())
+        Ok(target)
     }
 
     /// Start recording into a new, time-stamped file in the output's
@@ -725,8 +739,7 @@ impl CardOutput {
             Some(dir) => dir.join(name),
             None => crate::paths::recording_file().with_file_name(name),
         };
-        self.start_recording(&path)?;
-        Ok(path)
+        self.start_recording_at(&path, true)
     }
 
     /// Stop recording; the finished file's path. An MP4 is made from the
@@ -854,6 +867,22 @@ mod tests {
         // The setting is kept for the next run.
         let again = CardOutput::new("Program", 4.0 / 3.0, Some(dir.path().join("Output")));
         assert_eq!(again.record_settings().format, RecordFormat::Avi);
+    }
+
+    #[test]
+    fn card_output_skips_completed_and_in_progress_mp4_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = CardOutput::new("Program", 4.0 / 3.0, Some(dir.path().to_owned()));
+        out.publish(16, 12, &[0; 16 * 12], 0.02, None);
+        let previous = dir.path().join("Program.mp4");
+        let pending = dir.path().join("Program-1.recording.avi");
+        std::fs::write(&previous, b"previous").unwrap();
+        std::fs::write(&pending, b"pending").unwrap();
+        let next = out.start_recording_at(&previous, true).unwrap();
+        assert_eq!(next, dir.path().join("Program-2.mp4"));
+        assert_eq!(out.recording_path(), Some(next));
+        assert_eq!(std::fs::read(previous).unwrap(), b"previous");
+        assert_eq!(std::fs::read(pending).unwrap(), b"pending");
     }
 
     #[test]
