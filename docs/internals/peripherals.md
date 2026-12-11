@@ -1611,7 +1611,10 @@ same emulated timeline as an image of it.
 
 A disc is identified by its table of contents and, where it has a data
 track, a hash of that track's volume descriptor (sector 16), read as it
-goes in; audio is never hashed, since a second read of it need not match.
+goes in. The drive retries the descriptor read once. If both attempts
+fail, the current mount remains usable, but reopening a data disc without
+its original hash fails. Discs with only audio tracks can reopen by
+layout alone because a second read of their audio need not match.
 Ejecting the emulated disc (`CdImage::release_host_drive`, from
 `ScsiCdRom::eject`; Akiko and the CDTV drop the image) closes the drive and
 empties the cache, so the host can eject the real disc. The drive is also

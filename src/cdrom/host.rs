@@ -610,11 +610,11 @@ fn fetch_ahead(shared: &Shared, name: &str) {
 /// need not give the same bytes.
 fn fingerprint(device: &mut dyn CdDevice, toc: &Toc, extents: &[Extent]) -> Option<String> {
     let track = toc.tracks.iter().find(|t| t.data)?;
-    let sector = track.start + 16;
+    let sector = track.start.checked_add(16)?;
     let extent = extents
         .iter()
-        .find(|e| sector >= e.start && sector < e.end)?;
-    if extent.area == Area::Audio {
+        .find(|e| track.start >= e.start && track.start < e.end)?;
+    if extent.area == Area::Audio || sector >= extent.end {
         return None;
     }
     let span = Span {
@@ -623,6 +623,7 @@ fn fingerprint(device: &mut dyn CdDevice, toc: &Toc, extents: &[Extent]) -> Opti
         count: 1,
     };
     read_span(device, span)
+        .or_else(|_| read_span(device, span))
         .ok()
         .map(|data| crate::hash::sha256_hex(&data))
 }
@@ -807,6 +808,9 @@ impl HostCd {
             })
             .collect();
         let fingerprint = fingerprint(&mut *device, &toc, &extents);
+        if fingerprint.is_none() && toc.tracks.iter().any(|t| t.data) {
+            log::warn!("cd: {name}: cannot read the volume descriptor; automatic reopen disabled");
+        }
         let cd = Self::assemble(
             name,
             toc,
@@ -886,6 +890,13 @@ impl HostCd {
         slot: &'a mut Option<Box<dyn CdDevice>>,
     ) -> Result<&'a mut Box<dyn CdDevice>> {
         if slot.is_none() {
+            // A damaged data disc can still serve its readable sectors while
+            // mounted. Once released, its layout alone cannot prove identity.
+            ensure!(
+                self.fingerprint.is_some() || !self.toc.tracks.iter().any(|t| t.data),
+                "{}: missing data disc fingerprint; insert the disc again",
+                self.name
+            );
             let mut device = (self.opener)()?;
             let toc = device
                 .read_toc()
@@ -1433,6 +1444,47 @@ mod tests {
         lock(&disc).0.leadout = 90;
         let error = cd.read_payload(3, &mut data).unwrap_err();
         assert!(format!("{error:#}").contains("not the one the machine has"));
+    }
+
+    #[test]
+    fn unreadable_descriptor_keeps_the_mount_but_prevents_reopen_and_restore() {
+        let (mut fake, reads) = drive(mixed_toc());
+        fake.bad_sector = Some(16);
+        let other = Arc::new(Mutex::new((mixed_toc(), 0x55u8)));
+        let (mut cd, tracks, total) =
+            HostCd::with_device("fake", Box::new(fake), reopening(&other), false).unwrap();
+        assert_eq!(reads.load(Ordering::SeqCst), 2, "retry the descriptor");
+        assert!(cd.fingerprint().is_none());
+        let mut data = [0u8; DATA_SECTOR_BYTES];
+        cd.read_payload(3, &mut data).unwrap();
+        assert_eq!(&data[..2], &[3, 0x10]);
+        cd.release();
+        assert!(cd.read_payload(3, &mut data).is_err());
+        assert!(HostCd::restore_with(
+            "fake",
+            cd.toc().clone(),
+            None,
+            &tracks,
+            total,
+            false,
+            reopening(&other),
+            false
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn audio_only_disc_can_reopen_by_layout() {
+        let mut toc = mixed_toc();
+        toc.tracks[0].data = false;
+        let (fake, reads) = drive(toc.clone());
+        let same = Arc::new(Mutex::new((toc, 0u8)));
+        let (mut cd, _, _) =
+            HostCd::with_device("fake", Box::new(fake), reopening(&same), false).unwrap();
+        assert!(cd.fingerprint().is_none());
+        assert_eq!(reads.load(Ordering::SeqCst), 0);
+        cd.release();
+        cd.read_payload(3, &mut [0u8; RAW_SECTOR_BYTES]).unwrap();
     }
 
     #[test]

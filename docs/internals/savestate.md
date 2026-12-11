@@ -242,8 +242,9 @@ files during deserialization. Missing or moved images cause a load-time error:
   on load it reopens the drive and fails unless the disc in it has the
   recorded table of contents and volume-descriptor fingerprint, except for
   a drive the machine had let go (`released`: its emulated tray open),
-  which is opened and checked only when the guest reads it again. All three
-  reopen media read-only.
+  which is opened and checked only when the guest reads it again. A
+  missing fingerprint prevents a data disc from reopening. Audio-only
+  discs are checked by track layout. All three reopen media read-only.
 - A SCSI tape drive (`src/scsi/tape.rs`) serializes as `TapeState { path,
   cartridge, names, write_protected, capacity, loaded, block_len,
   last_block_len, file, offset, buffered_mode, sense }`. On load it reopens

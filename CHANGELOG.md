@@ -98,6 +98,9 @@ for the earlier release notes.
 
 - **Insert and reset** checks every floppy in the drop before resetting.
   A failed insertion leaves the previous swap playlist intact.
+- Copperline refuses to reopen a host data CD it could not identify on
+  insertion. This prevents a different disc with the same track layout
+  from being used after eject or on save-state load.
 
 - Copperline opens its window on OpenGL backends that lack alternate texture
   view formats. Previously, the Windows OpenGL fallback could leave a blank

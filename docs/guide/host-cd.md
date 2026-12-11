@@ -117,8 +117,12 @@ back on Windows and Linux. Copperline notices on the guest's next reads,
 forgets everything it had read from the old disc, and fails the reads until
 the new disc is put in from **CD Drive**. Putting the old disc back makes
 it readable again. Two discs with the same tracks, such as two releases of
-the same data disc, are told apart by their volume descriptors, so a
-different disc is never read as if it were the one the machine has.
+the same data disc, are told apart by their volume descriptors.
+If Copperline cannot read the descriptor when you insert a data disc,
+you can still use its readable sectors while the drive stays open.
+Copperline cannot verify that disc after eject or when loading a save
+state. Insert it again from **CD Drive** for a new session. Audio-only
+discs are matched by their track layout.
 
 ## Permissions
 
