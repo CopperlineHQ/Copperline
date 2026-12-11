@@ -11735,6 +11735,26 @@ fn whdload_package_dropped_on_running_machine_reports_stage_failure() {
 }
 
 #[test]
+fn reset_drop_routes_whdload_before_checking_floppy_swaps() {
+    let mut app = test_app();
+    app.handle_dropped_files_at(
+        vec![
+            "/no/such/game.lha".into(),
+            "one.adf".into(),
+            "missing.adf".into(),
+        ],
+        DropTarget::InsertAndReset,
+    );
+    assert!(app
+        .osd
+        .as_ref()
+        .unwrap()
+        .text
+        .starts_with("WHDLoad failed:"));
+    assert!(!app.emu.bus().floppy.disk_inserted(0));
+}
+
+#[test]
 fn dropped_files_coalesce_across_events() {
     let mut app = test_app();
     // One DroppedFile event per file lands in the pending list; the batch
@@ -11932,6 +11952,39 @@ fn reset_zone_rejects_a_bad_floppy_anywhere_without_replacing_the_playlist() {
     assert_eq!(
         app.emu.bus().floppy.inserted_disk_name(0).unwrap(),
         "first.adf"
+    );
+}
+
+#[test]
+fn bad_first_floppy_does_not_mount_a_cd_from_the_same_reset_drop() {
+    let dir = tempfile::tempdir().unwrap();
+    let bad = dir.path().join("bad.adf");
+    let iso = dir.path().join("new.iso");
+    std::fs::write(&bad, b"bad").unwrap();
+    std::fs::write(&iso, vec![0; 32 * crate::cdrom::DATA_SECTOR_BYTES]).unwrap();
+    let mut app = test_app();
+    app.emu.bus_mut().akiko = Some(crate::akiko::Akiko::new());
+    assert!(crate::cdrom::CdImage::load(&iso).is_ok());
+    app.handle_dropped_files_at(vec![iso, bad], DropTarget::InsertAndReset);
+    assert!(!app.emu.bus().cd_disc_inserted());
+}
+
+#[test]
+fn failed_swap_retries_the_same_playlist_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = dir.path().join("first.adf");
+    let next = dir.path().join("next.adf");
+    std::fs::write(&first, vec![0; crate::floppy::ADF_SIZE]).unwrap();
+    let mut app = test_app();
+    assert!(app.insert_disk_playlist(0, vec![first, next.clone()]));
+    app.cycle_disk();
+    assert_eq!(app.disk_playlist_index[0], 0);
+    std::fs::write(&next, vec![0; crate::floppy::ADF_SIZE]).unwrap();
+    app.cycle_disk();
+    assert_eq!(app.disk_playlist_index[0], 1);
+    assert_eq!(
+        app.emu.bus().floppy.inserted_disk_name(0).unwrap(),
+        "next.adf"
     );
 }
 
