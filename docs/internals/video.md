@@ -419,6 +419,14 @@ future compare but do not truncate that active word. A POS write that lands
 exactly on the HSTART compare boundary is on the already-started side of
 that rule.
 
+For an attached pair the renderer expands both channels into one row of
+35 ns samples. Each sample holds the even channel in bits 0-1 and the odd
+channel in bits 2-3. Overlapping segments keep the first nonzero value in
+each channel independently, in capture and replay order. This avoids
+searching the segment lists for every half pixel. The collision logic
+still sees the two channels before display gating, priority and palette
+selection.
+
 When sprite DMA was observed for the frame, captured DMA lines are the
 authoritative data source for DMA-fetched spans. Manual replay is seeded by
 beam-timed SPRx register writes, not by frame-start SPRxDATA latches alone:
