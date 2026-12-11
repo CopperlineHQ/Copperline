@@ -262,6 +262,9 @@ Windows host (add
 packaging/windows/build-zip.ps1
 ```
 
+The ZIP script uses Cargo's resolved target directory, including a
+custom `CARGO_TARGET_DIR`, for all three executables.
+
 A release's packages are built with `-Pgo` as well, which makes the build
 profile-guided (see
 [Profile-guided optimisation](#profile-guided-optimisation)). It needs Git
@@ -412,7 +415,9 @@ build one by hand on a macOS host:
 ./packaging/macos/build-dmg.sh
 ```
 
-A hand build makes both slices plain. To match the release, build each
+A hand build makes both slices plain and reads them from Cargo's resolved
+target directory, including a custom `CARGO_TARGET_DIR`.
+To match the release, build each
 slice the way the workflow's build job does
 (`tools/pgo-build.sh --target <target>` with the three `--bin` arguments;
 on Apple Silicon the x86-64 one needs Rosetta), copy each target's three

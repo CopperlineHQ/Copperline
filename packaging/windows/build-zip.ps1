@@ -89,19 +89,25 @@ if ($Pgo) {
     if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
 }
 
+# Both builds use Cargo's output directory. A separate target/ in the
+# checkout may still contain binaries from an earlier release.
+$metadata = cargo metadata --locked --no-deps --format-version 1
+if ($LASTEXITCODE -ne 0) { throw "cargo metadata failed" }
+$binDir = Join-Path ($metadata | ConvertFrom-Json).target_directory "$target\release"
+
 Write-Host "==> Staging $stageName"
 if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
 $arosDir = Join-Path $stage "aros"
 New-Item -ItemType Directory -Force -Path $arosDir | Out-Null
 
-Copy-Item "target\$target\release\copperline.exe" (Join-Path $stage "copperline.exe")
+Copy-Item -LiteralPath (Join-Path $binDir "copperline.exe") -Destination (Join-Path $stage "copperline.exe")
 # Command-line companions built by the same cargo invocation (both are
 # default-feature binaries): the control-protocol / MCP / DAP client that the
 # VS Code extension and coding agents run, and the WinUAE/Amiberry/FS-UAE
 # config converter. copperline-ctl finds the emulator next to itself, so the
 # three must stay siblings.
 foreach ($tool in @("copperline-ctl.exe", "copperline-import-uae.exe")) {
-    Copy-Item "target\$target\release\$tool" (Join-Path $stage $tool)
+    Copy-Item -LiteralPath (Join-Path $binDir $tool) -Destination (Join-Path $stage $tool)
 }
 Copy-Item "assets\egui\THIRD_PARTY_FONTS.txt" (Join-Path $stage "THIRD_PARTY_FONTS.txt")
 

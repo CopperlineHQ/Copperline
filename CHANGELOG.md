@@ -104,6 +104,8 @@ for the earlier release notes.
 - Starting another video recording in the same second preserves the
   previous take, even while its MP4 is being encoded. At the 4 GiB AVI
   limit, recording stops and keeps the last complete frame and its audio.
+- Manual macOS and Windows packages pick up the new binaries when Cargo
+  builds into a custom target directory.
 
 - Copperline opens its window on OpenGL backends that lack alternate texture
   view formats. Previously, the Windows OpenGL fallback could leave a blank

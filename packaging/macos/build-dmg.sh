@@ -90,6 +90,10 @@ if [ -n "${PREBUILT_DIR:-}" ]; then
   done
 else
   echo "==> Building release binaries (${targets[*]})"
+  # Follow Cargo's resolved directory, including CARGO_TARGET_DIR and
+  # build.target-dir. An older release may still exist under target/.
+  target_dir="$(cargo metadata --locked --no-deps --format-version 1 |
+    plutil -extract target_directory raw -o - -)"
   bin_args=()
   for name in "${binaries[@]}"; do
     bin_args+=(--bin "$name")
@@ -100,7 +104,7 @@ else
       rustup target add "$target" >/dev/null
     fi
     cargo build --release --locked --target "$target" "${bin_args[@]}"
-    slice_dirs+=("target/$target/release")
+    slice_dirs+=("$target_dir/$target/release")
   done
 fi
 
