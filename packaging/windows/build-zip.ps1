@@ -91,8 +91,21 @@ if ($Pgo) {
 
 # Both builds use Cargo's output directory. A separate target/ in the
 # checkout may still contain binaries from an earlier release.
-$metadata = cargo metadata --locked --no-deps --format-version 1
-if ($LASTEXITCODE -ne 0) { throw "cargo metadata failed" }
+# Cargo writes UTF-8 JSON even when the Windows console uses an OEM
+# code page. Decode the pipe explicitly without changing console settings.
+$info = [System.Diagnostics.ProcessStartInfo]::new("cargo", "metadata --locked --no-deps --format-version 1")
+$info.WorkingDirectory = $repoRoot
+$info.UseShellExecute = $false
+$info.RedirectStandardOutput = $true
+$info.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+$process = [System.Diagnostics.Process]::Start($info)
+try {
+    $metadata = $process.StandardOutput.ReadToEnd()
+    $process.WaitForExit()
+    if ($process.ExitCode -ne 0) { throw "cargo metadata failed" }
+} finally {
+    $process.Dispose()
+}
 $binDir = Join-Path ($metadata | ConvertFrom-Json).target_directory "$target\release"
 
 Write-Host "==> Staging $stageName"
