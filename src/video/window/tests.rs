@@ -11692,12 +11692,16 @@ fn dropped_files_coalesce_across_events() {
     let mut app = test_app();
     // One DroppedFile event per file lands in the pending list; the batch
     // is then handled as a single action.
-    app.pending_dropped_files.push(PathBuf::from("a.adf"));
-    app.pending_dropped_files.push(PathBuf::from("b.adf"));
+    let first = temp_adf("batch-a.adf");
+    let second = temp_adf("batch-b.adf");
+    app.pending_dropped_files.push(first.clone());
+    app.pending_dropped_files.push(second.clone());
     let files = std::mem::take(&mut app.pending_dropped_files);
     app.handle_dropped_files(files);
     // Single drive connected: both disks become DF0's playlist.
-    assert_eq!(app.disk_playlists[0].len(), 2);
+    assert_eq!(app.disk_playlists[0], [first.clone(), second.clone()]);
+    std::fs::remove_file(first).unwrap();
+    std::fs::remove_file(second).unwrap();
 }
 
 #[test]
@@ -11707,18 +11711,22 @@ fn native_wayland_drops_queued_together_stay_separate() {
     // Two whole drops completed before the main loop drained the receiver:
     // each is its own action, so the second replaces DF0's disk rather
     // than joining the first as one two-disk batch.
-    let dropped = |name: &str| DropEvent::Dropped {
-        files: vec![PathBuf::from(name)],
+    let first = temp_adf("wayland-a.adf");
+    let second = temp_adf("wayland-b.adf");
+    let dropped = |path: &std::path::Path| DropEvent::Dropped {
+        files: vec![path.to_owned()],
         x: 10.0,
         y: 10.0,
     };
     app.apply_wayland_drop_events(vec![
         DropEvent::Hovered { x: 10.0, y: 10.0 },
-        dropped("a.adf"),
+        dropped(&first),
         DropEvent::Hovered { x: 10.0, y: 10.0 },
-        dropped("b.adf"),
+        dropped(&second),
     ]);
-    assert_eq!(app.disk_playlists[0], vec![PathBuf::from("b.adf")]);
+    assert_eq!(app.disk_playlists[0], std::slice::from_ref(&second));
+    std::fs::remove_file(first).unwrap();
+    std::fs::remove_file(second).unwrap();
     assert!(app.pending_dropped_files.is_empty());
     assert!(!app.drop_hover);
 }
@@ -11846,6 +11854,38 @@ fn dropped_floppy_that_fails_to_load_on_the_reset_zone_does_not_reset() {
         "the running machine is left alone"
     );
     assert!(app.osd.as_ref().unwrap().text.contains("load failed"));
+}
+
+#[test]
+fn reset_zone_rejects_a_bad_floppy_anywhere_without_replacing_the_playlist() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = dir.path().join("first.adf");
+    let second = dir.path().join("second.adf");
+    let bad = dir.path().join("broken.adf");
+    for path in [&first, &second] {
+        std::fs::write(path, vec![0u8; crate::floppy::ADF_SIZE]).unwrap();
+    }
+    std::fs::write(&bad, b"bad").unwrap();
+    let mut app = test_app();
+    let original = vec![first.clone(), second];
+    app.handle_dropped_files_at(original.clone(), DropTarget::InsertAndReset);
+    app.cycle_disk();
+    app.emu.bus_mut().mem.chip_ram[0x4000] = 0x55;
+    for paths in [vec![bad.clone()], vec![first, bad]] {
+        app.handle_dropped_files_at(paths, DropTarget::InsertAndReset);
+        assert_eq!(app.emu.bus().mem.chip_ram[0x4000], 0x55);
+        assert_eq!(app.disk_playlists[0], original);
+        assert_eq!(app.disk_playlist_index[0], 1);
+        assert_eq!(
+            app.emu.bus().floppy.inserted_disk_name(0).unwrap(),
+            "second.adf"
+        );
+    }
+    app.cycle_disk();
+    assert_eq!(
+        app.emu.bus().floppy.inserted_disk_name(0).unwrap(),
+        "first.adf"
+    );
 }
 
 #[test]

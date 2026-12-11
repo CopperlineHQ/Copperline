@@ -91,10 +91,6 @@ impl App {
             return false;
         };
         let count = paths.len();
-        if self.netplay.is_none() {
-            self.disk_playlists[drive_idx] = paths.clone();
-            self.disk_playlist_index[drive_idx] = 0;
-        }
         let name = display_file_name(&path);
         if self.insert_disk_image(drive_idx, path, self.disk_write_protected[drive_idx]) {
             self.disk_playlists[drive_idx] = paths;
@@ -545,6 +541,24 @@ impl App {
                 DroppedMediaKind::Config => {
                     notice = Some("Load configurations in the machine screen");
                 }
+            }
+        }
+        // Insertion loads the first floppy. Check every later swap before
+        // replacing any media or power-cycling a running guest.
+        if target == DropTarget::InsertAndReset && floppies.len() > 1 && self.df0_takes_images() {
+            self.suspend_live_audio_for_host_io();
+            let checked = floppies[1..].iter().try_for_each(|path| {
+                crate::floppy::validate_disk_image(path, self.disk_write_protected[0])
+                    .map_err(|error| (path, error))
+            });
+            self.finish_host_io_pause();
+            if let Err((path, error)) = checked {
+                warn!(
+                    "floppy.df0 playlist load failed ({}): {error:#}",
+                    path.display()
+                );
+                self.show_osd(format!("DF0: failed to load {}", display_file_name(path)));
+                return;
             }
         }
         let mut handled = false;

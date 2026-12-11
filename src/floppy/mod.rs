@@ -261,6 +261,16 @@ const ZIP_SIGNATURE: &[u8; 4] = &[0x50, 0x4b, 0x03, 0x04];
 /// is a one-line fix rather than a format that silently cannot be picked.
 pub const IMAGE_EXTENSIONS: &[&str] = &["adf", "adz", "dms", "ipf", "scp", "gz", "zip"];
 
+/// Decode a queued image with the same loader as a drive, without inserting it.
+#[cfg(feature = "frontend")]
+pub(crate) fn validate_disk_image(path: &Path, write_protected: bool) -> Result<()> {
+    FloppyImage::load(&FloppyDriveConfig {
+        path: path.to_owned(),
+        write_protected,
+    })
+    .map(drop)
+}
+
 const STANDARD_EXTERNAL_DRIVE_ID: u32 = 0xFFFF_FFFF;
 /// Drive-ID poll answer of a 3.5-inch high-density drive with an HD
 /// disk inserted: /RDY asserted on every second poll, starting with the

@@ -347,8 +347,10 @@ under the pointer:
 - **Insert and reset** (the bottom half) puts a floppy image in DF0: (a CD
   image in the CD drive) and then power-cycles the machine, as pressing
   the power button off and on would, so it boots from the new disk. A
-  machine that is switched off is switched on. If any of the dropped disks
-  fails to load, the machine is left running.
+  machine that is switched off is switched on. Copperline checks every
+  floppy in a multi-disk drop, including the ones queued for later swaps.
+  If a floppy fails to load, DF0 keeps its previous disk and playlist.
+  If any dropped disk fails to load, the machine stays running.
 
 A floppy image can also be dropped on a drive's buttons in the status bar
 to go straight into that drive, with no chooser. The zones are not offered

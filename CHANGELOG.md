@@ -96,6 +96,9 @@ for the earlier release notes.
 
 ### Fixed
 
+- **Insert and reset** checks every floppy in the drop before resetting.
+  A failed insertion leaves the previous swap playlist intact.
+
 - Copperline opens its window on OpenGL backends that lack alternate texture
   view formats. Previously, the Windows OpenGL fallback could leave a blank
   window when the UI first drew
