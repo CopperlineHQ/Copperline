@@ -491,6 +491,7 @@ impl Span {
 
 #[derive(Default)]
 struct Cache {
+    last_check: Option<std::time::Instant>,
     runs: HashMap<(Area, u32), Arc<[u8]>>,
     /// Oldest first, for eviction.
     order: VecDeque<(Area, u32)>,
@@ -628,6 +629,45 @@ fn fingerprint(device: &mut dyn CdDevice, toc: &Toc, extents: &[Extent]) -> Opti
         .map(|data| crate::hash::sha256_hex(&data))
 }
 
+/// A machine's same-process snapshots may refer to a drive that has never
+/// been released. A snapshot neither pins a disc after eject nor grants
+/// access to another machine's drive. File saves never enter this scope.
+#[derive(Clone, Default)]
+pub(crate) struct SnapshotDrives(Arc<Mutex<HashMap<u64, std::sync::Weak<HostCd>>>>);
+
+thread_local! {
+    static SNAPSHOT_DRIVES: std::cell::RefCell<Option<SnapshotDrives>> = const { std::cell::RefCell::new(None) };
+}
+
+impl SnapshotDrives {
+    pub(crate) fn scope<T>(&self, operation: impl FnOnce() -> T) -> T {
+        struct Restore(Option<SnapshotDrives>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                SNAPSHOT_DRIVES.with(|slot| *slot.borrow_mut() = self.0.take());
+            }
+        }
+        let _restore = Restore(SNAPSHOT_DRIVES.with(|slot| slot.replace(Some(self.clone()))));
+        operation()
+    }
+
+    pub(super) fn held(id: u64) -> Result<Arc<HostCd>> {
+        let drive = SNAPSHOT_DRIVES
+            .with(|slot| {
+                let scope = slot.borrow();
+                let mounts = lock(&scope.as_ref()?.0);
+                mounts.get(&id)?.upgrade()
+            })
+            .context("the original host CD mount is no longer available")?;
+        {
+            let mut device = lock(&drive.shared.device);
+            drop_if_changed(&drive.shared, &mut device, &drive.name);
+            ensure!(device.is_some(), changed_disc(&drive.name));
+        }
+        Ok(drive)
+    }
+}
+
 /// The disc in a host optical drive, as a [`super::CdImage`] backend.
 pub(crate) struct HostCd {
     name: String,
@@ -640,9 +680,7 @@ pub(crate) struct HostCd {
     shared: Arc<Shared>,
     worker: Option<std::thread::JoinHandle<()>>,
     opener: Box<Opener>,
-    /// When a read last asked the drive whether its disc had changed, and
-    /// how often a read served from the cache asks again.
-    last_check: Option<std::time::Instant>,
+    /// How often a read served from the cache checks for a disc change.
     check_every: std::time::Duration,
 }
 
@@ -858,8 +896,32 @@ impl HostCd {
             shared,
             worker,
             opener,
-            last_check: None,
             check_every: MEDIA_CHECK,
+        })
+    }
+
+    /// Only data discs without a usable fingerprint need this exception.
+    /// A replacement in the same drive gets a different ID even if its
+    /// track layout matches exactly.
+    pub(super) fn snapshot_id(self: &Arc<Self>) -> Option<u64> {
+        if self.fingerprint.is_some()
+            || !self.toc.tracks.iter().any(|t| t.data)
+            || self.is_released()
+        {
+            return None;
+        }
+        SNAPSHOT_DRIVES.with(|slot| {
+            let scope = slot.borrow();
+            let mut mounts = lock(&scope.as_ref()?.0);
+            mounts.retain(|_, drive| drive.strong_count() != 0);
+            let current = Arc::downgrade(self);
+            if let Some((&id, _)) = mounts.iter().find(|(_, drive)| drive.ptr_eq(&current)) {
+                return Some(id);
+            }
+            static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+            let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            mounts.insert(id, current);
+            Some(id)
         })
     }
 
@@ -976,7 +1038,7 @@ impl HostCd {
     }
 
     /// Read `sector`'s payload: `buf` is its track kind's `sector_bytes()`.
-    pub(crate) fn read_payload(&mut self, sector: u32, buf: &mut [u8]) -> Result<()> {
+    pub(crate) fn read_payload(&self, sector: u32, buf: &mut [u8]) -> Result<()> {
         let span = self
             .span(sector)
             .with_context(|| format!("sector {sector} beyond end of disc"))?;
@@ -988,15 +1050,24 @@ impl HostCd {
             buf.len()
         );
         let offset = (sector - span.first) as usize * bytes;
-        let check_due = self
-            .last_check
-            .is_none_or(|last| last.elapsed() >= self.check_every);
-        let data = match self.cached(span).filter(|_| !check_due) {
+        let cached = {
+            let cache = lock(&self.shared.cache);
+            cache
+                .runs
+                .get(&span.key())
+                .filter(|_| {
+                    cache
+                        .last_check
+                        .is_some_and(|last| last.elapsed() < self.check_every)
+                })
+                .cloned()
+        };
+        let data = match cached {
             Some(data) => data,
             None => {
                 let shared = Arc::clone(&self.shared);
                 let mut slot = lock(&shared.device);
-                self.last_check = Some(std::time::Instant::now());
+                lock(&shared.cache).last_check = Some(std::time::Instant::now());
                 drop_if_changed(&shared, &mut slot, &self.name);
                 let device = self.device(&mut slot)?;
                 // The worker may have fetched it while this waited.
@@ -1063,7 +1134,7 @@ fn mode2_or_cooked(device: &mut dyn CdDevice, name: &str, track: &TocTrack) -> A
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -1347,7 +1418,7 @@ mod tests {
         let mut toc = mixed_toc();
         toc.tracks[0].start = 10;
         let (fake, _) = drive(toc);
-        let (mut cd, tracks, _) =
+        let (cd, tracks, _) =
             HostCd::with_device("fake", Box::new(fake), no_reopen(), false).unwrap();
         assert_eq!((tracks[0].start_sector, tracks[0].sector_count), (10, 30));
         let mut buf = [0u8; DATA_SECTOR_BYTES];
@@ -1358,8 +1429,7 @@ mod tests {
     #[test]
     fn reads_come_back_by_sector_and_area() {
         let (fake, reads) = drive(mixed_toc());
-        let (mut cd, _, _) =
-            HostCd::with_device("fake", Box::new(fake), no_reopen(), false).unwrap();
+        let (cd, _, _) = HostCd::with_device("fake", Box::new(fake), no_reopen(), false).unwrap();
         let mut data = [0u8; DATA_SECTOR_BYTES];
         let mut audio = [0u8; RAW_SECTOR_BYTES];
         for sector in 0..40 {
@@ -1384,8 +1454,7 @@ mod tests {
     fn one_bad_sector_costs_only_itself() {
         let (mut fake, _) = drive(mixed_toc());
         fake.bad_sector = Some(5);
-        let (mut cd, _, _) =
-            HostCd::with_device("fake", Box::new(fake), no_reopen(), false).unwrap();
+        let (cd, _, _) = HostCd::with_device("fake", Box::new(fake), no_reopen(), false).unwrap();
         let mut data = [0u8; DATA_SECTOR_BYTES];
         assert!(cd.read_payload(5, &mut data).is_err());
         cd.read_payload(4, &mut data).unwrap();
@@ -1399,7 +1468,7 @@ mod tests {
         let mut toc = mixed_toc();
         toc.tracks[0].xa = true;
         let (fake, _) = drive(toc.clone());
-        let (mut cd, tracks, _) =
+        let (cd, tracks, _) =
             HostCd::with_device("fake", Box::new(fake), no_reopen(), false).unwrap();
         assert_eq!(tracks[0].kind, TrackKind::Mode2_2336);
         let mut mode2 = [0u8; MODE2_SECTOR_BYTES];
@@ -1416,8 +1485,7 @@ mod tests {
     #[test]
     fn read_ahead_serves_the_same_bytes() {
         let (fake, _) = drive(mixed_toc());
-        let (mut cd, _, _) =
-            HostCd::with_device("fake", Box::new(fake), no_reopen(), true).unwrap();
+        let (cd, _, _) = HostCd::with_device("fake", Box::new(fake), no_reopen(), true).unwrap();
         let mut audio = [0u8; RAW_SECTOR_BYTES];
         for _ in 0..3 {
             for sector in 40..100 {
@@ -1432,7 +1500,7 @@ mod tests {
     fn a_released_drive_reopens_only_on_the_same_disc() {
         let (fake, _) = drive(mixed_toc());
         let disc = Arc::new(Mutex::new((mixed_toc(), 0u8)));
-        let (mut cd, _, _) =
+        let (cd, _, _) =
             HostCd::with_device("fake", Box::new(fake), reopening(&disc), false).unwrap();
         let mut data = [0u8; DATA_SECTOR_BYTES];
         cd.read_payload(1, &mut data).unwrap();
@@ -1446,12 +1514,47 @@ mod tests {
         assert!(format!("{error:#}").contains("not the one the machine has"));
     }
 
+    pub(crate) fn unreadable_descriptor_image() -> super::super::CdImage {
+        let (mut fake, _) = drive(mixed_toc());
+        fake.bad_sector = Some(16);
+        let (cd, tracks, total_sectors) =
+            HostCd::with_device("fake", Box::new(fake), no_reopen(), true).unwrap();
+        super::super::CdImage {
+            tracks,
+            total_sectors,
+            backend: super::super::Backend::Host(Arc::new(cd)),
+            fault: Box::default(),
+        }
+    }
+
+    #[test]
+    fn snapshot_mount_is_local_and_expires_on_media_change() {
+        let (mut fake, _) = drive(mixed_toc());
+        fake.bad_sector = Some(16);
+        let changed = Arc::clone(&fake.changed);
+        let (cd, _, _) = HostCd::with_device("fake", Box::new(fake), no_reopen(), false).unwrap();
+        let cd = Arc::new(cd);
+        let mounts = SnapshotDrives::default();
+        let id = mounts.scope(|| cd.snapshot_id().unwrap());
+        assert!(cd.snapshot_id().is_none());
+        assert!(SnapshotDrives::default()
+            .scope(|| SnapshotDrives::held(id))
+            .is_err());
+        mounts.scope(|| {
+            assert_eq!(cd.snapshot_id(), Some(id));
+            assert!(Arc::ptr_eq(&cd, &SnapshotDrives::held(id).unwrap()));
+            changed.store(true, Ordering::SeqCst);
+            assert!(SnapshotDrives::held(id).is_err());
+            assert!(cd.is_released());
+        });
+    }
+
     #[test]
     fn unreadable_descriptor_keeps_the_mount_but_prevents_reopen_and_restore() {
         let (mut fake, reads) = drive(mixed_toc());
         fake.bad_sector = Some(16);
         let other = Arc::new(Mutex::new((mixed_toc(), 0x55u8)));
-        let (mut cd, tracks, total) =
+        let (cd, tracks, total) =
             HostCd::with_device("fake", Box::new(fake), reopening(&other), false).unwrap();
         assert_eq!(reads.load(Ordering::SeqCst), 2, "retry the descriptor");
         assert!(cd.fingerprint().is_none());
@@ -1479,7 +1582,7 @@ mod tests {
         toc.tracks[0].data = false;
         let (fake, reads) = drive(toc.clone());
         let same = Arc::new(Mutex::new((toc, 0u8)));
-        let (mut cd, _, _) =
+        let (cd, _, _) =
             HostCd::with_device("fake", Box::new(fake), reopening(&same), false).unwrap();
         assert!(cd.fingerprint().is_none());
         assert_eq!(reads.load(Ordering::SeqCst), 0);
@@ -1493,7 +1596,7 @@ mod tests {
         // only the volume descriptor differs.
         let (fake, _) = drive(mixed_toc());
         let disc = Arc::new(Mutex::new((mixed_toc(), 0x55u8)));
-        let (mut cd, _, _) =
+        let (cd, _, _) =
             HostCd::with_device("fake", Box::new(fake), reopening(&disc), false).unwrap();
         assert!(cd.fingerprint().is_some());
         cd.release();
@@ -1549,7 +1652,7 @@ mod tests {
 
         // Held: the drive is opened at once and must hold the same disc.
         let same = Arc::new(Mutex::new((mixed_toc(), 0u8)));
-        let mut held = HostCd::restore_with(
+        let held = HostCd::restore_with(
             "fake",
             toc.clone(),
             fingerprint.clone(),
@@ -1684,7 +1787,7 @@ mod tests {
         let mut image = super::super::CdImage {
             tracks,
             total_sectors: total,
-            backend: super::super::Backend::Host(Box::new(cd)),
+            backend: super::super::Backend::Host(Arc::new(cd)),
             fault: Box::default(),
         };
         assert_eq!(image.host_drive(), Some("fake"));

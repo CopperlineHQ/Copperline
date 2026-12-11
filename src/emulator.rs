@@ -7305,6 +7305,48 @@ mod tests {
         );
     }
 
+    #[test]
+    fn local_snapshots_keep_only_the_original_unverified_cd_mount() {
+        use crate::cdrom::host::tests::unreadable_descriptor_image;
+        use crate::timetravel::ReverseOutcome;
+        let mut emu = emulator_with_audio(Box::new(crate::audio::NullSink));
+        let mut drive = crate::akiko::Akiko::new();
+        drive.insert_disc(unreadable_descriptor_image());
+        emu.bus_mut().akiko = Some(drive);
+        let anchor = emu.runahead_snapshot().unwrap();
+        emu.runahead_restore(&anchor).unwrap();
+        emu.enable_time_travel(64, 1);
+        emu.debug_ensure_time_travel_anchor().unwrap();
+        emu.debug_step_instructions(3).unwrap();
+        assert!(matches!(
+            emu.tt_reverse_step(1).unwrap(),
+            ReverseOutcome::Found(_)
+        ));
+        assert!(matches!(
+            emu.tt_rewind_step().unwrap(),
+            ReverseOutcome::Found(_)
+        ));
+        let mut bytes = [0; crate::cdrom::DATA_SECTOR_BYTES];
+        emu.bus_mut()
+            .cd_image_mut()
+            .unwrap()
+            .read_data_sector(3, &mut bytes)
+            .unwrap();
+        assert_eq!(&bytes[..2], &[3, 0x10]);
+        // Portable states cannot borrow the live mount.
+        let file = emu.save_state_bytes().unwrap();
+        assert!(emu.load_state_bytes(&file).is_err());
+        emu.runahead_restore(&anchor).unwrap();
+        emu.bus_mut().cd_image_mut().unwrap().release_host_drive();
+        assert!(emu.runahead_restore(&anchor).is_err());
+        emu.bus_mut()
+            .akiko
+            .as_mut()
+            .unwrap()
+            .insert_disc(unreadable_descriptor_image());
+        assert!(emu.runahead_restore(&anchor).is_err());
+    }
+
     /// The run-ahead anchor sits inside a field (here a mid-field quantum
     /// stands in for a step the guest held open, or the slice past a
     /// boundary). A restore that rebuilt the capture the way a save-state

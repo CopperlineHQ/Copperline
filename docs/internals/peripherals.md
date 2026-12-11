@@ -1626,7 +1626,9 @@ fetches. A drive let go is reopened by the next read and must hold the same
 disc, or the read fails. A save state stores the drive name, table of
 contents, fingerprint, layout and whether the drive was let go
 (`CdImageState::Host`); a held drive is reopened and proved on load, one
-let go only when the guest reads it.
+let go only when the guest reads it. If the descriptor could not be read,
+in-process rewind and run-ahead reuse the original open drive and check
+for a media change before resuming.
 
 ## RTC (`rtc.rs`)
 

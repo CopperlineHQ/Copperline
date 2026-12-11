@@ -120,6 +120,7 @@ it readable again. Two discs with the same tracks, such as two releases of
 the same data disc, are told apart by their volume descriptors.
 If Copperline cannot read the descriptor when you insert a data disc,
 you can still use its readable sectors while the drive stays open.
+Rewind, run-ahead and reverse debugging can use that same open drive.
 Copperline cannot verify that disc after eject or when loading a save
 state. Insert it again from **CD Drive** for a new session. Audio-only
 discs are matched by their track layout.
