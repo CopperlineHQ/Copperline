@@ -2175,6 +2175,17 @@ the `flate2` crate -- and 16-bit stereo PCM at the 44.1 kHz mixer rate.
 the encoder and the AVI muxer, and its unit tests round-trip the stream
 through a reference decoder.
 
+Generated recordings claim the AVI path with exclusive creation. For an
+MP4, the intermediate AVI holds that name until conversion finishes.
+The recorder checks for an existing MP4 after claiming the AVI so that a
+conversion finishing at the same time cannot cause a filename collision.
+
+The writer reserves room for a complete video and audio pair, including
+word padding, the `idx1` header and every index entry. If the pair or
+final audio tail would take the file past the 32-bit size limit, the
+writer finalizes the preceding chunks and reports the limit to the caller.
+An MP4 capture keeps this finalized AVI.
+
 Each render submission drains Paula's capture tap for that emulated
 interval. The frontend matches each render result to its audio by render
 generation and emulated frame number. If a generation change discards the
@@ -2222,6 +2233,11 @@ trades the AVI for the MP4 once ffmpeg has succeeded and the MP4 exists;
 dropping a running one (quitting) detaches ffmpeg rather than killing it,
 so the MP4 still appears and the AVI stays. The Video Toaster's Program
 recordings use the same module with a 480-line Lanczos scale instead.
+The writer claims the intermediate AVI with `create_new` and removes
+it if setup fails. Automatic recordings retry with a numbered name.
+An explicit MP4 start fails if its AVI is still present. When the
+size limit ends a take, `CardOutput` retains the finalized AVI path
+for the monitor and control protocol until Stop or a new recording.
 
 ## GIF clips (`gifclip.rs`)
 

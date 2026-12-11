@@ -763,6 +763,9 @@ mod tests {
             .args(["-nostdin", "-loglevel", "error", "-f", "lavfi", "-i"])
             .arg("testsrc=size=160x120:rate=30000/1001:duration=1")
             .args(["-f", "lavfi", "-i", "sine=frequency=441:duration=1"])
+            // Leave headroom above the tone threshold after ffmpeg's
+            // mono-to-stereo mix attenuates each channel by 3 dB.
+            .args(["-af", "volume=2"])
             .args(["-shortest", "-c:v", "mpeg4", "-c:a", "aac"])
             .arg(&clip)
             .status();

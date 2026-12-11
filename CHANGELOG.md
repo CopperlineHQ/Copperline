@@ -96,6 +96,22 @@ for the earlier release notes.
 
 ### Fixed
 
+- **Insert and reset** checks every floppy in the drop before resetting.
+  A bad floppy leaves the CD tray and playlist alone. A failed swap
+  keeps the current disk number. A dropped WHDLoad game takes priority
+  over other media in the same drop.
+- Copperline refuses to reopen a host data CD it could not identify on
+  insertion. This prevents a different disc with the same track layout
+  from being used after eject or on save-state load. Rewind, run-ahead
+  and reverse debugging still work while the same disc stays mounted.
+- Starting another video recording in the same second preserves the
+  previous take, even while its MP4 is being encoded. At the 4 GiB AVI
+  limit, recording stops and keeps the last complete frame and its audio.
+  Toaster monitors and the control protocol report the saved AVI path.
+- Manual macOS and Windows packages pick up the new binaries when Cargo
+  builds into a custom target directory, including Windows paths with
+  non-ASCII characters.
+
 - Copperline opens its window on OpenGL backends that lack alternate texture
   view formats. Previously, the Windows OpenGL fallback could leave a blank
   window when the UI first drew

@@ -91,10 +91,6 @@ impl App {
             return false;
         };
         let count = paths.len();
-        if self.netplay.is_none() {
-            self.disk_playlists[drive_idx] = paths.clone();
-            self.disk_playlist_index[drive_idx] = 0;
-        }
         let name = display_file_name(&path);
         if self.insert_disk_image(drive_idx, path, self.disk_write_protected[drive_idx]) {
             self.disk_playlists[drive_idx] = paths;
@@ -135,9 +131,6 @@ impl App {
         let next = (self.disk_playlist_index[drive_idx] + 1) % count;
         let path = self.disk_playlists[drive_idx][next].clone();
         let write_protected = self.disk_write_protected[drive_idx];
-        if self.netplay.is_none() {
-            self.disk_playlist_index[drive_idx] = next;
-        }
         let name = display_file_name(&path);
         if self.insert_disk_image(drive_idx, path, write_protected) {
             self.disk_playlist_index[drive_idx] = next;
@@ -547,31 +540,35 @@ impl App {
                 }
             }
         }
+        // A package boots a new machine of its own. A floppy dropped
+        // alongside it must neither veto that boot nor change its media.
+        if let Some(path) = whdload {
+            self.boot_whdload_game(whdload_game_config_path(path));
+            return;
+        }
+        // Insertion loads the first floppy. Check every later swap before
+        // replacing any media or power-cycling a running guest.
+        if target == DropTarget::InsertAndReset && floppies.len() > 1 && self.df0_takes_images() {
+            self.suspend_live_audio_for_host_io();
+            let checked = floppies[1..].iter().try_for_each(|path| {
+                crate::floppy::validate_disk_image(path, self.disk_write_protected[0])
+                    .map_err(|error| (path, error))
+            });
+            self.finish_host_io_pause();
+            if let Err((path, error)) = checked {
+                warn!(
+                    "floppy.df0 playlist load failed ({}): {error:#}",
+                    path.display()
+                );
+                self.show_osd(format!("DF0: failed to load {}", display_file_name(path)));
+                return;
+            }
+        }
         let mut handled = false;
-        // A WHDLoad game reboots the machine into itself whichever zone it
-        // landed on, so it leaves nothing for the reset zone to do.
-        let booting_whdload = whdload.is_some();
         // The reset zone resets only once every disk it was given is in: a
         // medium that failed would leave the machine booting what was there.
         let mut inserted = false;
         let mut failed = false;
-        if let Some(path) = whdload {
-            self.boot_whdload_game(whdload_game_config_path(path));
-            handled = true;
-        }
-        if let Some(path) = cd {
-            if self.emu.bus().cd_drive_present() {
-                if self.insert_cd_image_from_path(&path) {
-                    inserted = true;
-                } else {
-                    failed = true;
-                }
-            } else {
-                self.show_osd("No CD drive on this machine");
-                failed = true;
-            }
-            handled = true;
-        }
         if !floppies.is_empty() {
             let connected: Vec<usize> = (0..4)
                 .filter(|&idx| self.emu.bus().floppy.drive_connected(idx))
@@ -613,7 +610,22 @@ impl App {
             }
             handled = true;
         }
-        if target == DropTarget::InsertAndReset && inserted && !failed && !booting_whdload {
+        // On a reset drop the first floppy is loaded by the insert above.
+        // Leave the CD tray alone if that insert failed.
+        if let Some(path) = cd.filter(|_| !failed) {
+            if self.emu.bus().cd_drive_present() {
+                if self.insert_cd_image_from_path(&path) {
+                    inserted = true;
+                } else {
+                    failed = true;
+                }
+            } else {
+                self.show_osd("No CD drive on this machine");
+                failed = true;
+            }
+            handled = true;
+        }
+        if target == DropTarget::InsertAndReset && inserted && !failed {
             self.power_cycle();
             // The insert's own notice names the disk; say it was booted.
             if let Some(osd) = self.osd.as_mut() {

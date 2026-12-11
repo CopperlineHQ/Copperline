@@ -127,6 +127,7 @@ struct CoverageOwner {
 
 pub struct M68kMachine {
     cpu: CpuCore,
+    snapshot_drives: crate::cdrom::host::SnapshotDrives,
     bus: CpuBus,
     fpu_enabled: bool,
     /// Fast batch/trace-JIT execution (`[cpu] jit`). When set and no
@@ -776,6 +777,7 @@ impl M68kMachine {
         let cacr_040 = cacr_040_layout(cpu.cpu_type);
         let mut machine = Self {
             cpu,
+            snapshot_drives: Default::default(),
             bus: CpuBus {
                 bus,
                 address_mask: address_mask_for_model(cpu_model),
@@ -1914,7 +1916,8 @@ impl M68kMachine {
         serialize_component(w, &self.runtime_state(), "machine runtime")?;
         serialize_component(w, &self.bus.icache, "icache")?;
         serialize_component(w, &self.bus.dcache, "dcache")?;
-        serialize_component(w, &self.bus.bus, "bus")?;
+        self.snapshot_drives
+            .scope(|| serialize_component(w, &self.bus.bus, "bus"))?;
         Ok(())
     }
 
@@ -2060,7 +2063,9 @@ impl M68kMachine {
             runtime: deserialize_component(r, "machine runtime")?,
             icache: deserialize_component(r, "icache")?,
             dcache: deserialize_component(r, "dcache")?,
-            bus: deserialize_component(r, "bus")?,
+            bus: self
+                .snapshot_drives
+                .scope(|| deserialize_component(r, "bus"))?,
         };
         self.adopt_state(state, rollback)
     }

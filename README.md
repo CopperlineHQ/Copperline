@@ -121,6 +121,9 @@ To boot directly into a Kickstart ROM, configuration file, or floppy image:
 
 Positional files are classified like window drops: floppy images boot in DF0,
 multiple floppies form its swap playlist, and WHDLoad packages boot directly.
+In the window, **Insert and reset** checks the entire floppy playlist
+before restarting the machine. A failed disk swap keeps the current position
+so you can retry the same disk.
 CD images require a CD32/CDTV configuration. Desktop packages offer **Open with**;
 see [Opening files](docs/guide/getting-started.md#opening-files) for registration
 and supported formats.

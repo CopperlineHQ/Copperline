@@ -68,6 +68,18 @@ pub fn auto_filename() -> PathBuf {
     crate::paths::recording_file()
 }
 
+/// A conventional AVI has a single RIFF chunk and a 32-bit index.
+#[derive(Debug)]
+pub(crate) struct AviSizeLimit;
+
+impl std::fmt::Display for AviSizeLimit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AVI size limit reached (4 GiB)")
+    }
+}
+
+impl std::error::Error for AviSizeLimit {}
+
 struct IndexEntry {
     id: [u8; 4],
     flags: u32,
@@ -81,6 +93,7 @@ pub struct VideoRecorder {
     /// Bytes written so far; tracked manually so chunk positions never
     /// need a buffer-flushing stream_position() round trip.
     pos: u64,
+    file_limit: u64,
     zmbv: ZmbvEncoder,
     /// Reused encoded-frame scratch buffer.
     payload: Vec<u8>,
@@ -103,14 +116,99 @@ impl VideoRecorder {
             .with_context(|| format!("creating the directory for {}", path.display()))?;
         let file =
             File::create(path).with_context(|| format!("creating recording {}", path.display()))?;
+        Self::from_file(file, path, width, height)
+    }
+
+    /// An explicit MP4 must not take over a pending or retained capture.
+    pub(crate) fn create_staging(path: &Path, width: usize, height: usize) -> Result<Self> {
+        crate::paths::ensure_parent(path)
+            .with_context(|| format!("creating the directory for {}", path.display()))?;
+        let file = File::create_new(path)
+            .with_context(|| format!("claiming recording {}", path.display()))?;
+        Self::from_claimed(file, path, width, height)
+    }
+
+    /// Claim a generated name before writing. For MP4 the intermediate AVI
+    /// owns the name until conversion has created the final file. Test the
+    /// final path *after* claiming the AVI so a just-completed conversion
+    /// cannot slip between the two checks.
+    pub(crate) fn create_auto(
+        requested: &Path,
+        width: usize,
+        height: usize,
+    ) -> Result<(Self, Option<PathBuf>)> {
+        crate::paths::ensure_parent(requested)
+            .with_context(|| format!("creating the directory for {}", requested.display()))?;
+        let stem = requested
+            .file_stem()
+            .with_context(|| format!("missing recording name in {}", requested.display()))?;
+        let ext = requested
+            .extension()
+            .with_context(|| format!("missing recording extension in {}", requested.display()))?;
+        let mp4 = mp4::is_mp4(requested);
+        for suffix in 0u64.. {
+            let mut name = stem.to_owned();
+            if suffix != 0 {
+                name.push(format!("-{suffix}"));
+            }
+            name.push(".");
+            name.push(ext);
+            let target = requested.with_file_name(name);
+            let avi = if mp4 {
+                mp4::avi_beside(&target)
+            } else {
+                target.clone()
+            };
+            let file = match File::create_new(&avi) {
+                Ok(file) => file,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => {
+                    return Err(e).with_context(|| format!("creating recording {}", avi.display()))
+                }
+            };
+            if mp4 {
+                match target.symlink_metadata() {
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    result => {
+                        drop(file);
+                        std::fs::remove_file(&avi)
+                            .with_context(|| format!("releasing recording {}", avi.display()))?;
+                        result
+                            .with_context(|| format!("checking recording {}", target.display()))?;
+                        continue;
+                    }
+                }
+            }
+            return Ok((
+                Self::from_claimed(file, &avi, width, height)?,
+                mp4.then_some(target),
+            ));
+        }
+        unreachable!()
+    }
+
+    // Only an exclusively created file belongs to us to remove on failure.
+    fn from_claimed(file: File, path: &Path, width: usize, height: usize) -> Result<Self> {
+        Self::from_file(file, path, width, height).inspect_err(|_| Self::discard_claim(path))
+    }
+
+    pub(crate) fn discard_claim(path: &Path) {
+        if let Err(error) = std::fs::remove_file(path) {
+            log::warn!("removing failed recording {}: {error}", path.display());
+        }
+    }
+
+    fn from_file(file: File, path: &Path, width: usize, height: usize) -> Result<Self> {
         let mut out = BufWriter::new(file);
         let header = build_header(width as u32, height as u32);
         out.write_all(&header)
+            .and_then(|()| out.flush())
             .with_context(|| format!("writing AVI header to {}", path.display()))?;
         Ok(Self {
             out,
             path: path.to_path_buf(),
             pos: header.len() as u64,
+            file_limit: u64::from(u32::MAX),
             zmbv: ZmbvEncoder::new(width, height),
             payload: Vec::new(),
             pending_audio: Vec::new(),
@@ -124,6 +222,11 @@ impl VideoRecorder {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    #[cfg(test)]
+    pub(crate) fn limit_to_current_frames(&mut self) {
+        self.file_limit = self.pos + 8 + 16 * self.index.len() as u64;
     }
 
     /// Captured length so far, from the audio clock (exact emulated time).
@@ -141,12 +244,29 @@ impl VideoRecorder {
         }
     }
 
+    /// Reserve each complete picture and its audio together, including
+    /// chunk headers, word padding and the final idx1 header and entries.
+    fn fits(&self, video: Option<usize>) -> bool {
+        let mut end = self.pos + 8 + 16 * self.index.len() as u64;
+        let audio = (!self.pending_audio.is_empty()).then_some(self.pending_audio.len());
+        for bytes in video.into_iter().chain(audio) {
+            end += 8 + bytes as u64 + (bytes & 1) as u64 + 16;
+        }
+        end <= self.file_limit
+    }
+
     /// Encode and write one video frame (RGBA pixels, row-major,
     /// width*height as passed to [`create`](Self::create)), followed by
     /// the audio queued since the previous frame.
     pub fn push_frame(&mut self, fb: &[u32]) -> Result<()> {
+        anyhow::ensure!(!self.finished, "recording already finished");
         let mut payload = std::mem::take(&mut self.payload);
         let intra = self.zmbv.encode(fb, &mut payload)?;
+        if !self.fits(Some(payload.len())) {
+            self.pending_audio.clear();
+            self.finish()?;
+            anyhow::bail!(AviSizeLimit);
+        }
         let flags = if intra { AVIIF_KEYFRAME } else { 0 };
         self.write_chunk(*b"00dc", &payload, flags)?;
         self.payload = payload;
@@ -164,11 +284,15 @@ impl VideoRecorder {
             return Ok(());
         }
         self.finished = true;
-        self.flush_audio_chunk()?;
+        // Stop may supply a final audio-only chunk after the last picture.
+        let fits_tail = self.fits(None);
+        if fits_tail {
+            self.flush_audio_chunk()?;
+        }
 
-        let movi_size = (self.pos - (MOVI_POS + 8)) as u32;
+        let movi_size = u32::try_from(self.pos - (MOVI_POS + 8))?;
         self.write_index()?;
-        let riff_size = (self.pos - 8) as u32;
+        let riff_size = u32::try_from(self.pos - 8)?;
         let (rate, scale) = video_timebase(self.video_frames, self.audio_sample_frames);
         let us_per_frame = (1_000_000u64 * u64::from(scale) / u64::from(rate.max(1))) as u32;
         let bytes_per_sec = if self.recorded_seconds() > 0.0 {
@@ -196,6 +320,7 @@ impl VideoRecorder {
             self.out.write_all(&value.to_le_bytes())?;
         }
         self.out.flush().context("flushing recording")?;
+        anyhow::ensure!(fits_tail, AviSizeLimit);
         Ok(())
     }
 
@@ -213,7 +338,7 @@ impl VideoRecorder {
         self.index.push(IndexEntry {
             id,
             flags,
-            offset: (self.pos - (MOVI_POS + 8)) as u32,
+            offset: u32::try_from(self.pos - (MOVI_POS + 8))?,
             size: data.len() as u32,
         });
         self.out.write_all(&id)?;
@@ -230,15 +355,15 @@ impl VideoRecorder {
 
     fn write_index(&mut self) -> Result<()> {
         self.out.write_all(b"idx1")?;
-        self.out
-            .write_all(&((self.index.len() * 16) as u32).to_le_bytes())?;
+        let size = u32::try_from(self.index.len() * 16)?;
+        self.out.write_all(&size.to_le_bytes())?;
         for entry in &self.index {
             self.out.write_all(&entry.id)?;
             self.out.write_all(&entry.flags.to_le_bytes())?;
             self.out.write_all(&entry.offset.to_le_bytes())?;
             self.out.write_all(&entry.size.to_le_bytes())?;
         }
-        self.pos += 8 + (self.index.len() * 16) as u64;
+        self.pos += 8 + u64::from(size);
         Ok(())
     }
 }
@@ -710,6 +835,69 @@ mod tests {
         assert!((fps - 49.92).abs() < 1e-9, "fps {fps}");
         // No audio: nominal PAL fallback.
         assert_eq!(video_timebase(123, 0), (50, 1));
+    }
+
+    #[test]
+    fn failed_recording_setup_names_the_path_and_cleans_the_claim() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("take.recording.avi");
+        std::fs::write(&path, []).unwrap();
+        // A read-only handle makes writing the initial header fail.
+        let error = VideoRecorder::from_claimed(File::open(&path).unwrap(), &path, 16, 16)
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("take.recording.avi"));
+        assert!(!path.exists());
+
+        std::fs::write(&path, b"keep").unwrap();
+        let error = VideoRecorder::create_auto(&path.join("other.avi"), 16, 16)
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("other.avi"));
+        assert_eq!(std::fs::read(&path).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn avi_limit_counts_padding_audio_and_the_whole_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut rec = VideoRecorder::create(&dir.path().join("limit.avi"), 16, 16).unwrap();
+        rec.push_frame(&[0; 256]).unwrap();
+        rec.push_audio(&[(0.1, -0.1)]);
+        let pos = rec.pos;
+        // Header + odd payload + pad, one PCM sample, idx1 with three entries.
+        rec.pos = u64::from(u32::MAX) - ((8 + 3 + 1) + (8 + 4) + (8 + 3 * 16));
+        assert!(rec.fits(Some(3)));
+        rec.pos += 1;
+        assert!(!rec.fits(Some(3)));
+        rec.pos = pos;
+    }
+
+    #[test]
+    fn avi_limit_finalizes_the_last_complete_picture_and_sound() {
+        let dir = tempfile::tempdir().unwrap();
+        let start = |name: &str| {
+            let mut rec = VideoRecorder::create(&dir.path().join(name), 16, 16).unwrap();
+            rec.push_audio(&[(0.1, -0.1); 882]);
+            rec.push_frame(&[0; 256]).unwrap();
+            rec
+        };
+        let mut reference = start("complete.avi");
+        reference.finish().unwrap();
+        let expected = std::fs::read(reference.path()).unwrap();
+        for (name, tail) in [("frame.avi", false), ("tail.avi", true)] {
+            let mut rec = start(name);
+            // Only the final index fits. No need for a 4 GiB fixture.
+            rec.file_limit = expected.len() as u64;
+            rec.push_audio(&[(0.2, -0.2); 882]);
+            let result = if tail {
+                rec.finish()
+            } else {
+                rec.push_frame(&[1; 256])
+            };
+            assert!(result.unwrap_err().is::<AviSizeLimit>());
+            rec.finish().unwrap();
+            assert_eq!(std::fs::read(rec.path()).unwrap(), expected);
+        }
     }
 
     #[test]

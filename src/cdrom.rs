@@ -133,7 +133,7 @@ pub struct CdImage {
 enum Backend {
     Bin(BinBackend),
     Chd(Box<chd::ChdImage>),
-    Host(Box<host::HostCd>),
+    Host(std::sync::Arc<host::HostCd>),
 }
 
 /// The plain-file backend shared by cue sheets and bare ISO images.
@@ -333,6 +333,14 @@ enum CdImageState {
         #[serde(default)]
         fault: Box<crate::diskfault::FaultPolicySet>,
     },
+    /// Local snapshots only. A weak reference in the originating machine
+    /// resolves this ID. Portable states always use Host above.
+    HeldHost {
+        id: u64,
+        tracks: Vec<CdTrack>,
+        total_sectors: u32,
+        fault: Box<crate::diskfault::FaultPolicySet>,
+    },
 }
 
 impl serde::Serialize for CdImage {
@@ -360,15 +368,26 @@ impl serde::Serialize for CdImage {
                 path: state_path(chd.path(), false).map_err(serde::ser::Error::custom)?,
                 fault: self.fault.clone(),
             },
-            Backend::Host(drive) => CdImageState::Host {
-                drive: drive.name().to_string(),
-                toc: drive.toc().clone(),
-                fingerprint: drive.fingerprint().map(str::to_string),
-                released: drive.is_released(),
-                tracks: self.tracks.clone(),
-                total_sectors: self.total_sectors,
-                fault: self.fault.clone(),
-            },
+            Backend::Host(drive) => {
+                if let Some(id) = drive.snapshot_id() {
+                    CdImageState::HeldHost {
+                        id,
+                        tracks: self.tracks.clone(),
+                        total_sectors: self.total_sectors,
+                        fault: self.fault.clone(),
+                    }
+                } else {
+                    CdImageState::Host {
+                        drive: drive.name().to_string(),
+                        toc: drive.toc().clone(),
+                        fingerprint: drive.fingerprint().map(str::to_string),
+                        released: drive.is_released(),
+                        tracks: self.tracks.clone(),
+                        total_sectors: self.total_sectors,
+                        fault: self.fault.clone(),
+                    }
+                }
+            }
         }
         .serialize(serializer)
     }
@@ -441,6 +460,20 @@ impl<'de> serde::Deserialize<'de> for CdImage {
                         path.display()
                     ))
                 }),
+            CdImageState::HeldHost {
+                id,
+                tracks,
+                total_sectors,
+                fault,
+            } => {
+                let drive = host::SnapshotDrives::held(id).map_err(serde::de::Error::custom)?;
+                Ok(Self {
+                    tracks,
+                    total_sectors,
+                    backend: Backend::Host(drive),
+                    fault,
+                })
+            }
             CdImageState::Host {
                 drive,
                 toc,
@@ -455,7 +488,7 @@ impl<'de> serde::Deserialize<'de> for CdImage {
                     .map(|backend| Self {
                         tracks,
                         total_sectors,
-                        backend: Backend::Host(Box::new(backend)),
+                        backend: Backend::Host(backend.into()),
                         fault,
                     })
                     .map_err(|e| {
@@ -517,7 +550,7 @@ impl CdImage {
         Ok(Self {
             tracks,
             total_sectors,
-            backend: Backend::Host(Box::new(backend)),
+            backend: Backend::Host(backend.into()),
             fault: Box::new(crate::diskfault::FaultPolicySet::default()),
         })
     }

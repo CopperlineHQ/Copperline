@@ -1611,7 +1611,10 @@ same emulated timeline as an image of it.
 
 A disc is identified by its table of contents and, where it has a data
 track, a hash of that track's volume descriptor (sector 16), read as it
-goes in; audio is never hashed, since a second read of it need not match.
+goes in. The drive retries the descriptor read once. If both attempts
+fail, the current mount remains usable, but reopening a data disc without
+its original hash fails. Discs with only audio tracks can reopen by
+layout alone because a second read of their audio need not match.
 Ejecting the emulated disc (`CdImage::release_host_drive`, from
 `ScsiCdRom::eject`; Akiko and the CDTV drop the image) closes the drive and
 empties the cache, so the host can eject the real disc. The drive is also
@@ -1623,7 +1626,9 @@ fetches. A drive let go is reopened by the next read and must hold the same
 disc, or the read fails. A save state stores the drive name, table of
 contents, fingerprint, layout and whether the drive was let go
 (`CdImageState::Host`); a held drive is reopened and proved on load, one
-let go only when the guest reads it.
+let go only when the guest reads it. If the descriptor could not be read,
+in-process rewind and run-ahead reuse the original open drive and check
+for a media change before resuming.
 
 ## RTC (`rtc.rs`)
 

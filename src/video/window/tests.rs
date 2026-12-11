@@ -8536,6 +8536,53 @@ fn wait_for_mp4_saves(app: &mut super::App) {
     }
 }
 
+#[test]
+fn restarting_a_recording_with_the_same_name_preserves_both_takes() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = test_app();
+    let path = dir.path().join("take.avi");
+    for frames in [3, 1] {
+        assert!(app.start_recording_to(path.clone()));
+        for _ in 0..frames {
+            app.record_presented_picture(vec![(0., 0.); 882]);
+        }
+        app.stop_recording();
+    }
+    for (file, count) in [("take.avi", 3), ("take-1.avi", 1)] {
+        let data = std::fs::read(dir.path().join(file)).unwrap();
+        assert_eq!(u32::from_le_bytes(data[48..52].try_into().unwrap()), count);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn pending_mp4_conversion_cannot_remove_the_next_recording() {
+    if crate::envcfg::var_os("COPPERLINE_FFMPEG").is_some() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = test_app();
+    app.ffmpeg_path = Some(crate::recorder::mp4::fake_ffmpeg(
+        dir.path(),
+        "for last; do :; done; echo mp4 > \"$last\"",
+    ));
+    let path = dir.path().join("take.mp4");
+    assert!(app.start_recording_to(path.clone()));
+    app.record_presented_picture(vec![(0., 0.); 882]);
+    app.stop_recording();
+    assert_eq!(app.mp4_saves.len(), 1);
+    assert!(app.start_recording_to(path.clone()));
+    let next = dir.path().join("take-1.mp4");
+    assert_eq!(app.recording_mp4.as_ref(), Some(&next));
+    wait_for_mp4_saves(&mut app);
+    assert!(path.is_file());
+    assert!(crate::recorder::mp4::avi_beside(&next).is_file());
+    app.record_presented_picture(vec![(0., 0.); 882]);
+    app.stop_recording();
+    wait_for_mp4_saves(&mut app);
+    assert!(next.is_file());
+}
+
 /// An MP4 recording is captured into an AVI beside it, and on Stop the
 /// host's ffmpeg makes the MP4 from it in the background: H.264 at twice
 /// the captured picture (even rows, as 4:2:0 needs, from the TV aspect's
@@ -11688,16 +11735,40 @@ fn whdload_package_dropped_on_running_machine_reports_stage_failure() {
 }
 
 #[test]
+fn reset_drop_routes_whdload_before_checking_floppy_swaps() {
+    let mut app = test_app();
+    app.handle_dropped_files_at(
+        vec![
+            "/no/such/game.lha".into(),
+            "one.adf".into(),
+            "missing.adf".into(),
+        ],
+        DropTarget::InsertAndReset,
+    );
+    assert!(app
+        .osd
+        .as_ref()
+        .unwrap()
+        .text
+        .starts_with("WHDLoad failed:"));
+    assert!(!app.emu.bus().floppy.disk_inserted(0));
+}
+
+#[test]
 fn dropped_files_coalesce_across_events() {
     let mut app = test_app();
     // One DroppedFile event per file lands in the pending list; the batch
     // is then handled as a single action.
-    app.pending_dropped_files.push(PathBuf::from("a.adf"));
-    app.pending_dropped_files.push(PathBuf::from("b.adf"));
+    let first = temp_adf("batch-a.adf");
+    let second = temp_adf("batch-b.adf");
+    app.pending_dropped_files.push(first.clone());
+    app.pending_dropped_files.push(second.clone());
     let files = std::mem::take(&mut app.pending_dropped_files);
     app.handle_dropped_files(files);
     // Single drive connected: both disks become DF0's playlist.
-    assert_eq!(app.disk_playlists[0].len(), 2);
+    assert_eq!(app.disk_playlists[0], [first.clone(), second.clone()]);
+    std::fs::remove_file(first).unwrap();
+    std::fs::remove_file(second).unwrap();
 }
 
 #[test]
@@ -11707,18 +11778,22 @@ fn native_wayland_drops_queued_together_stay_separate() {
     // Two whole drops completed before the main loop drained the receiver:
     // each is its own action, so the second replaces DF0's disk rather
     // than joining the first as one two-disk batch.
-    let dropped = |name: &str| DropEvent::Dropped {
-        files: vec![PathBuf::from(name)],
+    let first = temp_adf("wayland-a.adf");
+    let second = temp_adf("wayland-b.adf");
+    let dropped = |path: &std::path::Path| DropEvent::Dropped {
+        files: vec![path.to_owned()],
         x: 10.0,
         y: 10.0,
     };
     app.apply_wayland_drop_events(vec![
         DropEvent::Hovered { x: 10.0, y: 10.0 },
-        dropped("a.adf"),
+        dropped(&first),
         DropEvent::Hovered { x: 10.0, y: 10.0 },
-        dropped("b.adf"),
+        dropped(&second),
     ]);
-    assert_eq!(app.disk_playlists[0], vec![PathBuf::from("b.adf")]);
+    assert_eq!(app.disk_playlists[0], std::slice::from_ref(&second));
+    std::fs::remove_file(first).unwrap();
+    std::fs::remove_file(second).unwrap();
     assert!(app.pending_dropped_files.is_empty());
     assert!(!app.drop_hover);
 }
@@ -11846,6 +11921,71 @@ fn dropped_floppy_that_fails_to_load_on_the_reset_zone_does_not_reset() {
         "the running machine is left alone"
     );
     assert!(app.osd.as_ref().unwrap().text.contains("load failed"));
+}
+
+#[test]
+fn reset_zone_rejects_a_bad_floppy_anywhere_without_replacing_the_playlist() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = dir.path().join("first.adf");
+    let second = dir.path().join("second.adf");
+    let bad = dir.path().join("broken.adf");
+    for path in [&first, &second] {
+        std::fs::write(path, vec![0u8; crate::floppy::ADF_SIZE]).unwrap();
+    }
+    std::fs::write(&bad, b"bad").unwrap();
+    let mut app = test_app();
+    let original = vec![first.clone(), second];
+    app.handle_dropped_files_at(original.clone(), DropTarget::InsertAndReset);
+    app.cycle_disk();
+    app.emu.bus_mut().mem.chip_ram[0x4000] = 0x55;
+    for paths in [vec![bad.clone()], vec![first, bad]] {
+        app.handle_dropped_files_at(paths, DropTarget::InsertAndReset);
+        assert_eq!(app.emu.bus().mem.chip_ram[0x4000], 0x55);
+        assert_eq!(app.disk_playlists[0], original);
+        assert_eq!(app.disk_playlist_index[0], 1);
+        assert_eq!(
+            app.emu.bus().floppy.inserted_disk_name(0).unwrap(),
+            "second.adf"
+        );
+    }
+    app.cycle_disk();
+    assert_eq!(
+        app.emu.bus().floppy.inserted_disk_name(0).unwrap(),
+        "first.adf"
+    );
+}
+
+#[test]
+fn bad_first_floppy_does_not_mount_a_cd_from_the_same_reset_drop() {
+    let dir = tempfile::tempdir().unwrap();
+    let bad = dir.path().join("bad.adf");
+    let iso = dir.path().join("new.iso");
+    std::fs::write(&bad, b"bad").unwrap();
+    std::fs::write(&iso, vec![0; 32 * crate::cdrom::DATA_SECTOR_BYTES]).unwrap();
+    let mut app = test_app();
+    app.emu.bus_mut().akiko = Some(crate::akiko::Akiko::new());
+    assert!(crate::cdrom::CdImage::load(&iso).is_ok());
+    app.handle_dropped_files_at(vec![iso, bad], DropTarget::InsertAndReset);
+    assert!(!app.emu.bus().cd_disc_inserted());
+}
+
+#[test]
+fn failed_swap_retries_the_same_playlist_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = dir.path().join("first.adf");
+    let next = dir.path().join("next.adf");
+    std::fs::write(&first, vec![0; crate::floppy::ADF_SIZE]).unwrap();
+    let mut app = test_app();
+    assert!(app.insert_disk_playlist(0, vec![first, next.clone()]));
+    app.cycle_disk();
+    assert_eq!(app.disk_playlist_index[0], 0);
+    std::fs::write(&next, vec![0; crate::floppy::ADF_SIZE]).unwrap();
+    app.cycle_disk();
+    assert_eq!(app.disk_playlist_index[0], 1);
+    assert_eq!(
+        app.emu.bus().floppy.inserted_disk_name(0).unwrap(),
+        "next.adf"
+    );
 }
 
 #[test]
