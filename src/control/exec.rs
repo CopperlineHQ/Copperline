@@ -524,10 +524,14 @@ fn toaster_record(
                 .map_err(|e| CtlError::io(format!("{e:#}")))?;
             Ok(json!({"output": name, "saved": file.map(|f| f.display().to_string())}))
         }
-        _ => Ok(json!({
-            "output": name,
-            "recording": output.recording_path().map(|f| f.display().to_string()),
-        })),
+        _ => {
+            let (recording, saved) = output.recording_paths();
+            Ok(json!({
+                "output": name,
+                "recording": recording.map(|f| f.display().to_string()),
+                "saved": saved.map(|f| f.display().to_string()),
+            }))
+        }
     }
 }
 

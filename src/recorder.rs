@@ -119,6 +119,15 @@ impl VideoRecorder {
         Self::from_file(file, path, width, height)
     }
 
+    /// An explicit MP4 must not take over a pending or retained capture.
+    pub(crate) fn create_staging(path: &Path, width: usize, height: usize) -> Result<Self> {
+        crate::paths::ensure_parent(path)
+            .with_context(|| format!("creating the directory for {}", path.display()))?;
+        let file = File::create_new(path)
+            .with_context(|| format!("claiming recording {}", path.display()))?;
+        Self::from_claimed(file, path, width, height)
+    }
+
     /// Claim a generated name before writing. For MP4 the intermediate AVI
     /// owns the name until conversion has created the final file. Test the
     /// final path *after* claiming the AVI so a just-completed conversion
@@ -128,11 +137,14 @@ impl VideoRecorder {
         width: usize,
         height: usize,
     ) -> Result<(Self, Option<PathBuf>)> {
-        crate::paths::ensure_parent(requested)?;
-        let stem = requested.file_stem().context("missing recording name")?;
+        crate::paths::ensure_parent(requested)
+            .with_context(|| format!("creating the directory for {}", requested.display()))?;
+        let stem = requested
+            .file_stem()
+            .with_context(|| format!("missing recording name in {}", requested.display()))?;
         let ext = requested
             .extension()
-            .context("missing recording extension")?;
+            .with_context(|| format!("missing recording extension in {}", requested.display()))?;
         let mp4 = mp4::is_mp4(requested);
         for suffix in 0u64.. {
             let mut name = stem.to_owned();
@@ -159,24 +171,38 @@ impl VideoRecorder {
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                     result => {
                         drop(file);
-                        std::fs::remove_file(&avi)?;
-                        result?;
+                        std::fs::remove_file(&avi)
+                            .with_context(|| format!("releasing recording {}", avi.display()))?;
+                        result
+                            .with_context(|| format!("checking recording {}", target.display()))?;
                         continue;
                     }
                 }
             }
             return Ok((
-                Self::from_file(file, &avi, width, height)?,
+                Self::from_claimed(file, &avi, width, height)?,
                 mp4.then_some(target),
             ));
         }
         unreachable!()
     }
 
+    // Only an exclusively created file belongs to us to remove on failure.
+    fn from_claimed(file: File, path: &Path, width: usize, height: usize) -> Result<Self> {
+        Self::from_file(file, path, width, height).inspect_err(|_| Self::discard_claim(path))
+    }
+
+    pub(crate) fn discard_claim(path: &Path) {
+        if let Err(error) = std::fs::remove_file(path) {
+            log::warn!("removing failed recording {}: {error}", path.display());
+        }
+    }
+
     fn from_file(file: File, path: &Path, width: usize, height: usize) -> Result<Self> {
         let mut out = BufWriter::new(file);
         let header = build_header(width as u32, height as u32);
         out.write_all(&header)
+            .and_then(|()| out.flush())
             .with_context(|| format!("writing AVI header to {}", path.display()))?;
         Ok(Self {
             out,
@@ -196,6 +222,11 @@ impl VideoRecorder {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    #[cfg(test)]
+    pub(crate) fn limit_to_current_frames(&mut self) {
+        self.file_limit = self.pos + 8 + 16 * self.index.len() as u64;
     }
 
     /// Captured length so far, from the audio clock (exact emulated time).
@@ -804,6 +835,26 @@ mod tests {
         assert!((fps - 49.92).abs() < 1e-9, "fps {fps}");
         // No audio: nominal PAL fallback.
         assert_eq!(video_timebase(123, 0), (50, 1));
+    }
+
+    #[test]
+    fn failed_recording_setup_names_the_path_and_cleans_the_claim() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("take.recording.avi");
+        std::fs::write(&path, []).unwrap();
+        // A read-only handle makes writing the initial header fail.
+        let error = VideoRecorder::from_claimed(File::open(&path).unwrap(), &path, 16, 16)
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("take.recording.avi"));
+        assert!(!path.exists());
+
+        std::fs::write(&path, b"keep").unwrap();
+        let error = VideoRecorder::create_auto(&path.join("other.avi"), 16, 16)
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("other.avi"));
+        assert_eq!(std::fs::read(&path).unwrap(), b"keep");
     }
 
     #[test]

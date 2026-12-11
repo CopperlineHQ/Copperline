@@ -160,7 +160,9 @@ impl Recording {
                     encode(&mut recorder, &scaled)?;
                 }
                 Ok(recorder)
-            })?;
+            })
+            .inspect_err(|_| VideoRecorder::discard_claim(&capture))
+            .with_context(|| format!("starting recorder for {}", capture.display()))?;
         Ok((
             Self {
                 path: capture,

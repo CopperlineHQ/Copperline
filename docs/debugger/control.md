@@ -800,9 +800,12 @@ pretty-printed JSON with the same fields.
 - `capture.region_digest {"x": ..., "y": ..., "w": ..., "h": ...}`: Return the FNV-1a hash of the `w` by `h` rectangle at (`x`, `y`) (default 0, 0), in `capture.screenshot` coordinates; a rectangle outside the frame is an error.
 
 ### Video Toaster
-- `toaster.status`: Report the Video Toaster card in `[video_slot]`: Program sources (`program.a`, `program.b`), fader position (`program.fader`, 0-255) and mix mode (`program.mode`), `preview` source, framestore input, matte, video inputs 1-4 (host folder, files, pinned file, active playback), `media_root`, and any active recording. Fails when no card is fitted.
+- `toaster.status`: Report the Video Toaster card in `[video_slot]`: Program sources (`program.a`, `program.b`), fader position (`program.fader`, 0-255) and mix mode (`program.mode`), `preview` source, framestore input, matte, video inputs 1-4 (host folder, files, pinned file, active playback), `media_root`, and each output's active `recording` or AVI `saved` at the size limit. Fails when no card is fitted.
 - `toaster.capture {"output": "program"|"preview"|"both", "path": "..."}`: Save the Toaster's Program and/or Preview output (default `"both"`, 640x480 square pixels) as PNG (`-program` and `-preview` are appended to `path` when `"both"` is requested; without `path` files go to the screenshots folder). Over MCP, the PNGs are attached as image blocks.
-- `toaster.record {"action": "start"|"stop"|"status", "output": "program"|"preview", "path": "..."}`: Start or stop AVI recording of a Toaster output (`output` defaults to `"program"`, `action` to `"status"`), or query recording status. Both `start` and `stop` drain fields the machine has produced so recordings align to the emulated frame; without `path`, `start` writes a timestamped `.avi` into the card's `Output` folder.
+- `toaster.record {"action": "start"|"stop"|"status", "output": "program"|"preview", "path": "..."}`: Start, stop or query a Toaster recording (`output` defaults to `"program"`, `action` to `"status"`). Both `start` and `stop` drain fields the machine has produced so recordings align to the emulated frame.
+  Without `path`, `start` picks a timestamped name in the card's `Output` folder using the selected recording format.
+  An explicit `.mp4` path requires its sibling `.recording.avi` to be free.
+  When recording stops at the 4 GiB limit, `status` returns `recording: null` and the kept AVI path in `saved`. The next `stop` returns that path once. Starting another recording clears it.
 - `toaster.input {"input": 1|2|3|4, "file": "..."}`: Hold video input 1-4 to a single host still or video file (`ffmpeg`-readable) instead of its folder; omit `file` or pass `null` to return to the folder.
 
 ### Streaming events

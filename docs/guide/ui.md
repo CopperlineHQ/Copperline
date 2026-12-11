@@ -349,7 +349,8 @@ under the pointer:
   the power button off and on would, so it boots from the new disk. A
   machine that is switched off is switched on. Copperline checks every
   floppy in a multi-disk drop, including the ones queued for later swaps.
-  If a floppy fails to load, DF0 keeps its previous disk and playlist.
+  If a floppy fails to load, DF0 keeps its previous disk and playlist
+  and a CD in the same drop stays out of the drive.
   If any dropped disk fails to load, the machine stays running.
 
 A floppy image can also be dropped on a drive's buttons in the status bar
@@ -371,7 +372,9 @@ What a drop does depends on the kind of file:
   with dots in the middle. Hover over or focus a drive row to read its full
   mounted filename. Dropping several floppies
   at once queues them all as the target drive's swap playlist, exactly
-  like a multi-selection in the disk dialog. A dropped `.zip` is checked
+  like a multi-selection in the disk dialog. A failed swap keeps the
+  current position, so the next swap retries the same disk.
+  A dropped `.zip` is checked
   for a WHDLoad slave; without one, it is loaded as a floppy image, just
   like selecting it through the drive's disk button.
 - **CD images** (`.cue`/`.iso`/`.nrg`/`.chd`) mount in the machine's CD drive
@@ -381,7 +384,8 @@ What a drop does depends on the kind of file:
 - **WHDLoad packages** (`.lha`, `.lzh`, `.zip`, or a bare `.slave`) reboot
   the machine straight into the game through the
   [WHDLoad booter](whdload.md), keeping any explicit machine choices,
-  whichever zone they are dropped on.
+  whichever zone they are dropped on. The first game takes priority
+  over floppies and CDs in the same drop.
   A ZIP containing a `.slave` or `.slav` file takes this path even if it
   also contains disk images.
   Dropped on the configuration screen they fill the **WHDLoad** page's
@@ -1336,7 +1340,8 @@ encoded. The same naming rule applies to automatic Toaster recordings.
 Both formats use a single AVI during capture. If the next frame or its
 audio would bring the file to 4 GiB, Copperline stops and saves the AVI
 through the last complete frame. For MP4 captures, look for the
-`.recording.avi` file. Start another recording to continue.
+`.recording.avi` file. The Toaster monitor reports the name of the
+kept AVI on screen. Start another recording to continue.
 
 The file is an AVI with lossless ZMBV video (the DOSBox capture codec:
 zlib-compressed keyframes plus frame deltas, which keeps typical Amiga

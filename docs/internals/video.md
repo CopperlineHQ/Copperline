@@ -2233,6 +2233,11 @@ trades the AVI for the MP4 once ffmpeg has succeeded and the MP4 exists;
 dropping a running one (quitting) detaches ffmpeg rather than killing it,
 so the MP4 still appears and the AVI stays. The Video Toaster's Program
 recordings use the same module with a 480-line Lanczos scale instead.
+The writer claims the intermediate AVI with `create_new` and removes
+it if setup fails. Automatic recordings retry with a numbered name.
+An explicit MP4 start fails if its AVI is still present. When the
+size limit ends a take, `CardOutput` retains the finalized AVI path
+for the monitor and control protocol until Stop or a new recording.
 
 ## GIF clips (`gifclip.rs`)
 

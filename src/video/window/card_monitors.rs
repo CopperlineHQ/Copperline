@@ -1507,10 +1507,20 @@ impl CardMonitors {
 
     /// Keep each window's title with its recording (the painters follow
     /// the frames and the lamp by themselves).
-    pub(super) fn poll(&mut self) {
+    pub(super) fn poll(&mut self) -> Option<String> {
+        let mut notice = None;
         for w in &mut self.windows {
             let shown = (w.output.is_recording(), w.output.saving());
             if shown != w.shown {
+                if w.shown.0 && !shown.0 {
+                    if let (_, Some(path)) = w.output.recording_paths() {
+                        notice = Some(format!(
+                            "{} AVI limit (4 GiB), kept {}",
+                            w.output.name(),
+                            super::display_file_name(&path)
+                        ));
+                    }
+                }
                 w.shown = shown;
                 w.window.set_title(&w.title());
             }
@@ -1522,6 +1532,7 @@ impl CardMonitors {
                 }
             }
         }
+        notice
     }
 
     /// The card's sound level: the Program monitor's volume, nothing with
@@ -1737,7 +1748,9 @@ impl super::App {
                 .map(|p| (p, r.window.outer_size()))
         });
         self.card_monitors.sync(event_loop, outputs, beside);
-        self.card_monitors.poll();
+        if let Some(notice) = self.card_monitors.poll() {
+            self.show_osd(notice);
+        }
         if let Some(gain) = self.card_monitors.speaker_change() {
             self.emu.bus_mut().set_video_slot_volume(gain);
         }

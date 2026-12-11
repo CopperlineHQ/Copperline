@@ -1747,16 +1747,16 @@ fn build() -> Vec<ToolDef> {
         ),
         entry(
             "toaster.record",
-            "Start or stop recording a Toaster output to an AVI, or report whether one \
+            "Start or stop recording a Toaster output to AVI or MP4, or report whether one \
              is recording (`action` start|stop|status, default status). `output` is \
              program (default) or preview. Without `path` a start records to a new, \
-             time-stamped file in the card's Output folder. Recording keeps every frame \
-             the card produces, whatever the host's speed.",
+             time-stamped file in the card's Output folder. If the AVI reaches 4 GiB, \
+             status and the next stop report the kept AVI path in `saved`.",
             object(
                 vec![
                     ("action", enumeration("What to do", &["start", "stop", "status"])),
                     ("output", enumeration("Which output", &["program", "preview"])),
-                    ("path", string("Host path of the .avi to record (start only)")),
+                    ("path", string("Host path of the .avi or .mp4 to record (start only)")),
                 ],
                 &[],
             ),

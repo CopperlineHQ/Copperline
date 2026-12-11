@@ -1381,9 +1381,11 @@ impl Card {
             .outputs()
             .iter()
             .map(|o| {
+                let (recording, saved) = o.recording_paths();
                 serde_json::json!({
                     "name": o.name(),
-                    "recording": o.recording_path().map(|p| p.display().to_string()),
+                    "recording": recording.map(|p| p.display().to_string()),
+                    "saved": saved.map(|p| p.display().to_string()),
                 })
             })
             .collect();
