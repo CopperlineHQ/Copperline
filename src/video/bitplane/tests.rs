@@ -3705,6 +3705,124 @@ fn aga_sprite_colour_bank_switches_one_35ns_sample_into_its_column() {
 }
 
 #[test]
+fn attached_sprite_reload_priority_is_independent_per_channel_and_half_pixel() {
+    let control = ControlState {
+        agnus_revision: AgnusRevision::AgaAlice,
+        bplcon3: BPLCON3_SPRES_SHRES,
+        ..ControlState::default()
+    };
+    let line = SpriteLine {
+        beam_y: PAL_VISIBLE_LINE0,
+        hstart: SPRITE_HSTART_FB0,
+        hsub_70ns: false,
+        hsub_35ns: false,
+        x_start: 0,
+        x_stop: 2,
+        data: 0xa000,
+        datb: 0,
+        data_ext: [0; 3],
+        datb_ext: [0; 3],
+        width_words: 1,
+        attached: true,
+    };
+    // Each reload supplies 2 where the earlier segment was transparent.
+    // The odd channel is displaced by one sample, including its clip end.
+    let reload = SpriteLine {
+        data: 0,
+        datb: 0xffff,
+        ..line
+    };
+    let even = [line, reload];
+    let odd = even.map(|line| SpriteLine {
+        hsub_35ns: true,
+        ..line
+    });
+    let mut samples = [0; FB_WIDTH * 2];
+    let span = sample_attached_sprite_row(&even, &odd, line.beam_y, control, &[], &mut samples);
+    assert_eq!(span, 0..3);
+    assert_eq!(&samples[..6], &[1, 6, 9, 6, 8, 0]);
+}
+
+#[test]
+fn attached_sprite_rows_match_individual_samples_across_width_and_resolution_changes() {
+    let control = ControlState {
+        agnus_revision: AgnusRevision::AgaAlice,
+        bplcon3: BPLCON3_SPRES_LORES,
+        ..ControlState::default()
+    };
+    let segments = [
+        ControlSegment {
+            x: 9,
+            control: ControlState {
+                bplcon3: BPLCON3_SPRES_HIRES,
+                ..control
+            },
+        },
+        ControlSegment {
+            x: 23,
+            control: ControlState {
+                bplcon3: BPLCON3_SPRES_SHRES,
+                ..control
+            },
+        },
+    ];
+    for width_words in [1, 2, 4] {
+        let line = SpriteLine {
+            beam_y: PAL_VISIBLE_LINE0,
+            hstart: SPRITE_HSTART_FB0 - 2,
+            hsub_70ns: true,
+            hsub_35ns: true,
+            x_start: 0,
+            x_stop: FB_WIDTH,
+            data: 0xaa55,
+            datb: 0x33cc,
+            data_ext: [0x0123, 0x4567, 0x89ab],
+            datb_ext: [0xfedc, 0xba98, 0x7654],
+            width_words,
+            attached: true,
+        };
+        let lines = [
+            SpriteLine {
+                beam_y: line.beam_y + 1,
+                data: 0xffff,
+                ..line
+            },
+            SpriteLine {
+                x_start: 7,
+                x_stop: 19,
+                data: 0xf00f,
+                ..line
+            },
+            line,
+            SpriteLine {
+                hstart: SPRITE_HSTART_FB0 + FB_WIDTH as i32 / 2 - 3,
+                ..line
+            },
+        ];
+        // Use the original point sampler as an independent lookup for each
+        // half pixel. Exercise the odd channel with no even partner.
+        let samplers = lines
+            .iter()
+            .filter(|l| l.beam_y == line.beam_y)
+            .map(|l| SpriteLineSampler::new(l, control, &segments))
+            .collect::<Vec<_>>();
+        let mut samples = [0; FB_WIDTH * 2];
+        let span =
+            sample_attached_sprite_row(&[], &lines, line.beam_y, control, &segments, &mut samples);
+        assert!(span.end <= FB_WIDTH);
+        for (i, &sample) in samples.iter().enumerate() {
+            let expected = samplers
+                .iter()
+                .map(|s| s.subpixel_bits_at(i as i32))
+                .find(|&v| v != 0)
+                .unwrap_or(0);
+            assert_eq!(sample, expected << 2, "width={width_words} sample={i}");
+            assert!(sample == 0 || span.contains(&(i / 2)));
+        }
+    }
+}
+
+#[test]
 fn bplcon3_spres_hires_applies_to_attached_sprite_pairs() {
     let mut state = RenderState {
         dmacon: DMACON_DMAEN | DMACON_SPREN,

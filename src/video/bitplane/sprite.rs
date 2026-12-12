@@ -1295,6 +1295,51 @@ where
     clxdat
 }
 
+/// Expand one attached pair into a zeroed row of 35 ns colour indices.
+/// Return the range of framebuffer columns containing the samples.
+/// Captured and manual segments may overlap and need not be sorted. The
+/// first nonzero sample wins independently in each channel, so a later
+/// segment can fill a transparent hole without replacing its partner.
+pub(super) fn sample_attached_sprite_row(
+    even_lines: &[SpriteLine],
+    odd_lines: &[SpriteLine],
+    beam_y: i32,
+    control: ControlState,
+    segments: &[ControlSegment],
+    samples: &mut [u8; FB_WIDTH * 2],
+) -> std::ops::Range<usize> {
+    let mut start = samples.len();
+    let mut stop = 0;
+    for (lines, shift) in [(even_lines, 0), (odd_lines, 2)] {
+        let mask = 3 << shift;
+        for line in lines.iter().filter(|line| line.beam_y == beam_y) {
+            let sampler = SpriteLineSampler::new(line, control, segments);
+            let (clip_start, clip_stop) = sampler.clip_subpixels();
+            let clip_start = clip_start.max(0);
+            let clip_stop = clip_stop.min(samples.len() as i32);
+            for bit in 0..sampler.bit_count {
+                let value = sampler.bit_values[bit] << shift;
+                if value == 0 {
+                    continue;
+                }
+                let left = sampler.bit_stops_subpixels[bit].max(clip_start);
+                let right = sampler.bit_stops_subpixels[bit + 1].min(clip_stop);
+                if left >= right {
+                    continue;
+                }
+                start = start.min(left as usize);
+                stop = stop.max(right as usize);
+                for sample in &mut samples[left as usize..right as usize] {
+                    if *sample & mask == 0 {
+                        *sample |= value;
+                    }
+                }
+            }
+        }
+    }
+    start / 2..stop.div_ceil(2)
+}
+
 pub(super) fn render_attached_sprite_pair_lines(
     even_sprite: usize,
     even_lines: &[SpriteLine],
@@ -1324,65 +1369,39 @@ pub(super) fn render_attached_sprite_pair_lines(
             continue;
         }
 
-        let even_beam_lines: Vec<SpriteLineSampler<'_>> = even_lines
-            .iter()
-            .filter(|line| line.beam_y == beam_y)
-            .map(|line| SpriteLineSampler::new(line, base_controls[y], &control_segments[y]))
-            .collect();
-        let odd_beam_lines: Vec<SpriteLineSampler<'_>> = odd_lines
-            .iter()
-            .filter(|line| line.beam_y == beam_y)
-            .map(|line| SpriteLineSampler::new(line, base_controls[y], &control_segments[y]))
-            .collect();
-
-        let mut x_start = FB_WIDTH as i32;
-        let mut x_stop = 0i32;
-        for line in even_beam_lines.iter().chain(odd_beam_lines.iter()) {
-            if let Some((start, stop)) = line.framebuffer_range() {
-                x_start = x_start.min(start);
-                x_stop = x_stop.max(stop);
-            }
-        }
-        x_start = x_start.max(clip.x_start as i32);
-        x_stop = x_stop.min(clip.x_stop as i32);
-        if x_start >= x_stop {
-            continue;
-        }
-
-        for x in x_start..x_stop {
-            let x_usize = x as usize;
-            let even_left = sprite_line_samplers_subpixel_bits_at(&even_beam_lines, x * 2);
-            let even_right = sprite_line_samplers_subpixel_bits_at(&even_beam_lines, x * 2 + 1);
-            let odd_left = sprite_line_samplers_subpixel_bits_at(&odd_beam_lines, x * 2);
-            let odd_right = sprite_line_samplers_subpixel_bits_at(&odd_beam_lines, x * 2 + 1);
-            if even_left | even_right | odd_left | odd_right == 0 {
+        let mut samples = [0u8; FB_WIDTH * 2];
+        let span = sample_attached_sprite_row(
+            even_lines,
+            odd_lines,
+            beam_y,
+            base_controls[y],
+            &control_segments[y],
+            &mut samples,
+        );
+        for x in span.start.max(clip.x_start)..span.end.min(clip.x_stop) {
+            let left = samples[2 * x];
+            let right = samples[2 * x + 1];
+            let active = left | right;
+            if active == 0 {
                 continue;
             }
-            let control = control_at_x(base_controls[y], &control_segments[y], x_usize);
-            let fb_idx = y * FB_WIDTH + x_usize;
-            if display_gate.collision_open_at(control, y, x_usize) {
+            let control = control_at_x(base_controls[y], &control_segments[y], x);
+            let fb_idx = y * FB_WIDTH + x;
+            if display_gate.collision_open_at(control, y, x) {
                 clxdat |= generated_sprite_pair_collision_bits(
                     even_sprite,
                     fb_idx,
                     control.clxcon,
-                    even_left != 0 || even_right != 0,
-                    odd_left != 0 || odd_right != 0,
+                    active & 0b0011 != 0,
+                    active & 0b1100 != 0,
                     sprite_group_mask,
                     collision_pixels,
                     playfield_mask,
                 );
             }
-            let [left_open, right_open] = display_gate.open_halves(control, y, x_usize);
-            let left_idx = if left_open {
-                even_left | (odd_left << 2)
-            } else {
-                0
-            };
-            let right_idx = if right_open {
-                even_right | (odd_right << 2)
-            } else {
-                0
-            };
+            let [left_open, right_open] = display_gate.open_halves(control, y, x);
+            let left_idx = if left_open { left } else { 0 };
+            let right_idx = if right_open { right } else { 0 };
             let subpixel_masks = sprite_subpixels.playfield_masks[fb_idx];
             let left_visible =
                 left_idx != 0 && sprite_has_priority(even_sprite, subpixel_masks[0], control);
@@ -1399,11 +1418,11 @@ pub(super) fn render_attached_sprite_pair_lines(
                 continue;
             }
             let bank_controls =
-                sprite_bank_controls(base_controls[y], &control_segments[y], x_usize, control);
+                sprite_bank_controls(base_controls[y], &control_segments[y], x, control);
             let resolve = |idx, half: usize| {
                 let color_idx = sprite_color_entry(bank_controls[half], even_sprite, idx, true);
                 let entry =
-                    palette_entry_at_x(&base_palettes[y], &palette_segments[y], x_usize, color_idx);
+                    palette_entry_at_x(&base_palettes[y], &palette_segments[y], x, color_idx);
                 sprite_pixel_rgba(control, entry)
             };
             let same_bank = bank_controls[0].bplcon4 == bank_controls[1].bplcon4;
@@ -1418,7 +1437,7 @@ pub(super) fn render_attached_sprite_pair_lines(
                     )
                 };
             let canvas_scale = super::active_canvas_scale();
-            let out_base = y * FB_WIDTH * canvas_scale + x_usize * canvas_scale;
+            let out_base = y * FB_WIDTH * canvas_scale + x * canvas_scale;
             paint_sprite_subpixel_pair(
                 fb,
                 out_base,
@@ -1458,19 +1477,6 @@ pub(super) fn sprite_lines_pixel_bits_at(
         .filter(|line| line.beam_y == beam_y)
         .find_map(|line| {
             let idx = sprite_line_pixel_bits_at(line, x, base_controls[y], &control_segments[y]);
-            (idx != 0).then_some(idx)
-        })
-        .unwrap_or(0)
-}
-
-pub(super) fn sprite_line_samplers_subpixel_bits_at(
-    lines: &[SpriteLineSampler<'_>],
-    subpixel: i32,
-) -> u8 {
-    lines
-        .iter()
-        .find_map(|line| {
-            let idx = line.subpixel_bits_at(subpixel);
             (idx != 0).then_some(idx)
         })
         .unwrap_or(0)
