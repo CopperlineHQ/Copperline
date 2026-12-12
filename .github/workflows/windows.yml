@@ -142,7 +142,14 @@ jobs:
         env:
           # What ships is profile-guided: release tags, and manual runs,
           # which attach to a release or try this path on a branch.
-          COPPERLINE_PGO: ${{ (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch') && '1' || '0' }}
+          # Except ARM64: its instrumented binary (-Cprofile-generate)
+          # crashed with an access violation in every training run on the
+          # hosted windows-11-arm runner while the plain ARM64 build and
+          # the x64 instrumented one ran clean, so ARM64 ships a plain
+          # release build until that is understood.
+          # TODO: find why the instrumented aarch64-pc-windows-msvc binary
+          # crashes and take ARM64 back onto the profile-guided path.
+          COPPERLINE_PGO: ${{ matrix.arch != 'arm64' && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch') && '1' || '0' }}
         run: |
           if ($env:COPPERLINE_PGO -eq "1") {
             packaging/windows/build-zip.ps1 -Target ${{ matrix.target }} -Pgo

@@ -94,13 +94,14 @@ for the earlier release notes.
   user Copper list waits, allows oversized classic Amiga screens to open in
   their requested display mode, keeps a hidden screen title bar out of the
   screen's bitmap and accepts semaphore calls made in supervisor mode.
-- Release builds for Linux, macOS and Windows are made with
+- Release builds for Linux, macOS and Windows x64 are made with
   profile-guided optimisation and need less host CPU for the same
   emulation. Measured on eight runs of real titles: about a fifth less on
   Linux x86-64 (between 10% and 26% fewer host cycles), about a fifth less
   on an Intel Mac and over a quarter less on Apple Silicon
   (docs/internals/jit-performance.md, "Profile-guided release builds").
-  The Windows builds are made the same way and have not been measured.
+  The Windows x64 build is made the same way and has not been measured;
+  the Windows ARM64 build is a plain release build, as before.
   The emulated machine is unchanged: a save state from the new build
   matches one from a plain build of the same source in everything but the
   time it was saved. `tools/pgo-build.sh` makes the same build from source

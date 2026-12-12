@@ -454,7 +454,8 @@ Which packages use it, and when:
 |---|---|---|
 | Linux AppImage, net helper and tools tarballs | every run of the `AppImage` workflow | `build-appimage.sh` calls `tools/pgo-build.sh`. This is the run that shows first when a change breaks the training. |
 | macOS disk image, both slices | `v*` tags and manual runs of the `macOS` workflow | The build job calls `tools/pgo-build.sh --target` for each slice. The arm64 one trains natively; the x86-64 one is cross-compiled and trains under Rosetta. Branch and pull request runs build plain. |
-| Windows installer and ZIP, both architectures | `v*` tags and manual runs of the `Windows` workflow | The build job passes `-Pgo` to `build-zip.ps1`, which runs `tools/pgo-build.sh` under Git for Windows' bash. Branch and pull request runs build plain. |
+| Windows installer and ZIP, x64 | `v*` tags and manual runs of the `Windows` workflow | The build job passes `-Pgo` to `build-zip.ps1`, which runs `tools/pgo-build.sh` under Git for Windows' bash. Branch and pull request runs build plain. |
+| Windows installer and ZIP, ARM64 | no | Its instrumented binary crashes in every training run on the hosted ARM64 runner (see below), so the workflow builds it plain. |
 | Libretro cores | no | The core is a shared library with no command line to train through: it would need its own instrumented build, driven by a libretro frontend. |
 | Homebrew | no | It builds on the user's machine with Homebrew's Rust, which has no `llvm-profdata`. |
 | Browser build | no | The toolchain has no profiling runtime for `wasm32-unknown-unknown`. |
@@ -480,9 +481,12 @@ arm64 jobs have each got through the instrumented build and the training,
 and neither has yet finished a profile-guided final build: the first
 attempts ran out of memory on Linux and out of time on macOS, which the
 link limit and the longer timeout are there for. The Windows path (Git
-Bash, both architectures) was written without a Windows machine and has
-not been run at all; the first manual run of the `Windows` workflow is its
-test.
+Bash) was first run for 1.4.0, by the manual run of the `Windows` workflow
+before the tag: x64 built, trained and passed its smoke tests. On ARM64
+the instrumented binary built, but every training run of it ended in an
+access violation (the plain ARM64 build of the same commit passes its unit
+tests and golden renders), so the workflow builds ARM64 plain until the
+cause is found.
 
 Rules for changing it:
 

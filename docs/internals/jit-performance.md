@@ -140,8 +140,9 @@ would hide the performance effect that required the refresh.
 
 ## Profile-guided release builds
 
-The Linux, macOS and Windows release packages are built with
-profile-guided optimisation (PGO) by `tools/pgo-build.sh`: an instrumented
+The Linux, macOS and Windows x64 release packages are built with
+profile-guided optimisation (PGO) by `tools/pgo-build.sh` (Windows ARM64
+ships a plain build for now; `RELEASE.md` has why): an instrumented
 build of the emulator
 (`-Cprofile-generate`), training runs of it, and then the release build
 with the merged profile (`-Cprofile-use`). The
@@ -266,7 +267,7 @@ where a plain build of the same three binaries took 9.5, and its largest
 process was no larger than the plain build's (10.5 GB resident in both).
 The x86-64 slice builds the same way on Apple Silicon, cross-compiled with
 the instrumented binary training under Rosetta: 26 minutes on the M5,
-about three of them training. The Windows builds have not been measured.
+about three of them training. The Windows x64 build has not been measured.
 
 ### Checking that nothing emulated changed
 
