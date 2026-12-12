@@ -23,8 +23,8 @@
 class Copperline < Formula
   desc "Cycle-driven Amiga emulator (OCS/ECS/AGA) written in Rust"
   homepage "https://copperline.dev/"
-  url "https://github.com/CopperlineHQ/Copperline/archive/refs/tags/v1.3.0.tar.gz"
-  sha256 "5fe04744c04bfa9fe81bb62a9f7ace664f1033bd03f08a6383475fc6e10a84a8"
+  url "https://github.com/CopperlineHQ/Copperline/archive/refs/tags/v1.4.0.tar.gz"
+  sha256 "ac9335d2a4d840e7c6597eaa48c08343d1c857147bea750ec28d9f36fe6c0c7f"
   license "GPL-3.0-or-later"
   head "https://github.com/CopperlineHQ/Copperline.git", branch: "main"
 
