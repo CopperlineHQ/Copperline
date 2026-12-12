@@ -17,11 +17,41 @@ The two halves are consumed exactly as WinUAE and FS-UAE take them.
 
 ## Provenance
 
-Built from source on 2026-11-20 from AROS upstream master
-(https://github.com/aros-development-team/AROS) at commit `b6dcaeeaa2`.
-No local patch and no unmerged pull request is carried.
+Copperline ROM 46.12 was built on 2026-12-12 from
+[`CopperlineHQ/AROS_ROM` at `cce29f497e`](https://github.com/CopperlineHQ/AROS_ROM/commit/cce29f497e8c976f3bf55f43db3e43ec137c879f)
+on `main`, without local patches. The fork starts from
+[upstream AROS `06b625d7f2`](https://github.com/aros-development-team/AROS/commit/06b625d7f2a965aed05efcedad02493273697243).
 
-The build links `.rom` at 494,524 bytes and `.ext` at 482,996 bytes of the
+The fork replaces the no-media display with the Copperline logo, ROM
+version and alternating floppy and CD animation. Its Amiga changes also
+correct the horizontal position and line-256 wrap of user Copper waits
+(`6768708423`), preserve the requested mode on oversized classic screens
+(`f7c74720ac`), keep hidden title bars out of the bitmap (`52dd1a21f8`)
+and allow supervisor-mode semaphore calls (`7859a45129`).
+
+Built with GCC 6.5.0 and binutils 2.32, the main bank uses 496,600 bytes
+(27,688 spare) and the extended bank uses 486,456 bytes (37,832 spare).
+The two banks contain the same 75 resident modules as the November build.
+
+A bare assembler probe calling `AvailMem(0)` at `--run` entry found 80
+fewer bytes free on each machine. Both columns use the same probe on
+Copperline `3d80ff9e` with `--factory` and no Fast RAM. The probe differs
+in size from the one used in November.
+
+| Machine                       | November ROM | Copperline ROM |
+|-------------------------------|-------------:|---------------:|
+| A500, 512K chip + 512K slow   |      785,488 |        785,408 |
+| A500, 1 MB chip only          |      788,736 |        788,656 |
+| A1200, 2 MB chip only         |    1,824,008 |      1,823,928 |
+
+On the 512K chip + 512K slow A500, free chip RAM stays at 509,112 bytes.
+
+## Earlier builds
+
+The 2026-11-20 refresh used upstream AROS master `b6dcaeeaa2` with no
+local patch or unmerged pull request.
+
+That build linked `.rom` at 494,524 bytes and `.ext` at 482,996 bytes of the
 524,288-byte banks, leaving 29,764 and 41,292 bytes spare (2,072 and 2,184
 at the previous refresh). The ROM carries the same 75 resident modules.
 The room comes from upstream work to shrink the m68k ROM:
@@ -737,13 +767,17 @@ device list with a 64-bit UQUAD block count under a 32-bit `%d` specifier,
 so every following argument read from the wrong varargs offset and the Exec
 Bootstrap Task crashed on machines with RDB drives attached.
 
-Build recipe (Linux, or a Linux container; the AROS crosstools do not build
-cleanly on macOS):
+## Building the bundled ROM
 
-    git clone https://github.com/aros-development-team/AROS.git
-    cd AROS && git submodule update --init   # catalog strings live in submodules
+Build on Linux in a fresh build directory. The AROS crosstools do not
+build cleanly on macOS. To use the source revision shipped here, run
+
+    git clone https://github.com/CopperlineHQ/AROS_ROM.git
+    cd AROS_ROM
+    git checkout --detach cce29f497e8c976f3bf55f43db3e43ec137c879f
+    git submodule update --init --recursive
     mkdir ../build && cd ../build
-    ../AROS/configure --target=amiga-m68k    # needs python3-mako and python3-yaml
+    ../AROS_ROM/configure --target=amiga-m68k    # needs python3-mako and python3-yaml
     make kernel-link-amiga-m68k
     # ROMs land in bin/amiga-m68k/gen/boot/aros-amiga-m68k-{rom,ext}.bin
 
@@ -752,25 +786,15 @@ Installing new images here also means pinning their SHA-256 digests in
 boots both its baseline and candidate binaries on these images and refuses
 to run against unpinned ones.
 
-A build that carries an unmerged pull request merges its head into master
-in the source tree first, so the provenance above is a commit pair anyone
-can reproduce:
-
-    git fetch https://github.com/<author>/AROS.git <branch>
-    git merge FETCH_HEAD                     # from upstream master
-
 Reconfiguring a fresh build directory against an existing crosstools tree
 avoids rebuilding the cross compiler and avoids the stale generated
 headers an incremental build across commits leaves behind:
 
-    ../AROS/configure --target=amiga-m68k --with-aros-toolchain=yes \
+    ../AROS_ROM/configure --target=amiga-m68k --with-aros-toolchain=yes \
         --with-aros-toolchain-install=<old build>/bin/linux-<arch>/tools/crosstools
     cp -a <old build>/bin/Sources/. bin/Sources/   # skip the source downloads
 
-Refreshing from the official nightly is a simpler alternative:
-download `AROS-<date>-amiga-m68k-boot-iso.zip` from
-https://sourceforge.net/projects/aros/files/nightly2/, extract the ISO, and
-pull `boot/amiga/aros-rom.bin` and `boot/amiga/aros-ext.bin` (renamed to the
-WinUAE/FS-UAE convention used here). Both files must be exactly 524288 bytes
-(512 KiB). Also refresh `LICENSE` and `ACKNOWLEDGEMENTS` from the same
-source tree.
+Both files must be exactly 524288 bytes (512 KiB). The ROM embeds the
+build date and Git origin URL, so building the same revision on another
+date or from a different clone URL can change the checksums. Refresh
+`LICENSE` and `ACKNOWLEDGEMENTS` from the same source tree.

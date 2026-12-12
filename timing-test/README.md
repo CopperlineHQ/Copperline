@@ -607,6 +607,26 @@ to the probe: line 40 and line 76 respectively. With that boot block the
 two ROMs render those two probes identically at four of six sync lines; at
 the other two they differ by the sync loop's sub-line jitter.
 
+The 2026-12-12 switch to Copperline ROM 46.12 (`cce29f497e`) moved the
+entry to the probe at $30000 from line 235 to 265 on the OCS and ECS
+machines and from line 189 to 143 on the AGA machine. The same ten
+renders changed. The other 94 matched pixel for pixel.
+
+To check the effect of the start line, a temporary boot block disabled
+interrupts and DMA after the disk read and waited for a chosen beam line
+before jumping to the unmodified probe. On line 40 both ROMs agreed
+pixel for pixel on `posprobe-v8`, `a500-display-boundaries` and
+`bltprobe-post`. They also agreed on `jit-bus-boundary` on line 120.
+The old ROM reproduced the new `bltprobe-pace` and `irqprobe-window`
+images on line 40, and both `memprobe-chipmirror` images with seven or
+eight NOPs added after that wait.
+
+With the normal boot block, `a500-cia-request` changed only in the
+inherited timer-B bit and one beam sample. The timing table changed in
+11 of 32 rows, including one-tick shifts in the slow-RAM loops and a
+change from $22 to $16 in the first VERTB poll (row 22). The committed
+images use the normal boot block throughout.
+
 The OneROM A500 CIA/interrupt timing corrections refresh these two references:
 the timing table changes with the corrected CIA transfer, START/STOP,
 running FORCE LOAD hold, interrupt timing and fixed-DMA starvation counting;

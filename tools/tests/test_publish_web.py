@@ -575,9 +575,11 @@ class Notices(unittest.TestCase):
         aros = publish_web.REPO / "assets/aros"
         self.assertEqual(texts["aros-license"], (aros / "LICENSE").read_text())
         self.assertEqual(texts["aros-acknowledgements"], (aros / "ACKNOWLEDGEMENTS").read_text())
-        # The source notice is the file that names the AROS repository and
-        # the commit the ROM was built from.
+        # The notice names the fork revision used for the ROM and its upstream.
         self.assertEqual(texts["aros-source"], (aros / "README.md").read_text())
+        self.assertRegex(
+            texts["aros-source"], r"https://github\.com/CopperlineHQ/AROS_ROM/commit/[0-9a-f]{40}"
+        )
         self.assertIn("https://github.com/aros-development-team/AROS", texts["aros-source"])
         self.assertIn("AROS Public License 1.1", texts["about"])
 

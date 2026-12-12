@@ -17,9 +17,10 @@ system requirements, installation, building from source, and initial setup.
   Debian/Ubuntu.
 - **Windows ARM64 source builds:** LLVM `clang` on `PATH` for Internet netplay's
   crypto backend (or disable `netplay-internet`).
-- **Boot ROM:** Copperline includes the open-source [AROS](http://www.aros.org/)
-  Kickstart replacement and boots it by default. It also runs real Kickstart
-  ROMs (1.x through 3.2, plus the CDTV and CD32 extended ROMs) and
+- **Boot ROM:** Copperline boots its open-source
+  [AROS fork](https://github.com/CopperlineHQ/AROS_ROM) by default.
+  It also runs real Kickstart ROMs (1.x through 3.2, plus the CDTV and
+  CD32 extended ROMs) and
   [DiagROM](https://www.diagrom.com/). Use a single-file 512 KiB image or
   a 256 KiB Kickstart 1.x image; Copperline mirrors the latter across its
   512 KiB ROM window. See [ROM formats](configuration.md#top-level).
@@ -293,9 +294,9 @@ executable, and also leaves Coppersynth's and the modem's stored settings
 untouched; an explicit `--config` or a local `copperline.toml` still takes
 precedence.
 
-A machine booted on the bundled AROS ROM with no disk inserted shows the
-AROS logo on a black screen with the message "Waiting for bootable media"
-above a row of boot-media icons.
+While the bundled ROM waits for bootable media, a floppy disk and a CD
+take turns sliding into a drive beneath the Copperline logo. The ROM
+version appears below the drive.
 
 A `copperline.toml` beside the Copperline executable (on macOS, beside
 `Copperline.app`) boots straight into its machine, running, from any working
