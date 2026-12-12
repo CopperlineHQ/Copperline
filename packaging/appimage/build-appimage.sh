@@ -32,6 +32,7 @@ set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo_root="$(cd "$here/../.." && pwd)"
 linux_meta="$repo_root/packaging/linux"
+app_id=$(<"$linux_meta/app-id")
 cd "$repo_root"
 
 appdir="$repo_root/AppDir"
@@ -148,14 +149,14 @@ install -Dm644 assets/whdboot/README.md \
   "$appdir/usr/share/copperline/whdboot/README.md"
 
 # Linux desktop integration metadata.
-install -Dm644 "$linux_meta/dev.copperline.Copperline.desktop" \
-  "$appdir/usr/share/applications/dev.copperline.Copperline.desktop"
-install -Dm644 "$linux_meta/dev.copperline.Copperline.xml" \
-  "$appdir/usr/share/mime/packages/dev.copperline.Copperline.xml"
-install -Dm644 "$linux_meta/dev.copperline.Copperline.metainfo.xml" \
-  "$appdir/usr/share/metainfo/dev.copperline.Copperline.metainfo.xml"
+install -Dm644 "$linux_meta/$app_id.desktop" \
+  "$appdir/usr/share/applications/$app_id.desktop"
+install -Dm644 "$linux_meta/$app_id.xml" \
+  "$appdir/usr/share/mime/packages/$app_id.xml"
+install -Dm644 "$linux_meta/$app_id.metainfo.xml" \
+  "$appdir/usr/share/metainfo/$app_id.metainfo.xml"
 install -Dm644 assets/brand/copperline-icon.png \
-  "$appdir/usr/share/icons/hicolor/256x256/apps/dev.copperline.Copperline.png"
+  "$appdir/usr/share/icons/hicolor/256x256/apps/$app_id.png"
 
 echo "==> Fetching linuxdeploy"
 mkdir -p "$tools_dir"
@@ -186,8 +187,8 @@ export OUTPUT="${OUTPUT:-Copperline-$VERSION-$arch.AppImage}"
 "$linuxdeploy" \
   --appdir "$appdir" \
   --executable "$appdir/usr/bin/copperline" \
-  --desktop-file "$appdir/usr/share/applications/dev.copperline.Copperline.desktop" \
-  --icon-file "$appdir/usr/share/icons/hicolor/256x256/apps/dev.copperline.Copperline.png" \
+  --desktop-file "$appdir/usr/share/applications/$app_id.desktop" \
+  --icon-file "$appdir/usr/share/icons/hicolor/256x256/apps/$app_id.png" \
   --output appimage
 
 # Standalone network-helper companion for native installs that do not use

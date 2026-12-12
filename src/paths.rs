@@ -147,6 +147,16 @@ pub fn set_app_identity(name: &str) {
     let _ = APP_IDENTITY.set(name.to_string());
 }
 
+/// The desktop entry's basename without the .desktop suffix. A player
+/// uses its game's ID, matching the bundle identifier in tools/publish.
+#[cfg(feature = "frontend")]
+pub fn desktop_app_id() -> String {
+    match APP_IDENTITY.get() {
+        Some(id) => format!("dev.copperline.player.{id}"),
+        None => include_str!("../packaging/linux/app-id").trim().to_owned(),
+    }
+}
+
 fn app_identity() -> &'static str {
     APP_IDENTITY
         .get()

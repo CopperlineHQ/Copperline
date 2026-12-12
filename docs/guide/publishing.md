@@ -50,6 +50,12 @@ and the user's choices persist. `id` must be a plain directory name (letters,
 digits, `.`, `-` and `_`). The build fails on an unknown model, a missing
 payload kind, or a payload named by a path rather than a bare file name.
 
+On Wayland, the player identifies itself as `dev.copperline.player.<id>`.
+For example, to show the Skyhawks icon in the taskbar, install a desktop
+entry named `dev.copperline.player.skyhawks.desktop` with an `Icon` key
+pointing to the game's icon. The Linux archive does not install a desktop
+entry automatically.
+
 ### Supported payload types
 
 The `[payload]` section requires exactly one of the following:

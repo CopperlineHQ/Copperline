@@ -5323,6 +5323,32 @@ impl Drop for App {
     }
 }
 
+/// Base attributes for both the main window and the video card monitors.
+#[cfg_attr(
+    any(target_os = "macos", target_os = "windows"),
+    allow(unused_variables)
+)]
+fn window_attributes(event_loop: &ActiveEventLoop) -> WindowAttributes {
+    let attrs = WindowAttributes::default().with_window_icon(copperline_window_icon());
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "dragonfly",
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd"
+    ))]
+    {
+        use winit::platform::wayland::{ActiveEventLoopExtWayland, WindowAttributesExtWayland};
+
+        // Wayland looks up the icon by desktop entry. Only set the name
+        // there because winit shares this field with X11's WM_CLASS.
+        if event_loop.is_wayland() {
+            return attrs.with_name(crate::paths::desktop_app_id(), "");
+        }
+    }
+    attrs
+}
+
 impl ApplicationHandler for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.render.is_some() {
@@ -5362,9 +5388,8 @@ impl ApplicationHandler for App {
         });
         let fullscreen = (self.start_fullscreen && !headless_capture)
             .then(|| Fullscreen::Borderless(selected_monitor.clone()));
-        let mut attrs = WindowAttributes::default()
+        let mut attrs = window_attributes(event_loop)
             .with_title(self.base_window_title())
-            .with_window_icon(copperline_window_icon())
             .with_visible(!headless_capture)
             .with_fullscreen(fullscreen)
             .with_maximized(self.start_maximized && !self.start_fullscreen && !headless_capture)
