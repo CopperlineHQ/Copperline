@@ -189,12 +189,15 @@ tools/pgo-build.sh
 The binaries land in `target/<host-triple>/release/`, not `target/release/`,
 because the script names the target explicitly. It builds twice with
 training runs in between, and the instrumented build is the slower of the
-two, so it takes about three times as long as a plain release build. The training boots the bundled AROS ROM, some of the
-`timing-test` probes and a guest test program, and needs no Kickstart or
-disk image. It needs `bash` and the `llvm-profdata` from rustc's own
-`llvm-tools` component: a distribution's copy from a different LLVM
-release rejects the profile. Arguments are passed on to `cargo build`, so
-the feature selections below work the same way.
+two, so it takes about three times as long as a plain release build. The
+training boots the bundled AROS ROM, some of the `timing-test` probes and a
+guest test program, and needs no Kickstart or disk image. It needs `bash`
+and the `llvm-profdata` from rustc's own `llvm-tools` component: a
+distribution's copy from a different LLVM release rejects the profile.
+Arguments are passed on to `cargo build`, so the feature selections below
+work the same way. The final build links two programs at a time and peaks
+at about 15 GB of memory; `PGO_LINK_JOBS=1` links one at a time, in about
+8 GB.
 
 (cargo-features)=
 ### Cargo features

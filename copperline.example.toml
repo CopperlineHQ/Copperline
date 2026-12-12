@@ -158,8 +158,9 @@ pacing_budget = "cycles"
 # rewind_interval_frames = 25
 
 # Run-ahead input-latency reduction. In a compatible windowed session, each
-# refresh commits one frame, snapshots it, executes this many silent future
-# frames, presents the last, then restores the snapshot. The host therefore
+# refresh commits one frame (a whole video field), snapshots it, executes
+# this many silent future fields, presents the last, then restores the
+# snapshot, so the picture is always this many fields ahead. The host therefore
 # needs roughly (run_ahead_frames + 1)x realtime headroom; start with 1.
 # Host-coupled devices and diagnostics that cannot be rewound make the setting
 # temporarily inactive, with the reason shown in the Run Ahead menu's OSD.
@@ -804,6 +805,9 @@ video = "PAL"
 # (e.g. 4:5 pixel aspect for NTSC on 1080p). In 'square' aspect mode, scaling is
 # uniform. Integer scaling also applies to RTG modes at multiples of native
 # resolution, falling back to smooth scaling if the window is smaller than 1x.
+# Programmable 31 kHz modes (DblNTSC, DblPAL, Productivity) are drawn at
+# their own pixels, a whole number of display pixels per Amiga pixel and
+# per line on each axis.
 # autocrop: automatically crops the window display area to the active display
 # window programmed by hardware (default false), allowing games with smaller
 # viewports to fill more of wide screens. When combined with integer scaling,

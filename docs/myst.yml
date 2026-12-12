@@ -141,6 +141,7 @@ project:
         - guide/run.md
         - guide/fluxbridge.md
         - guide/host-disks.md
+        - guide/host-cd.md
         - guide/mt32.md
         - guide/coppersynth.md
         - guide/modem.md

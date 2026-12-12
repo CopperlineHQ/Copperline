@@ -91,8 +91,10 @@ and a minimal timed input script when reporting a difference. The
   ```
 
   Direct3D 12 may select Microsoft's software renderer, which can be slower.
-  Upgrade to a release with the [fix for #1086](https://github.com/CopperlineHQ/Copperline/issues/1086)
-  to use automatic backend selection again.
+  Copperline 1.4.0 and later carry the
+  [fix for #1086](https://github.com/CopperlineHQ/Copperline/issues/1086)
+  and open on that OpenGL fallback, so upgrade to use automatic backend
+  selection again.
 
 - **Audio crackles or the session falls behind:** use a release build, restore
   normal warp settings, and compare with the default fixed CPU clock and JIT
@@ -133,6 +135,17 @@ snapshot made by the older executable.
 state carries. 1.3.0 reads the version 1 chunks of 1.2.0 and earlier by
 migration, but 1.2.0 refuses every state 1.3.0 writes, naming the `ZORR`
 chunk as newer than it reads.
+
+1.4.0 moves the CIA-A and CIA-B chunks (`CIAA`, `CIAB`) to version 3 and the
+floppy controller chunk (`FLOP`) to version 2, all of which every state
+carries. 1.4.0 reads the earlier versions by migration, but 1.3.0 refuses
+every state 1.4.0 writes, naming one of those chunks as newer than it reads.
+A 1.3.0 state resumes under 1.4.0's corrected hardware models, so from the
+load point on it can play out differently than it did in 1.3.0; record
+input again rather than comparing a replay frame by frame across the two
+versions. A release build and a plain `cargo build --release` of the same
+source write the same states: profile-guided optimisation changes only the
+host code.
 
 Built-in board firmware -- the ROM `copperhf.device` runs from, and the
 bundled `[hostsocket]` and `[zz9k]` boards' plugin modules and ROM -- is

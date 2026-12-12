@@ -724,17 +724,19 @@ carried no information.)
   determinism preconditions as reverse debugging apply -- a real-time clock
   and host disk writes are not rolled back.
 - `run_ahead_frames` reduces input latency in compatible windowed sessions.
-  Each refresh commits one ordinary frame, snapshots the machine, executes
-  the requested number of future frames, presents the last future image, and
-  restores the snapshot. Audio, serial output, and control events come only
-  from the committed frame; speculative output is discarded. The committed
-  machine timeline is therefore unchanged. This costs one whole-machine
-  snapshot per refresh and roughly `(run_ahead_frames + 1)`x realtime host
-  performance, so start at 1 and raise it only while the performance overlay
-  shows comfortable headroom. Large values also skip visible intermediate
-  animation.
+  A frame here is one whole video field (1/50 s on PAL, 1/60 s on NTSC).
+  Each refresh commits one field, snapshots the machine, executes the
+  requested number of future fields, presents the last future image, and
+  restores the snapshot, so every refresh shows a new field exactly that
+  many fields ahead of the committed machine. Audio, serial output, and
+  control events come only from the committed field; speculative output is
+  discarded. The committed machine timeline is therefore unchanged. This
+  costs one whole-machine snapshot per refresh and roughly
+  `(run_ahead_frames + 1)`x realtime host performance, so start at 1 and
+  raise it only while the performance overlay shows comfortable headroom.
+  Large values also skip visible intermediate animation.
 
-  Run-ahead stays inactive when a speculative frame could observe or change
+  Run-ahead stays inactive when a speculative field could observe or change
   host state that the snapshot cannot restore. This includes warp and
   headless capture, `[cpu] speed = "fastest"`, RTG output, rewind/reverse
   debugging, debugger stops, injected faults,
@@ -859,9 +861,7 @@ clock_mhz = 14.0    # optional; defaults to the model's stock speed
   Requires a 68020 or later: the 68000/68010 share one bus with the chipset
   and their floating-bus and prefetch semantics need the precise core, so
   `jit = true` on those models logs a note and stays precise (the
-  launcher greys the toggle). Known issue: the bundled AROS ROM's boot
-  screen may stay grey under JIT on some 020+ configurations (the guest
-  still runs; Kickstart ROMs are unaffected).
+  launcher greys the toggle).
 - `speed` (also `--cpu-speed`) picks how fast the JIT runs. `"fixed"` (the
   default) runs it at `clock_mhz`, deterministically. `"fastest"` is the
   equivalent of WinUAE's *Fastest possible* CPU setting: while the window
@@ -1644,7 +1644,7 @@ the preset and the mix live, and the change is
 [remembered like any menu setting](ui.md#menu-settings-persist); the launcher's
 *A/V & Emu* tab (*Video* category) has *CRT shader* and *Shader strength*
 rows for the same.
-`COPPERLINE_SHADER=crt|scanlines|mask|none|PATH.wgsl` and
+`COPPERLINE_SHADER=crt|tv|scanlines|mask|none|PATH.wgsl` and
 `COPPERLINE_SHADER_STRENGTH=0.0..1.0` override the config for a single run.
 There is no command-line flag.
 
@@ -2220,7 +2220,10 @@ than depending on whether a pad happens to be connected:
   Shell, an editor, or Workbench, and no keys are unexpectedly captured as
   joystick input. With no pad connected there is simply no joystick input.
 - `keyboard` -- use the keyboard-joystick mapping (cursor keys plus the fire
-  keys), so the port stays usable without a controller.
+  keys), so the port stays usable without a controller. Only the keys for
+  controls the port's device has are kept from the Amiga keyboard: on a
+  plain joystick the CD32 pad's extra keys, Return among them, still type
+  (see [Controller ports](ui.md#controller-ports)).
 
 With one joystick/CD32-pad port the mode picks its source. With two, both
 sources are in play -- the gamepad and the cursor-key mapping drive one

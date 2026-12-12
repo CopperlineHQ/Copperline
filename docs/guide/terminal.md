@@ -52,9 +52,15 @@ link it is shown at a lower frame rate.
 ## Keyboard, mouse and joysticks
 
 Keys reach the Amiga as in a window: the same keymap (F11 is Help, the Super
-keys are the Amiga keys), and the same keyboard joystick bindings from
-`[input]`. Copperline uses the physical key the terminal reports, so the
-layout set on the Amiga decides which character a key types. Pasted text is
+keys are the Amiga keys), the same keyboard joystick bindings from
+`[input]`, and the same host key remaps from the `[keyboard]` table of
+`keymap.toml` (see [Remapping Amiga keys](configuration.md#remapping-amiga-keys)).
+Copperline uses the physical key the terminal reports, so the
+layout set on the Amiga decides which character a key types. The keys an
+Amiga keyboard lacks -- Insert, Home, End, Page Up and Page Down, Num Lock,
+Scroll Lock, Print Screen, Pause, Menu, F13-F15 and keypad `=` -- are passed
+on too, so a remap or a controller binding can use them as in the window;
+with no remap they type nothing. Pasted text is
 typed on the Amiga keyboard, as with Paste as Keystrokes in the window: the
 typing starts about a third of a second after the paste, once the paste
 shortcut's own modifier keys are up again, and a single paste is limited to

@@ -42,6 +42,7 @@ Spaceballs' *State of the Art* (1992) running in Copperline.
 - [](guide/run) -- Booting straight into cross-compiled Amiga executables.
 - [](guide/fluxbridge) -- Using physical floppy drives through a Greaseweazle.
 - [](guide/host-disks) -- Giving the machine a real disk or storage card of the host's.
+- [](guide/host-cd) -- Playing the disc in one of the host's CD or DVD drives.
 - [](guide/mt32) -- Built-in Roland MT-32 emulation and front panel.
 - [](guide/coppersynth) -- Built-in General MIDI SoundFont synthesizer.
 - [](guide/modem) -- Hayes-compatible AT modem emulation over TCP.

@@ -527,14 +527,15 @@ the guest. Overlay panels remain modal: their keys and clicks stay in the UI.
   debugger's reverse controls, so the same determinism caveats apply -- see
   [](../debugger/reverse).
 - **Run Ahead**: input-latency reduction for play -- **Off**, or 1 to 4
-  frames. Each display refresh commits one frame, runs a few silent future
-  frames, presents the last future image, and rewinds to the committed
-  boundary. Level **1 frame** is the best starting point; higher levels
-  need proportionally more host CPU (watch the performance overlay) and
-  skip more intermediate animation. When a live device, writable medium,
-  debugger, capture, or other host coupling makes speculation unsafe,
-  selecting a level keeps it configured but the OSD says why it is
-  inactive. The start-up value is `[emulation] run_ahead_frames` or
+  frames, each one whole video field. Each display refresh commits one
+  field, runs that many silent future fields, presents the last future
+  image, and rewinds to the committed boundary, so the picture is always
+  exactly that many fields ahead. Level **1 frame** is the best starting
+  point; higher levels need proportionally more host CPU (watch the
+  performance overlay) and skip more intermediate animation. When a live
+  device, writable medium, debugger, capture, or other host coupling makes
+  speculation unsafe, selecting a level keeps it configured but the OSD
+  says why it is inactive. The start-up value is `[emulation] run_ahead_frames` or
   `--run-ahead`; the full compatibility list is in
   [Configuration](configuration.md).
 
@@ -579,7 +580,11 @@ the guest. Overlay panels remain modal: their keys and clicks stay in the UI.
     approximate the 4:3 aspect ratio (e.g. 4:5 pixel aspect for NTSC on
     1080p). In square pixel mode, scaling is uniform. Integer scaling also
     applies to RTG modes at multiples of native resolution, falling back to
-    smooth scaling if the window is smaller than 1:1. Toggling integer
+    smooth scaling if the window is smaller than 1:1. Programmable 31 kHz
+    modes (DblNTSC, DblPAL, Productivity and the like) are drawn at their
+    own pixels: a whole number of display pixels per Amiga pixel and per
+    line, picked per axis to keep the 4:3 shape, so a DblNTSC 640x400
+    screen draws at 2x2 blocks on a 1080p display. Toggling integer
     scaling in TV mode resizes the window to the native canvas. The start-up
     mode is `[display] scaling` (see [Configuration](configuration.md)).
 - **Autocrop**: crops the presentation to the active raster lines the Amiga
@@ -1058,7 +1063,9 @@ The layout is:
       for automatic placement.
     - **Emulation**: power on at startup; run on startup (`[emulation]
       auto_launch`, which runs an opened configuration at once); realtime
-      priority; pacing budget; warp speed; warp boot and its storage-idle
+      priority; pacing budget; warp speed; **Warp yields to input**
+      (`[emulation] warp_input_yield`, as **Warp Settings -> Yield to
+      Input** above); warp boot and its storage-idle
       threshold; **Hard drive timing** (Instant, Period, or any built-in or
       `[[drive_profile]]` drive, written as the `timing` of every fitted
       `[ide]`/`[scsi]`/`[lide]` section -- see
