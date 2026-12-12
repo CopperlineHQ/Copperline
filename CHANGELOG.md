@@ -74,6 +74,11 @@ for the earlier release notes.
 
 ### Changed
 
+- The bundled boot ROM now comes from [Copperline's AROS fork](https://github.com/CopperlineHQ/AROS_ROM).
+  With no bootable media, it shows a floppy disk and a CD taking turns
+  sliding into a drive beneath the Copperline logo. This build also fixes
+  user Copper list waits and allows oversized classic Amiga screens to
+  open in their requested display mode.
 - Release builds for Linux, macOS and Windows are made with
   profile-guided optimisation and need less host CPU for the same
   emulation. Measured on eight runs of real titles: about a fifth less on

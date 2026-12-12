@@ -107,7 +107,7 @@ Run Copperline from the terminal:
 
 Running with no arguments and no `copperline.toml` (in the working directory or beside the executable) opens the interactive configuration launcher (defaulting to an A500 profile with the bundled AROS ROM).
 
-An installed build is run as `copperline`; the `./target/release/` prefix applies to a build from source. A machine booted on the bundled AROS ROM with no disk inserted shows the AROS logo on a black screen with the message "Waiting for bootable media" above a row of boot-media icons.
+An installed build is run as `copperline`. The `./target/release/` prefix applies to a build from source. With no bootable media, the [bundled AROS ROM](assets/aros/README.md) shows a floppy disk and a CD taking turns sliding into a drive beneath the Copperline logo.
 
 To boot directly into a Kickstart ROM, configuration file, or floppy image:
 
