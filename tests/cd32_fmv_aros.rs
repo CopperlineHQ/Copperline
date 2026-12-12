@@ -152,7 +152,7 @@ fn assert_cannon_fmv(
         "FMV run did not produce non-silent stereo output"
     );
 
-    std::fs::remove_dir_all(scratch).expect("remove FMV test scratch directory");
+    std::fs::remove_dir_all(scratch).ok();
 }
 
 #[test]

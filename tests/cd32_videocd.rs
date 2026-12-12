@@ -151,7 +151,7 @@ fn open_videocd_library_parses_the_philips_sampler() -> Result<(), Box<dyn std::
         );
     }
 
-    std::fs::remove_dir_all(scratch)?;
+    std::fs::remove_dir_all(scratch).ok();
     Ok(())
 }
 
@@ -260,6 +260,6 @@ fn video_cd_autoboot_player_plays_and_aborts_track() -> Result<(), Box<dyn std::
         "player menu did not return after Blue ({returned_colours} colours)"
     );
 
-    std::fs::remove_dir_all(scratch)?;
+    std::fs::remove_dir_all(scratch).ok();
     Ok(())
 }
