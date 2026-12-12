@@ -175,8 +175,15 @@ echo "==> PGO 1/3: instrumented build ($target)"
 # would be merged in with this one's.
 rm -rf "$profraw_dir" "$merged"
 mkdir -p "$profraw_dir"
-cargo_build "-Cprofile-generate=$profraw_dir" \
-  --target-dir "$pgo_dir/instrumented" --bin copperline \
+instrument_args=(--target-dir "$pgo_dir/instrumented" --bin copperline)
+if [ "$target" = aarch64-pc-windows-msvc ]; then
+  # With link.exe even a fresh profile has an unreadable name table
+  # (#1123, rust-lang/rust#156675). Try Rust's bundled COFF linker for
+  # the instrumented executable only. The final build still uses MSVC.
+  echo "==> Linking the ARM64 training binary with rust-lld"
+  instrument_args+=(--config "target.$target.linker='rust-lld'")
+fi
+cargo_build "-Cprofile-generate=$profraw_dir" "${instrument_args[@]}" \
   ${shared_args[@]+"${shared_args[@]}"}
 
 echo "==> PGO 2/3: training"
