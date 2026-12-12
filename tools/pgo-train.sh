@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # Run the training workloads for a profile-guided (PGO) release build.
 #
-# usage: tools/pgo-train.sh COPPERLINE_BINARY
+# usage: tools/pgo-train.sh COPPERLINE_BINARY [PROFILE_DIR]
 #
 # COPPERLINE_BINARY is a copperline built with -Cprofile-generate. Each run
 # below adds its execution counts to the raw profile that build writes (to
 # the directory given to -Cprofile-generate, or wherever LLVM_PROFILE_FILE
-# points). tools/pgo-build.sh calls this between its two builds; see
+# points). With PROFILE_DIR, write a separate raw profile for each workload
+# in that directory. tools/pgo-build.sh calls this between its two builds; see
 # docs/internals/jit-performance.md ("Profile-guided release builds").
 #
 # Everything here boots from files in this repository: the bundled AROS ROM,
@@ -54,8 +55,8 @@
 #                    afterwards)
 set -euo pipefail
 
-if [ $# -ne 1 ]; then
-  echo "usage: $0 COPPERLINE_BINARY" >&2
+if [ $# -lt 1 ] || [ $# -gt 2 ]; then
+  echo "usage: $0 COPPERLINE_BINARY [PROFILE_DIR]" >&2
   exit 2
 fi
 
@@ -83,6 +84,11 @@ bin="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
 if [ ! -x "$bin" ]; then
   echo "error: $bin is not an executable" >&2
   exit 1
+fi
+profile_dir=""
+if [ $# -eq 2 ]; then
+  mkdir -p "$2"
+  profile_dir="$(cd "$2" && native_path "$PWD")"
 fi
 
 jobs_max="${PGO_TRAIN_JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo "${NUMBER_OF_PROCESSORS:-2}")}"
@@ -119,14 +125,27 @@ train() {
   done
   (
     cd "$work"
-    if "$bin" "$@" --audio-wav "$name.wav" \
-      --screenshot-after "$seconds" "$name.png" >"$name.log" 2>&1 </dev/null &&
-      [ -s "$name.png" ]; then
+    if [ -n "$profile_dir" ]; then
+      export LLVM_PROFILE_FILE="$profile_dir/$name.profraw"
+    fi
+    status=0
+    "$bin" "$@" --audio-wav "$name.wav" \
+      --screenshot-after "$seconds" "$name.png" >"$name.log" 2>&1 </dev/null || status=$?
+    if [ "$status" -ne 0 ]; then
+      echo "emulator exited with status $status" >>"$name.log"
+      if [ -s "$name.png" ]; then
+        echo "screenshot was written before exit" >>"$name.log"
+      fi
+    elif [ ! -s "$name.png" ]; then
+      echo "missing screenshot: $name.png" >>"$name.log"
+    elif [ -n "$profile_dir" ] && [ ! -s "$LLVM_PROFILE_FILE" ]; then
+      echo "missing profile: $LLVM_PROFILE_FILE" >>"$name.log"
+    else
       # Half a minute of audio is about 10 MB, and nothing reads it.
       rm -f "$name.wav"
-    else
-      touch "$name.failed"
+      exit 0
     fi
+    touch "$name.failed"
   ) &
 }
 

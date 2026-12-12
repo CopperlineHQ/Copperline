@@ -20,7 +20,7 @@ name: Windows
 # installer built from that signed ZIP), so every check downstream runs
 # against the signed bytes that get released; see RELEASE.md "Code signing".
 #
-# A v* tag and a manual run build the packages with profile-guided
+# A v* tag and a manual run build the x64 packages with profile-guided
 # optimisation (build-zip.ps1 -Pgo, which runs tools/pgo-build.sh under Git
 # Bash): an instrumented build, training runs that need only files in this
 # repository, then the build that ships. That is about three times the build,
@@ -73,6 +73,10 @@ on:
         type: choice
         options: [auto, none, test-signing, release-signing]
         default: auto
+      arm64_pgo:
+        description: "Test ARM64 profile-guided optimisation on a branch without attaching to a release (#1123)."
+        type: boolean
+        default: false
 
 concurrency:
   group: windows-${{ github.ref }}
@@ -102,9 +106,12 @@ jobs:
           - arch: x64
             runner: windows-latest
             target: x86_64-pc-windows-msvc
+            pgo: ${{ (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch') && '1' || '0' }}
           - arch: arm64
             runner: windows-11-arm
             target: aarch64-pc-windows-msvc
+            # Keep releases plain until the separate profiles pass here (#1123).
+            pgo: ${{ github.event_name == 'workflow_dispatch' && inputs.arm64_pgo && github.ref_type == 'branch' && inputs.release_tag == '' && '1' || '0' }}
     steps:
       - name: Force LF checkout
         # The runner's git converts detected-text files to CRLF on checkout
@@ -140,21 +147,33 @@ jobs:
       - name: Build release zip
         shell: pwsh
         env:
-          # What ships is profile-guided: release tags, and manual runs,
-          # which attach to a release or try this path on a branch.
-          # Except ARM64: its instrumented binary (-Cprofile-generate)
-          # crashed with an access violation in every training run on the
-          # hosted windows-11-arm runner while the plain ARM64 build and
-          # the x64 instrumented one ran clean, so ARM64 ships a plain
-          # release build until that is understood.
-          # TODO: find why the instrumented aarch64-pc-windows-msvc binary
-          # crashes and take ARM64 back onto the profile-guided path.
-          COPPERLINE_PGO: ${{ matrix.arch != 'arm64' && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch') && '1' || '0' }}
+          COPPERLINE_PGO: ${{ matrix.pgo }}
         run: |
           if ($env:COPPERLINE_PGO -eq "1") {
             packaging/windows/build-zip.ps1 -Target ${{ matrix.target }} -Pgo
           } else {
             packaging/windows/build-zip.ps1 -Target ${{ matrix.target }}
+          }
+      - name: Check ARM64 profile reuse in isolation
+        # Diagnostic for #1123. Reuse one file in two serial processes,
+        # outside the training directory and after the real build. Report
+        # the native exit codes even if the training step failed.
+        if: ${{ !cancelled() && matrix.arch == 'arm64' && matrix.pgo == '1' }}
+        shell: pwsh
+        run: |
+          $target = "${{ matrix.target }}"
+          $root = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).target_directory
+          $exe = Join-Path $root "pgo/$target/instrumented/$target/release/copperline.exe"
+          if (-not (Test-Path $exe)) { return }
+          $dir = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/pgo-reuse-$([guid]::NewGuid())"
+          $env:COPPERLINE_AROS_DIR = "$PWD/assets/aros"
+          $env:LLVM_PROFILE_FILE = "$dir/serial-%m.profraw"
+          foreach ($run in 1, 2) {
+            $arguments = "--factory --model A500 --audio-wav $run.wav --screenshot-after 20 $run.png"
+            $process = Start-Process $exe -ArgumentList $arguments -WorkingDirectory $dir -NoNewWindow -Wait -PassThru
+            $shot = Test-Path "$dir/$run.png"
+            Write-Host ("Run {0} exited with 0x{1:X8}, screenshot present = {2}" -f $run, $process.ExitCode, $shot)
+            Get-ChildItem "$dir/*.profraw" | Format-Table Name, Length
           }
       - name: Locate artifact
         id: artifact
