@@ -133,7 +133,7 @@ for the earlier release notes.
   display, is scaled to fit that size, with black bars where the shapes
   differ. Its MP4 is not doubled in size as one of the Amiga display is, so
   a large desktop stays within what common players decode (docs/guide/ui.md,
-  "Recording video"). Contributed by @LIV2.
+  "Recording video"). Contributed by LIV2.
 - In the window, an RTG screen that is not changing costs the emulation
   thread next to nothing to show, and a video recording scales, compresses
   and writes its frames on a background thread. The emulation thread used to
