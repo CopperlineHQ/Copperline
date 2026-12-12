@@ -129,7 +129,7 @@ fn boot(tag: &str, rom: Option<&str>, model: &str, detach: bool) {
             b"star* quote\" line\nend\n"
         );
     }
-    std::fs::remove_dir_all(scratch).unwrap();
+    std::fs::remove_dir_all(scratch).ok();
 }
 
 /// `--run PROG --exit-on-return`: the process exits with the guest's
@@ -175,7 +175,7 @@ fn exit_on_return(tag: &str, rom: Option<&str>, model: &str, arg: &str, expect: 
         "{tag}: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    std::fs::remove_dir_all(scratch).unwrap();
+    std::fs::remove_dir_all(scratch).ok();
 }
 
 #[test]

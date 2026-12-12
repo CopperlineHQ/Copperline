@@ -115,7 +115,10 @@ fn run_probe(name: &str, machine: &str, rom: Option<&Path>) {
         pattern(0x33, 300),
         "{name}: tape file 1"
     );
-    std::fs::remove_dir_all(&temp).unwrap();
+    // Best effort: on Windows a scanner or the exiting emulator's image can
+    // still hold a just-written file briefly (sharing violation), and a test
+    // that has passed its checks must not fail on cleanup.
+    std::fs::remove_dir_all(&temp).ok();
 }
 
 #[test]

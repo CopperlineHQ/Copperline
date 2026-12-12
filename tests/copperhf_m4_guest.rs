@@ -279,6 +279,6 @@ fn m4_command_coverage_over_aros_autoboot() -> Result<(), Box<dyn std::error::Er
         tail(&output.stderr, 80),
     );
 
-    std::fs::remove_dir_all(&scratch)?;
+    std::fs::remove_dir_all(&scratch).ok();
     Ok(())
 }

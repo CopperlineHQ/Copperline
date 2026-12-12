@@ -99,7 +99,7 @@ fn bench(tag: &str, device: &str, rom: Option<&Path>, config: impl Fn(&str) -> S
         words,
     };
     eprintln!("{tag}: {bench:?}");
-    std::fs::remove_dir_all(&temp).unwrap();
+    std::fs::remove_dir_all(&temp).ok();
     bench
 }
 
