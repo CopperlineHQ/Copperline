@@ -8,12 +8,15 @@ for the earlier release notes.
 
 ## Unreleased
 
+## 1.4.0 - 2026-12-12
+
 ### Added
 
 - A **CRT (TV)** shader preset, `[display] shader = "tv"`, shows the window
   the way an Amiga looked on a living-room television through its RF or
   composite output, a less clean picture than the 1084 monitor preset
-  (#1036). Detail softens slightly and colour bleeds past its edges, the
+  ([#1036](https://github.com/CopperlineHQ/Copperline/issues/1036)).
+  Detail softens slightly and colour bleeds past its edges, the
   scanlines show in dark areas and swell shut in bright ones, a slot mask
   breaks up the phosphors, and bright areas glow. It draws the same tube
   face as **CRT (1084)**, so both monitor bezels fit it. Pick it from
@@ -21,27 +24,37 @@ for the earlier release notes.
   docs/guide/configuration.md). `tools/publish-web` accepts `tv` in a
   shared game manifest, and custom WGSL shaders now get the picture's
   width in hi-res pixels in `params2.y`.
-
 - Dragging a file over the emulator window now splits the display into two
-  drop zones and lights the one under the pointer (#1033). **Insert disk**
-  inserts it as before; **Insert and reset** puts a floppy image in DF0: (a
-  CD image in the CD drive) and power-cycles the machine to boot from it. A
-  floppy image dropped on a drive's status-bar buttons goes straight into
-  that drive, with no chooser. The browser page gets the same two zones
-  once a machine is running (see docs/guide/ui.md, "Drag and drop").
-
+  drop zones and lights the one under the pointer
+  ([#1033](https://github.com/CopperlineHQ/Copperline/issues/1033)).
+  **Insert disk** inserts it as before; **Insert and reset** puts a floppy
+  image in DF0: (a CD image in the CD drive) and power-cycles the machine to
+  boot from it. A floppy image dropped on a drive's status-bar buttons goes
+  straight into that drive, with no chooser. The browser page gets the same
+  two zones once a machine is running (see docs/guide/ui.md, "Drag and
+  drop").
+- The status bar shows which image is in each floppy drive: with the menu
+  and panels closed, hover over a numbered disk button, or move keyboard or
+  gamepad focus to it, to see the mounted file's name or that the drive is
+  empty ([#1103](https://github.com/CopperlineHQ/Copperline/issues/1103)).
+  Long names wrap onto further lines there and in the insert and swap
+  messages instead of being cut off, and the drive chooser that opens for a
+  dropped floppy keeps the beginning and end of each name and shows the
+  whole name under the row the pointer or focus is on
+  ([#1105](https://github.com/CopperlineHQ/Copperline/issues/1105); see
+  docs/guide/ui.md, "Status bar" and "Drag and drop").
 - A disc in one of the host's CD or DVD drives can be the disc in the
   emulated machine's CD drive, so original CD32, CDTV and Amiga CD-ROM discs
-  play without being copied to an image first (#1006). Name the drive the
-  way the host does, `D:` on Windows, `/dev/sr0` on Linux or `/dev/disk4` on
-  macOS, anywhere a CD image goes: `[cd] image`, a CD slot on `[scsi]`,
-  `[ide]` or `[lide]` (a RIPPLE's ATAPI CD-ROM drive, say),
+  play without being copied to an image first
+  ([#1006](https://github.com/CopperlineHQ/Copperline/issues/1006)). Name
+  the drive the way the host does, `D:` on Windows, `/dev/sr0` on Linux or
+  `/dev/disk4` on macOS, anywhere a CD image goes: `[cd] image`, a CD slot
+  on `[scsi]`, `[ide]` or `[lide]` (a RIPPLE's ATAPI CD-ROM drive, say),
   `--insert-cd-after`, or a positional argument. `--list-cd-drives` lists
   the host's drives, the launcher's CD page has a **Host CD drive** row, and
   the main menu's new **CD Drive** category puts a drive's disc in during a
   session. No administrator rights are needed on Windows (see
   docs/guide/host-cd.md).
-
 - Host keys can be remapped to other Amiga keys. Copperline reads a host
   key's position, not the symbol the host keymap gives it, so `xmodmap` and
   XKB remaps never reached the Amiga. The new **Amiga Keys** tab of the
@@ -59,7 +72,8 @@ for the earlier release notes.
   **Warp yields to input** row or `[emulation] warp_input_yield = false`, to
   keep full warp while you click and type. While it is on, the first time
   warp slows for your input after you switch it on, a message on screen says
-  so; before, warp seemed to stop working for no reason on a click (#1011).
+  so; before, warp seemed to stop working for no reason on a click
+  ([#1011](https://github.com/CopperlineHQ/Copperline/issues/1011)).
 - Integer scaling is pixel-exact for 31 kHz programmable screen modes
   (DblNTSC, DblPAL, Productivity and the like). They used to be stretched
   onto the display canvas first and only then scaled by a whole number, so
@@ -70,15 +84,16 @@ for the earlier release notes.
   4K. A mode taller or wider than the canvas, a monitor bezel, or an open
   menu or panel brings back the stretched picture. Screenshots, frame
   dumps and recordings are unchanged (docs/guide/configuration.md,
-  "Scaling").
+  "`[display]`").
 
 ### Changed
 
 - The bundled boot ROM now comes from [Copperline's AROS fork](https://github.com/CopperlineHQ/AROS_ROM).
   With no bootable media, it shows a floppy disk and a CD taking turns
   sliding into a drive beneath the Copperline logo. This build also fixes
-  user Copper list waits and allows oversized classic Amiga screens to
-  open in their requested display mode.
+  user Copper list waits, allows oversized classic Amiga screens to open in
+  their requested display mode, keeps a hidden screen title bar out of the
+  screen's bitmap and accepts semaphore calls made in supervisor mode.
 - Release builds for Linux, macOS and Windows are made with
   profile-guided optimisation and need less host CPU for the same
   emulation. Measured on eight runs of real titles: about a fifth less on
@@ -98,196 +113,43 @@ for the earlier release notes.
   takes a lot of memory and time; the extra three made a source install
   take over an hour on GitHub's 7 GB macOS runner. The Flyer clip tools
   still come with a source build (docs/guide/getting-started.md).
-
-### Fixed
-
-- **Insert and reset** checks every floppy in the drop before resetting.
-  A bad floppy leaves the CD tray and playlist alone. A failed swap
-  keeps the current disk number. A dropped WHDLoad game takes priority
-  over other media in the same drop.
-- Copperline refuses to reopen a host data CD it could not identify on
-  insertion. This prevents a different disc with the same track layout
-  from being used after eject or on save-state load. Rewind, run-ahead
-  and reverse debugging still work while the same disc stays mounted.
-- Starting another video recording in the same second preserves the
-  previous take, even while its MP4 is being encoded. At the 4 GiB AVI
-  limit, recording stops and keeps the last complete frame and its audio.
-  Toaster monitors and the control protocol report the saved AVI path.
-- Manual macOS and Windows packages pick up the new binaries when Cargo
-  builds into a custom target directory, including Windows paths with
-  non-ASCII characters.
-
-- Copperline opens its window on OpenGL backends that lack alternate texture
-  view formats. Previously, the Windows OpenGL fallback could leave a blank
-  window when the UI first drew
-  ([#1086](https://github.com/CopperlineHQ/Copperline/issues/1086)).
-
-- The starfield and the line-drawn cube in Automa by Vega are erased each
-  frame instead of leaving streaked stars and a fan of stray lines. With
-  the blitter set to take every chip-bus cycle, a 68000 running from chip
-  RAM waits for its next instruction until the blit ends, and the
-  vertical-blank interrupt can rise during that wait. The CPU takes it
-  right after the stalled instruction, but Copperline counted the
-  interrupt's recognition delay from the end of the wait and ran one more
-  instruction first. The demo's next instruction set the destination of
-  its next clear, which its vertical-blank handler's own blits then
-  moved, so the clear landed in the wrong place
-  ([#1076](https://github.com/CopperlineHQ/Copperline/issues/1076)).
-
-- The last part of Anathema by Bitbuster Crew loads instead of crashing
-  with a Guru Meditation. A floppy drive's head can step past cylinder
-  79, the last one AmigaDOS formats, to an end stop at cylinder 83, but
-  Copperline stopped it at 79. The demo's loader reads one cylinder too
-  many, steps to 81 by its own count, and then counts its steps back out
-  to the next part, so the head landed two cylinders short and the part
-  decrunched from the wrong data. A track with no recording -- past the
-  end of an ADF, or one an image leaves unformatted, including a
-  UAE-1ADF raw track of zero bits -- now reads as noise with the index
-  still pulsing, as on a real drive, so a read there finds a sync word
-  by chance rather than waiting forever, and a write past the end of an
-  ADF is discarded with a warning. A real drive on a FluxBridge
-  interface stops at the last cylinder it reports. Save states from
-  earlier builds load with any empty cached track rebuilt as noise
-  ([#1070](https://github.com/CopperlineHQ/Copperline/issues/1070)).
-
-- Commodore France's Amiga 600 dealer demo plays its opening scroller and
-  every later part instead of a black screen. The Copper compares the
-  beam with a WAIT's position after masking both, and a masked hpos does
-  not grow with the beam: with the horizontal mask `$D6`, the position
-  `$D6` reaches the target `$D6` even though the last position on the
-  line, `$E2`, masks to only `$C2`. Copperline judged such a WAIT on line
-  255 unreachable from `$E2` alone and halted the Copper there, and the
-  demo's lower-panel list carries one, so the list never switched back to
-  the main Copper list and the display stayed black
-  ([#1068](https://github.com/CopperlineHQ/Copperline/issues/1068)).
-
-- The circles part of A.S.S. by Essence no longer shows a narrow grey
-  bar down the screen. The last line of the vertical blank (PAL line
-  $19, NTSC $14) fetches each sprite's first control words of the field,
-  but it is still blank for the sprite position comparators, so a sprite
-  whose start line names it never starts there; the first line a sprite
-  can show is the one after. Copperline started the sprite on that line.
-  The demo runs sprite DMA over a garbage sprite list without reloading
-  its pointers, and starting one entry early put the walk out of step
-  with the hardware, so the part switched sprite DMA off with sprites
-  left armed, which then repeated their last line down the screen
-  ([#1059](https://github.com/CopperlineHQ/Copperline/issues/1059)).
-
-- Run-ahead no longer switches itself off within a second of being
-  enabled, logging "speculative frame was not renderable". Its frames were
-  desktop stepping quanta, shorter than a field, and each rewind blocked
-  the field in progress, so a burst soon ended with no new field to show.
-  Each refresh now commits one whole field and runs whole future fields,
-  and the rewind keeps the field it lands in, so every refresh shows a new
-  field exactly the chosen number of fields ahead
-  ([#1065](https://github.com/CopperlineHQ/Copperline/issues/1065)).
-
-- Software that reads the keyboard by polling CIA-A's serial data
-  register, instead of waiting for its interrupt, sees whole keys only.
-  The register showed each byte as its bits arrived, so a key code passed
-  through values that read as other keys: on the Omni-Boot bootblock
-  menu, releasing F5 looked like pressing F2 and rebooted the machine
-  without its trapdoor RAM. The CIA now gathers the bits in a separate
-  shift register and updates the data register once the byte is
-  complete, as the 8520 does
-  ([#1050](https://github.com/CopperlineHQ/Copperline/issues/1050)).
-
-- With Smooth scaling and the TV pixel aspect, a picture drawn with a
-  program's own scanline effect (lines alternately lit and dark) looks
-  even in the window instead of streaked with thick and faint lines. The
-  window first resampled the picture's 570 lines to 537 for its 4:3
-  shape, dropping up to 33 of them, then scaled the result to the window
-  size, which blurred the lines left one row tall. It now scales the
-  whole picture onto the 4:3 window in one step, as Integer scaling
-  already did, and the lines stay even in a window at least the
-  picture's 1x size. Menus and panels look as before: while one is open
-  the picture is drawn the old way. Screenshots and recordings are
-  unchanged
-  ([#1038](https://github.com/CopperlineHQ/Copperline/issues/1038)).
-
-- 31 kHz programmable screen modes such as DblNTSC and DblPAL fill the
-  display at a sensible shape instead of a tall, narrow strip. A DblNTSC
-  640x400 screen (the AmigaVision launcher's mode) came out taller than it
-  was wide. Copperline presented these modes from one sync pulse to the
-  next, which put the mode's whole horizontal blanking interval on screen
-  beside the picture: about a fifth of the width, against a few rows top
-  and bottom. A mode that programs a blank around its sync pulse now shows
-  its unblanked area, the part of the scan the mode itself marks visible
-  and that a monitor is adjusted to fill, so the same screen fills about
-  four fifths of the width and nine tenths of the height. This holds when
-  a program switches the blank off partway down the screen, as the
-  launcher's coloured menu text does on every line. Modes that program a
-  sync pulse but no blank around it keep the previous presentation.
-
-- The ALARM demo 1824 Overture runs on the default A500 (512K chip and
-  512K slow RAM) instead of crashing with a Guru (`#00000004`) in its
-  vector-balls part. An ECS 8372A Agnus strapped for 512K of chip RAM
-  reaches the trapdoor ("slow") RAM as its second DRAM bank, so DMA aimed
-  at `$080000`-`$0FFFFF` reads and writes the RAM the CPU sees at
-  `$C00000`, and goes nowhere when no trapdoor RAM is fitted. Copperline
-  wrapped that DMA onto chip RAM instead, and the demo, whose screen
-  pointer points there every other frame, overwrote its own code. The
-  blitter, bitplanes, sprites, Copper, disk and audio now take the
-  second bank on these machines. An OCS Agnus still wraps, as it does on
-  an early A500
-  ([#1031](https://github.com/CopperlineHQ/Copperline/issues/1031)).
-
-- The AGA version of Aladdin shows its Disney and Virgin logos, the
-  disk-two prompt and the title menu, which stayed black after the
-  cracktro. A 2x or 4x bitplane fetch whose DDFSTOP comes before its
-  DDFSTRT on the line (Aladdin writes `$0100`, which the register reads
-  as `$00`) fetched nothing at all. The stop comparator only ends a fetch
-  that is already running, so on the real chipset the fetch DDFSTRT
-  starts runs on to the hardwired `$D8` stop, and it now does here too
-  ([#1029](https://github.com/CopperlineHQ/Copperline/issues/1029)).
-
-- In the **keyboard** joystick input mode, Return types on the Amiga
-  keyboard again while the port holds a plain joystick, so a game's typed
-  prompt (a manual-protection word, a high-score name) can be answered
-  from the host keyboard. The keyboard mapping took every key bound to
-  it, including Return, `D`, `S`, `Z`, `A` and numpad Enter, which stand
-  for the CD32 pad's extra buttons and drive nothing on a plain joystick.
-  A mapping now holds back only the keys for controls the device in its
-  port has: all of them on a CD32 pad, the directions and two buttons on
-  a joystick, and those plus `D` (the middle button) on a mouse
-  ([#1027](https://github.com/CopperlineHQ/Copperline/issues/1027)).
-
-- A `[cpu] jit` machine with no fast RAM (an A1200 with the JIT turned on,
-  say) boots at the first attempt, and the same way on every run. Since
-  1.2.0 the JIT mapped the services board's handler ROM straight into the
-  CPU core, and a batch of code in chip RAM kept that mapping through the
-  board's own DiagPoint, which makes the board build a new window image
-  and free the old one: the rest of the DiagPoint then ran from freed
-  memory. On Linux the allocator had usually reused it by then, so
-  Kickstart crashed and reset during expansion setup, several times over
-  or without end, and how often varied from one start to the next: a
-  headless JIT run was not reproducible either. On macOS the freed bytes
-  stayed intact and the machine booted. The board now rebuilds its image
-  in the storage it already has, and a batch that starts in chip or slow
-  RAM reads a board's ROM through the bus, where the board is configured
-  at that moment. The precise core, and JIT machines whose expansion code
-  runs from fast RAM, were not affected.
-
-- On Wayland, leaving fullscreen with `Alt+F` no longer saves fullscreen as
-  the default. The remembered setting was read before the compositor had
-  answered the toggle, so it recorded the state being left: the next
-  dropped WHDLoad game, and every later Run from the configuration screen,
-  opened fullscreen. A default already saved that way keeps
-  `full_screen = true` until fullscreen is toggled off again or *Start
-  fullscreen* is turned off and saved with **Save default**.
-
-- The precise CPU core is fast again on machines without a Buster. Since
-  1.3.0 every CPU access that missed the cache models also ran the address
-  decode the A2000, A3000 and A4000 Buster model added (expansion-board
-  /OVR, Super Buster cacheability, Zorro bus widths, line bursts), even on
-  an A500, A600 or A1200, which made a 68040 A1200 up to 9% slower than
-  1.2.0 with the wait-loop skip off. That decode now runs only where its
-  parts are fitted. Emulated behaviour is unchanged.
-
+- The WHDLoad support downloads -- the **Download** buttons on the
+  launcher's WHDLoad settings page, `tools/fetch-whdload.sh`, the Homebrew
+  formula and the Windows package build -- fetch SKick 3.46 from
+  copperline.dev, which hosts the unchanged archive from Aminet, and WHDLoad
+  from `www.whdload.de`, because the bare `whdload.de` address had begun
+  answering with HTTP 502. Both archives are checked against the same
+  SHA-256 sums as before (docs/guide/whdload.md, "WHDLoad support
+  archives").
+- A video recording started on an RTG screen is recorded at the board's own
+  resolution, one pixel of the file for each pixel of the board. Recordings
+  were always the size of the Amiga display capture (716x537, or 716x570
+  with square pixels), so an RTG screen was resampled onto it at a
+  fractional scale: a 640x480 desktop repeated every ninth row and column,
+  larger modes lost rows and columns, and one-pixel text came out with
+  uneven strokes. The size is now set by the picture on show when recording
+  starts. A switch partway through, to another RTG mode or to the Amiga
+  display, is scaled to fit that size, with black bars where the shapes
+  differ. Its MP4 is not doubled in size as one of the Amiga display is, so
+  a large desktop stays within what common players decode (docs/guide/ui.md,
+  "Recording video"). Contributed by @LIV2.
+- In the window, an RTG screen that is not changing costs the emulation
+  thread next to nothing to show, and a video recording scales, compresses
+  and writes its frames on a background thread. The emulation thread used to
+  rebuild a still RTG picture every field (0.35 ms a field for a 640x480
+  Z3660 screen on an Apple M5) and to wait for every recorded frame to be
+  drawn and written (151 ms of its time over a 95-frame recording, now
+  3.3 ms). Stopping a recording finishes the frames and audio still queued
+  before it closes the AVI, which holds the same frames and sound as before.
+- Attached sprite pairs, which give a sprite 15 colours, take much less host
+  work to draw: each pair is expanded once per row instead of being looked
+  up again for every pixel. In a sprite-heavy scene of Turrican this cut
+  host time by 24-28% on the precise A500 and by 41-50% on an A1200 with the
+  JIT, across three hosts. Emulated behaviour and the picture are unchanged.
 - The native JIT now compiles loops that wait for a value in directly
   mapped memory. On an A1200 with a 68040 configured at 100 MHz, this cut
   the host time for the first 32 seconds of *Inside the Machine* by
-  55–60% across three test machines. Polls of custom and CIA registers
+  55-60% across three test machines. Polls of custom and CIA registers
   still synchronize with the hardware on every read.
 - A JIT batch no longer searches the rest of the frame for the Copper's
   next wake-up before it starts. A batch ends within 64 colour clocks or
@@ -306,54 +168,200 @@ for the earlier release notes.
   together with the two changes above.
 - Beam advancement and Copper DMA slots do less work per colour clock.
   With the precise CPU, this cut host time for the first 60 seconds of
-  *State of the Art* on an A500 by 2.8–4.6% on the two Intel hosts tested.
+  *State of the Art* on an A500 by 2.8-4.6% on the two Intel hosts tested.
 
-- On the Z3660 RTG board, 15- and 16-bit hardware fills, lines, templates,
-  patterns and planar-to-direct blits take their colour from the bytes the
-  board's firmware uses: the first two bytes of the colour word, not the
-  last two. A driver that sends the 16-bit pixel only in those first two
-  bytes, as PrismRTG does, drew those operations black. P96's own
-  `Z3660.card` passes on colours with the pixel in both halves, so it draws
-  as before (#1016).
+### Fixed
 
-- On the Z3660 RTG board, a planar-to-direct blit combines source and
-  destination as pens, the way the board's firmware does, rather than
-  bitwise on colours. The destination pixel maps back to a pen through the
-  blit's colour table, the two pens combine, and the result picks the
-  colour stored: ONLYDST of pen 1 over yellow keeps yellow instead of
-  leaving green. NOTSRC complements only the planes the source has, so a
-  shallow source selects an entry within its depth. As on the board, such a
-  blit onto an 8-bit screen writes nothing.
-
-- An AGA lo-res playfield with 32- or 64-bit fetches and a DDFSTRT far
-  enough past the fetch grid that its data reaches Lisa more than one
-  fetch width after the grid point (DDFSTRT `$2C` with 32-bit fetches,
-  `$5C` with 64-bit) now sits one full fetch width further right at the
-  BPLCON1 scroll values below that overshoot, as on the real chips: those
-  values miss the next shifter reload and wait for the one after. They
-  were drawn a fetch width too far left, so a game scrolling 2 pixels a
-  frame jumped 32 pixels on four frames in sixteen and showed the unfinished
-  column of its scroll buffer at the right edge of the screen. Turrican 2
-  AGA's levels did this (#1024). Hi-res and super-hi-res keep their
-  current placement until their timing is measured.
-
-- Planet Rocklobster by Oxyron no longer flickers in its logo-and-cubes
-  part, where every other frame lost the logo and recoloured the lower
-  cube. Each frame now starts with the palette as the last write left it,
-  and every colour register write, from the CPU or the Copper, shows from
-  the beam position where it landed. Copperline instead remembered a set of
-  colours a Copper interrupt handler had written low on the screen and
-  painted them over the bottom of every later frame that wrote no colours
-  of its own, long after the program had moved on. The same bookkeeping
-  also pulled colours written below the picture up over the whole frame, a
-  frame early: DESiRE's Inside the Machine now fades out on the frame the
-  monitor would show it
-  ([#1039](https://github.com/CopperlineHQ/Copperline/issues/1039)).
-- The WebAssembly board host is built with wasmtime 36.0.24, which fixes
-  RUSTSEC-2026-0633, RUSTSEC-2026-0634, RUSTSEC-2026-0637,
-  RUSTSEC-2026-0638, RUSTSEC-2026-0639, RUSTSEC-2026-0640,
-  RUSTSEC-2026-0642, RUSTSEC-2026-0646 and RUSTSEC-2026-0648.
-
+- **Insert and reset** checks every floppy in the drop before resetting.
+  A bad floppy leaves the CD tray and playlist alone. A failed swap
+  keeps the current disk number. A dropped WHDLoad game takes priority
+  over other media in the same drop.
+- Copperline refuses to reopen a host data CD it could not identify on
+  insertion. This prevents a different disc with the same track layout
+  from being used after eject or on save-state load. Rewind, run-ahead
+  and reverse debugging still work while the same disc stays mounted.
+- Starting another video recording in the same second preserves the
+  previous take, even while its MP4 is being encoded. At the 4 GiB AVI
+  limit, recording stops and keeps the last complete frame and its audio.
+  Toaster monitors and the control protocol report the saved AVI path.
+- Manual macOS and Windows packages pick up the new binaries when Cargo
+  builds into a custom target directory, including Windows paths with
+  non-ASCII characters.
+- Copperline opens its window on OpenGL backends that lack alternate texture
+  view formats. Previously, the Windows OpenGL fallback could leave a blank
+  window when the UI first drew
+  ([#1086](https://github.com/CopperlineHQ/Copperline/issues/1086)).
+- On Wayland, leaving fullscreen with `Alt+F` no longer saves fullscreen as
+  the default. The remembered setting was read before the compositor had
+  answered the toggle, so it recorded the state being left: the next
+  dropped WHDLoad game, and every later Run from the configuration screen,
+  opened fullscreen. A default already saved that way keeps
+  `full_screen = true` until fullscreen is toggled off again or *Start
+  fullscreen* is turned off and saved with **Save default**.
+- In the **keyboard** joystick input mode, Return types on the Amiga
+  keyboard again while the port holds a plain joystick, so a game's typed
+  prompt (a manual-protection word, a high-score name) can be answered
+  from the host keyboard. The keyboard mapping took every key bound to
+  it, including Return, `D`, `S`, `Z`, `A` and numpad Enter, which stand
+  for the CD32 pad's extra buttons and drive nothing on a plain joystick.
+  A mapping now holds back only the keys for controls the device in its
+  port has: all of them on a CD32 pad, the directions and two buttons on
+  a joystick, and those plus `D` (the middle button) on a mouse
+  ([#1027](https://github.com/CopperlineHQ/Copperline/issues/1027)).
+- Run-ahead no longer switches itself off within a second of being
+  enabled, logging "speculative frame was not renderable". Its frames were
+  desktop stepping quanta, shorter than a field, and each rewind blocked
+  the field in progress, so a burst soon ended with no new field to show.
+  Each refresh now commits one whole field and runs whole future fields,
+  and the rewind keeps the field it lands in, so every refresh shows a new
+  field exactly the chosen number of fields ahead
+  ([#1065](https://github.com/CopperlineHQ/Copperline/issues/1065)).
+- With Smooth scaling and the TV pixel aspect, a picture drawn with a
+  program's own scanline effect (lines alternately lit and dark) looks
+  even in the window instead of streaked with thick and faint lines. The
+  window first resampled the picture's 570 lines to 537 for its 4:3
+  shape, dropping up to 33 of them, then scaled the result to the window
+  size, which blurred the lines left one row tall. It now scales the
+  whole picture onto the 4:3 window in one step, as Integer scaling
+  already did, and the lines stay even in a window at least the
+  picture's 1x size. Menus and panels look as before: while one is open
+  the picture is drawn the old way. Screenshots and recordings are
+  unchanged
+  ([#1038](https://github.com/CopperlineHQ/Copperline/issues/1038)).
+- 31 kHz programmable screen modes such as DblNTSC and DblPAL fill the
+  display at a sensible shape instead of a tall, narrow strip. A DblNTSC
+  640x400 screen (the AmigaVision launcher's mode) came out taller than it
+  was wide. Copperline presented these modes from one sync pulse to the
+  next, which put the mode's whole horizontal blanking interval on screen
+  beside the picture: about a fifth of the width, against a few rows top
+  and bottom. A mode that programs a blank around its sync pulse now shows
+  its unblanked area, the part of the scan the mode itself marks visible
+  and that a monitor is adjusted to fill, so the same screen fills about
+  four fifths of the width and nine tenths of the height. This holds when
+  a program switches the blank off partway down the screen, as the
+  launcher's coloured menu text does on every line. Modes that program a
+  sync pulse but no blank around it keep the previous presentation.
+- A `[cpu] jit` machine with no fast RAM (an A1200 with the JIT turned on,
+  say) boots at the first attempt, and the same way on every run. Since
+  1.2.0 the JIT mapped the services board's handler ROM straight into the
+  CPU core, and a batch of code in chip RAM kept that mapping through the
+  board's own DiagPoint, which makes the board build a new window image
+  and free the old one: the rest of the DiagPoint then ran from freed
+  memory. On Linux the allocator had usually reused it by then, so
+  Kickstart crashed and reset during expansion setup, several times over
+  or without end, and how often varied from one start to the next: a
+  headless JIT run was not reproducible either. On macOS the freed bytes
+  stayed intact and the machine booted. The board now rebuilds its image
+  in the storage it already has, and a batch that starts in chip or slow
+  RAM reads a board's ROM through the bus, where the board is configured
+  at that moment. The precise core, and JIT machines whose expansion code
+  runs from fast RAM, were not affected.
+- The precise CPU core is fast again on machines without a Buster. Since
+  1.3.0 every CPU access that missed the cache models also ran the address
+  decode the A2000, A3000 and A4000 Buster model added (expansion-board
+  /OVR, Super Buster cacheability, Zorro bus widths, line bursts), even on
+  an A500, A600 or A1200, which made a 68040 A1200 up to 9% slower than
+  1.2.0 with the wait-loop skip off. That decode now runs only where its
+  parts are fitted. Emulated behaviour is unchanged.
+- The starfield and the line-drawn cube in Automa by Vega are erased each
+  frame instead of leaving streaked stars and a fan of stray lines. With
+  the blitter set to take every chip-bus cycle, a 68000 running from chip
+  RAM waits for its next instruction until the blit ends, and the
+  vertical-blank interrupt can rise during that wait. The CPU takes it
+  right after the stalled instruction, but Copperline counted the
+  interrupt's recognition delay from the end of the wait and ran one more
+  instruction first. The demo's next instruction set the destination of
+  its next clear, which its vertical-blank handler's own blits then
+  moved, so the clear landed in the wrong place
+  ([#1076](https://github.com/CopperlineHQ/Copperline/issues/1076)).
+- Software that reads the keyboard by polling CIA-A's serial data
+  register, instead of waiting for its interrupt, sees whole keys only.
+  The register showed each byte as its bits arrived, so a key code passed
+  through values that read as other keys: on the Omni-Boot bootblock
+  menu, releasing F5 looked like pressing F2 and rebooted the machine
+  without its trapdoor RAM. The CIA now gathers the bits in a separate
+  shift register and updates the data register once the byte is
+  complete, as the 8520 does
+  ([#1050](https://github.com/CopperlineHQ/Copperline/issues/1050)).
+- The starfield of Defjam and Red Sector Inc.'s Megademo is spread across
+  the screen instead of gathered in one vertical line
+  ([#1092](https://github.com/CopperlineHQ/Copperline/issues/1092)). Writing
+  the high byte of a CIA timer in one-shot mode reloads the counter from its
+  latch and starts it, as the 8520 datasheet specifies, even while the timer
+  is already running. Copperline reloaded only a stopped timer, so timer B
+  ran out and stopped while the demo was seeding its stars from it.
+- A right click in the menu of Cryptoburners' Megademo starts the chosen
+  part ([#1097](https://github.com/CopperlineHQ/Copperline/issues/1097)). A
+  controller button that grounds a pot pin Paula drives as an output clocks
+  that pin's POTxDAT counter on every horizontal sync, with or without a
+  POTGO START scan, and releasing it leaves the count where it stopped. The
+  demo reads the right button from that counter; Copperline counted only
+  during a START scan, so the count never moved and the click went unseen.
+- The last part of Anathema by Bitbuster Crew loads instead of crashing
+  with a Guru Meditation. A floppy drive's head can step past cylinder
+  79, the last one AmigaDOS formats, to an end stop at cylinder 83, but
+  Copperline stopped it at 79. The demo's loader reads one cylinder too
+  many, steps to 81 by its own count, and then counts its steps back out
+  to the next part, so the head landed two cylinders short and the part
+  decrunched from the wrong data. A track with no recording -- past the
+  end of an ADF, or one an image leaves unformatted, including a
+  UAE-1ADF raw track of zero bits -- now reads as noise with the index
+  still pulsing, as on a real drive, so a read there finds a sync word
+  by chance rather than waiting forever, and a write past the end of an
+  ADF is discarded with a warning. A real drive on a FluxBridge
+  interface stops at the last cylinder it reports. Save states from
+  earlier builds load with any empty cached track rebuilt as noise
+  ([#1070](https://github.com/CopperlineHQ/Copperline/issues/1070)).
+- Prophets' Vector Demo boots and reaches its vector sequence
+  ([#1114](https://github.com/CopperlineHQ/Copperline/issues/1114)). When
+  the motor of the internal double-density DF0: drive is switched off, its
+  ready line (/RDY, read on CIA-A's port A) stays asserted for a short time
+  (30 colour clocks) before it goes back to following the track 0 sensor, as
+  a drive without a drive-ID circuit does. Copperline let it go at once, so
+  a loader that checks the line just after stopping the motor saw the drive
+  as not ready.
+- Commodore France's Amiga 600 dealer demo plays its opening scroller and
+  every later part instead of a black screen. The Copper compares the
+  beam with a WAIT's position after masking both, and a masked hpos does
+  not grow with the beam: with the horizontal mask `$D6`, the position
+  `$D6` reaches the target `$D6` even though the last position on the
+  line, `$E2`, masks to only `$C2`. Copperline judged such a WAIT on line
+  255 unreachable from `$E2` alone and halted the Copper there, and the
+  demo's lower-panel list carries one, so the list never switched back to
+  the main Copper list and the display stayed black
+  ([#1068](https://github.com/CopperlineHQ/Copperline/issues/1068)).
+- The line part of Apocalypse by Gods plays on OCS and ECS machines instead
+  of ending in a Guru Meditation
+  ([#1073](https://github.com/CopperlineHQ/Copperline/issues/1073)). A line
+  blit steps its ASH, SIGN and BSH bits inside the live BLTCON0 and BLTCON1
+  registers, so a value software writes to them while the line is still
+  drawing replaces them. The demo sets up its next screen clear without
+  waiting for its last line to finish, and Copperline then put the line's
+  own stepped values back over the BLTCON0 and BLTCON1 the demo had written,
+  so the clear started as a 256-pixel line and drew through the demo's code.
+  A BLTCON write made during a line now stays, and the rest of the line
+  steps the written value, as Agnus does.
+- The "group initiators" screen of B2 by Lazy Bones has violet, grey and
+  cyan bands around its text instead of yellow, white and bright cyan
+  ([#1077](https://github.com/CopperlineHQ/Copperline/issues/1077)). Agnus
+  writes each word the blitter's A channel fetches into BLTADAT, before the
+  first- and last-word masks apply, so a later blit with the A channel off
+  uses the last word fetched as its constant A input. Copperline did this
+  for the B and C channels but kept BLTADAT at the value the CPU last wrote,
+  so the demo's screen clear, which copies a constant A, filled the
+  bitplanes with ones instead of zeros.
+- The ALARM demo 1824 Overture runs on the default A500 (512K chip and
+  512K slow RAM) instead of crashing with a Guru (`#00000004`) in its
+  vector-balls part. An ECS 8372A Agnus strapped for 512K of chip RAM
+  reaches the trapdoor ("slow") RAM as its second DRAM bank, so DMA aimed
+  at `$080000`-`$0FFFFF` reads and writes the RAM the CPU sees at
+  `$C00000`, and goes nowhere when no trapdoor RAM is fitted. Copperline
+  wrapped that DMA onto chip RAM instead, and the demo, whose screen
+  pointer points there every other frame, overwrote its own code. The
+  blitter, bitplanes, sprites, Copper, disk and audio now take the
+  second bank on these machines. An OCS Agnus still wraps, as it does on
+  an early A500
+  ([#1031](https://github.com/CopperlineHQ/Copperline/issues/1031)).
 - Krypton Force's 6 Days shows its credits over the world map the way the
   demo draws it: each name in white above its role in shadow, and no
   speckled grey band across the bottom of the screen. The screen opens its
@@ -366,6 +374,187 @@ for the earlier release notes.
   partway down the screen cut through the shadowed text. A pointer write
   now restarts the count, as it does on the real chipset
   ([#1051](https://github.com/CopperlineHQ/Copperline/issues/1051)).
+- The balls over the top logo of Dexion's Megademo are drawn whole, and the
+  It Megademo shows all of its right-hand VU meter, moving
+  ([#1099](https://github.com/CopperlineHQ/Copperline/issues/1099),
+  [#1102](https://github.com/CopperlineHQ/Copperline/issues/1102)). On OCS
+  and ECS machines the lines between the end of the vertical blank and the
+  top of the captured picture now run their bitplane fetches at the real DMA
+  slots, so a BPLCON0 write partway along such a line, which starts the
+  planes fetching partway through a fetch group, moves each plane's pointer
+  on by what that plane fetched. Copperline replayed those lines a whole row
+  at a time. Bitplane fetches stay off through the vertical blank, a
+  programmed one included, so a pointer written there is not moved on by a
+  fetch. Sprites are drawn from the data Agnus fetched in each sprite slot,
+  instead of sprite 7 being hidden whenever the frame's starting DDFSTRT was
+  early enough for bitplane fetches to take its slot.
+- The scroll text of A Bit of Rotation by Destiny Seven and the status panel
+  of the shoot-'em-up part of Antitrax 2010's Megademo are no longer garbled
+  ([#1083](https://github.com/CopperlineHQ/Copperline/issues/1083),
+  [#1085](https://github.com/CopperlineHQ/Copperline/issues/1085)). A
+  display window write that opens the vertical window partway along a line
+  reaches Agnus's bitplane fetch two colour clocks later, and a DDFSTRT
+  match that came while the window was still closed does not start a fetch
+  once it opens. Copperline started one anyway, and its extra fetches moved
+  on the bitplane pointers the Copper had just loaded for the band below, so
+  that band's first row began partway into its bitmap.
+- The scroller of Wings of Tomorrow's Mega-Demo-Disk 2 draws its letters
+  cleanly instead of putting the first line of each on top of the next
+  ([#1106](https://github.com/CopperlineHQ/Copperline/issues/1106)). A
+  bitplane fetch run can start before BPLCON0 selects any planes, and the
+  words fetched once it does belong in the run's later fetch groups, after
+  the empty ones. Copperline dropped the empty groups and drew the first
+  words one group (16 lo-res pixels) too far left. Denise's display and
+  lo-res collision gates now also open on the line's first real BPL1DAT
+  load, fetched words keep their places when the resolution changes later in
+  the line, and on ECS a fetch started on an odd colour clock no longer has
+  its first word overwritten by the second.
+- The AGA version of Aladdin shows its Disney and Virgin logos, the
+  disk-two prompt and the title menu, which stayed black after the
+  cracktro. A 2x or 4x bitplane fetch whose DDFSTOP comes before its
+  DDFSTRT on the line (Aladdin writes `$0100`, which the register reads
+  as `$00`) fetched nothing at all. The stop comparator only ends a fetch
+  that is already running, so on the real chipset the fetch DDFSTRT
+  starts runs on to the hardwired `$D8` stop, and it now does here too
+  ([#1029](https://github.com/CopperlineHQ/Copperline/issues/1029)).
+- An AGA lo-res playfield with 32- or 64-bit fetches and a DDFSTRT far
+  enough past the fetch grid that its data reaches Lisa more than one fetch
+  width after the grid point (DDFSTRT `$2C` with 32-bit fetches, `$5C` with
+  64-bit) now sits one full fetch width further right at the BPLCON1 scroll
+  values below that overshoot, as on the real chips: those values miss the
+  next shifter reload and wait for the one after. They were drawn a fetch
+  width too far left, so a game scrolling 2 pixels a frame jumped 32 pixels
+  on four frames in sixteen and showed the unfinished column of its scroll
+  buffer at the right edge of the screen. Turrican 2 AGA's levels did this
+  ([#1024](https://github.com/CopperlineHQ/Copperline/issues/1024)). Hi-res
+  and super-hi-res keep their current placement until their timing is
+  measured.
+- Planet Rocklobster by Oxyron no longer flickers in its logo-and-cubes
+  part, where every other frame lost the logo and recoloured the lower
+  cube. Each frame now starts with the palette as the last write left it,
+  and every colour register write, from the CPU or the Copper, shows from
+  the beam position where it landed. Copperline instead remembered a set of
+  colours a Copper interrupt handler had written low on the screen and
+  painted them over the bottom of every later frame that wrote no colours
+  of its own, long after the program had moved on. The same bookkeeping
+  also pulled colours written below the picture up over the whole frame, a
+  frame early: DESiRE's Inside the Machine now fades out on the frame the
+  monitor would show it
+  ([#1039](https://github.com/CopperlineHQ/Copperline/issues/1039)).
+- The circles part of A.S.S. by Essence no longer shows a narrow grey
+  bar down the screen. The last line of the vertical blank (PAL line
+  $19, NTSC $14) fetches each sprite's first control words of the field,
+  but it is still blank for the sprite position comparators, so a sprite
+  whose start line names it never starts there; the first line a sprite
+  can show is the one after. Copperline started the sprite on that line.
+  The demo runs sprite DMA over a garbage sprite list without reloading
+  its pointers, and starting one entry early put the walk out of step
+  with the hardware, so the part switched sprite DMA off with sprites
+  left armed, which then repeated their last line down the screen
+  ([#1059](https://github.com/CopperlineHQ/Copperline/issues/1059)).
+- The penguin scene of Noodle Box by Y-Crew shows its whole "let's keep
+  surfing on 68000" text instead of only the last few letters
+  ([#1037](https://github.com/CopperlineHQ/Copperline/issues/1037)). Denise
+  opens the display window with a flip-flop that the DIWSTRT position sets
+  and the DIWSTOP position clears. A horizontal DIWSTOP past the end of the
+  line (`$1D1` here) never matches, so the window stays open across the line
+  end and every line is open from its first pixel. Copperline drew the
+  playfield that way but clipped sprites to the span between the two
+  register values, which kept only the letters right of DIWSTRT. Sprites now
+  follow the flip-flop as well. The lines above the picture also replay the
+  frame's own window writes at their beam positions, so a window that closes
+  there before the Copper moves both edges out of reach enters the picture
+  closed, for the playfield as well as for sprites.
+- On the Z3660 RTG board, 15- and 16-bit hardware fills, lines, templates,
+  patterns and planar-to-direct blits take their colour from the bytes the
+  board's firmware uses: the first two bytes of the colour word, not the
+  last two. A driver that sends the 16-bit pixel only in those first two
+  bytes, as PrismRTG does, drew those operations black. P96's own
+  `Z3660.card` passes on colours with the pixel in both halves, so it draws
+  as before
+  ([#1016](https://github.com/CopperlineHQ/Copperline/issues/1016)).
+- On the Z3660 RTG board, a planar-to-direct blit combines source and
+  destination as pens, the way the board's firmware does, rather than
+  bitwise on colours. The destination pixel maps back to a pen through the
+  blit's colour table, the two pens combine, and the result picks the
+  colour stored: ONLYDST of pen 1 over yellow keeps yellow instead of
+  leaving green. NOTSRC complements only the planes the source has, so a
+  shallow source selects an entry within its depth. As on the board, such a
+  blit onto an 8-bit screen writes nothing.
+- The WebAssembly board host is built with wasmtime 36.0.24, which fixes
+  RUSTSEC-2026-0633, RUSTSEC-2026-0634, RUSTSEC-2026-0637,
+  RUSTSEC-2026-0638, RUSTSEC-2026-0639, RUSTSEC-2026-0640,
+  RUSTSEC-2026-0642, RUSTSEC-2026-0646 and RUSTSEC-2026-0648.
+- Internet netplay is built with curve25519-dalek 5.1.0, which fixes
+  RUSTSEC-2026-0620. The advisory concerns the crate's AVX-512 backend,
+  which Copperline's builds never select, so earlier releases were not
+  exposed to it.
+
+### Compatibility
+
+- Save states keep container version 82. Two chunks move: CIA-A and CIA-B
+  (`CIAA`, `CIAB`) go to version 3, which keeps the serial input shift
+  register apart from SDR, and the floppy controller (`FLOP`) goes to
+  version 2, which turns a track with no recording into noise. This build
+  reads the 1.3.0 versions by migration: a CIA saved partway through
+  receiving a serial byte completes that byte, and a drive's cached empty
+  track is rebuilt as noise. Every other chunk keeps its 1.3.0 version, and
+  everything else this release adds to a state (BLTCON words rewritten
+  during a line blit, CIA timer reload carries, DF0:'s motor-off ready hold,
+  the 8372A second-bank DMA flag, host CD and DVD drives and some renderer
+  fields) is in new fields that 1.3.0 states lack and load with defaults, so
+  this build reads 1.3.0 states.
+- Compatibility is one-way: every state carries the CIA and floppy chunks,
+  so 1.3.0 refuses every state this release writes ("CIAA chunk (CIA-A) is
+  version 3, newer than the version 2 this build reads; the state comes from
+  a newer Copperline").
+- A 1.3.0 state resumes under this release's corrected hardware models, so
+  from the load point on it can play out differently than it did in 1.3.0. A
+  state of an ECS 8372A machine with 512K of chip RAM (the default A500)
+  keeps 1.3.0's wrap of DMA above 512K onto chip RAM until the machine is
+  next reset.
+- Netplay still needs the same Copperline build on every peer: each packet
+  carries a state schema fingerprint that covers the release version and
+  every chunk version, so a 1.4.0 peer cannot play with a 1.3.0 one.
+  RetroArch core states carry the same fingerprint, so the 1.4.0 core
+  refuses states saved by the 1.3.0 core; load the content afresh and save
+  again.
+- No configuration key or command-line option is removed or renamed, and
+  none changes its default. This release adds `[display] shader = "tv"`,
+  `[emulation] warp_input_yield` (default `true`, which keeps 1.3.0's
+  behaviour), host CD and DVD drive names wherever a CD image goes,
+  `--list-cd-drives`, key names for Help, punctuation and the keypad in
+  scripted input, and a `[keyboard]` table in `keymap.toml`. A positional
+  argument that names a host optical drive is now a CD rather than the
+  Kickstart ROM path. A hand-written `keymap.toml` that leaves out
+  `[controller1]` or `[controller2]` now keeps that mapping's built-in
+  layout instead of leaving it empty; Copperline always saves both. 1.3.0
+  refuses a configuration that sets `warp_input_yield` (the launcher writes
+  it only when it is switched off) or `shader = "tv"`, and ignores a
+  `[keyboard]` table.
+- Several fixes above move emulated events or change what DMA reads and
+  writes: VERTB recognition after a stalled CPU access, CIA serial input and
+  one-shot timer reloads, POTxDAT counting, BLTCON writes during a line blit
+  and BLTADAT loading, the Copper's masked WAITs on line 255, the start of
+  sprites on the vertical blank's last line and their window clipping,
+  bitplane fetches above the picture, after a mid-line vertical window
+  change and at the start of a fetch run, ECS 8372A second-bank DMA, AGA
+  wide fetches and scroll folds, the floppy head's travel to cylinder 83 and
+  unformatted tracks, and DF0:'s ready line. `--expect-screenshot`
+  references and recorded input scripts made with 1.3.0 may need to be made
+  again.
+- The bundled boot ROM is a different build. A machine with no Kickstart
+  configured boots the Copperline AROS fork, which reaches the boot block at
+  a different beam position and leaves 80 bytes less memory free when a
+  `--run` program starts. A save state carries its machine's ROM, so a state
+  saved on 1.3.0's bundled ROM resumes on that ROM until the machine is
+  started afresh. The built-in board firmware that states record (the
+  `copperhf.device` boot ROM and the HostSocket and zz9k modules) is
+  unchanged, so states with those boards load without the firmware error.
+- The Homebrew formula no longer installs `flyerclip`, `flyer-convert` or
+  `copperline-net-helper` (only a stub on macOS). A machine with a Video
+  Flyer still runs, and logs that the clip converter is missing; build from
+  source for the Flyer clip tools.
 
 ## 1.3.0 - 2026-11-28
 
