@@ -848,7 +848,7 @@ fn disk_change_line_settles_after_step_insert_and_eject() -> Result<()> {
     ctrl.write_prb(inward_high);
     assert_eq!(ctrl.cia_a_status_bits() & CIAA_DSKCHANGE, 0);
 
-    ctrl.write_prb(inward_high & !CIAB_DSKSTEP);
+    pulse_step(&mut ctrl, inward_high);
     assert_eq!(ctrl.cia_a_status_bits() & CIAA_DSKCHANGE, 0);
     ctrl.tick(DISK_STATUS_SETTLE_CCK, 0, &mut []);
     assert_ne!(ctrl.cia_a_status_bits() & CIAA_DSKCHANGE, 0);
@@ -858,8 +858,7 @@ fn disk_change_line_settles_after_step_insert_and_eject() -> Result<()> {
     ctrl.tick(DISK_STATUS_SETTLE_CCK, 0, &mut []);
     assert_eq!(ctrl.cia_a_status_bits() & CIAA_DSKCHANGE, 0);
 
-    ctrl.write_prb(inward_high);
-    ctrl.write_prb(inward_high & !CIAB_DSKSTEP);
+    pulse_step(&mut ctrl, inward_high);
     ctrl.tick(DISK_STATUS_SETTLE_CCK, 0, &mut []);
     assert_ne!(ctrl.cia_a_status_bits() & CIAA_DSKCHANGE, 0);
 
@@ -886,16 +885,14 @@ fn empty_internal_drive_keeps_disk_change_asserted_until_media_steps() -> Result
     // Motor off at cylinder 0: the internal drive's /RDY mirrors /TRK0.
     assert_eq!(status & CIAA_DSKRDY, 0);
 
-    ctrl.write_prb(inward_high & !CIAB_DSKSTEP);
+    pulse_step(&mut ctrl, inward_high);
     ctrl.tick(DISK_STATUS_SETTLE_CCK, 0, &mut []);
     assert_eq!(ctrl.cia_a_status_bits() & CIAA_DSKCHANGE, 0);
 
     ctrl.insert_disk_image(0, media.clone(), true)?;
     assert_eq!(ctrl.cia_a_status_bits() & CIAA_DSKCHANGE, 0);
 
-    ctrl.write_prb(inward_high);
-    wait_step_floor(&mut ctrl);
-    ctrl.write_prb(inward_high & !CIAB_DSKSTEP);
+    pulse_step(&mut ctrl, inward_high);
     ctrl.tick(DISK_STATUS_SETTLE_CCK, 0, &mut []);
     assert_ne!(ctrl.cia_a_status_bits() & CIAA_DSKCHANGE, 0);
 
@@ -916,7 +913,7 @@ fn connected_empty_external_drive_keeps_disk_change_asserted_through_step_poll()
     // Motor off: /RDY carries the drive's all-ones ID, media or not.
     assert_eq!(status & CIAA_DSKRDY, 0);
 
-    ctrl.write_prb(inward_high & !CIAB_DSKSTEP);
+    pulse_step(&mut ctrl, inward_high);
     ctrl.tick(DISK_STATUS_SETTLE_CCK, 0, &mut []);
     assert_eq!(ctrl.cia_a_status_bits() & CIAA_DSKCHANGE, 0);
 }
@@ -1008,7 +1005,7 @@ fn cia_status_ready_line_tracks_motor_spinup_and_off() -> Result<()> {
     // drive's /RDY mirrors /TRK0, which at cylinder 0 would hide the
     // motor-driven ready line this test is about.
     ctrl.write_prb(selected_motor_off & !CIAB_DSKDIREC);
-    ctrl.write_prb(selected_motor_off & !CIAB_DSKDIREC & !CIAB_DSKSTEP);
+    pulse_step(&mut ctrl, selected_motor_off & !CIAB_DSKDIREC);
     ctrl.write_prb(selected_motor_off);
     assert_ne!(ctrl.cia_a_status_bits() & CIAA_DSKTRACK0, 0);
     assert_ne!(ctrl.cia_a_status_bits() & CIAA_DSKRDY, 0);
@@ -1157,10 +1154,10 @@ fn selected_track_follows_step_and_side_select_lines() {
 
     let inward_step_high = lower_head & !CIAB_DSKDIREC;
     ctrl.write_prb(inward_step_high);
-    ctrl.write_prb(inward_step_high & !CIAB_DSKSTEP);
+    pulse_step(&mut ctrl, inward_step_high);
     assert_eq!(ctrl.selected_track(), Some(2));
 
-    ctrl.write_prb(inward_step_high & !CIAB_DSKSTEP & !CIAB_DSKSIDE);
+    ctrl.write_prb(inward_step_high & !CIAB_DSKSIDE);
     assert_eq!(ctrl.selected_track(), Some(3));
 
     ctrl.write_prb(0xFF);
@@ -1174,20 +1171,24 @@ fn wait_step_floor(ctrl: &mut FloppyController) {
     ctrl.tick(MIN_STEP_PULSE_CCK as u32, 0, &mut []);
 }
 
+fn pulse_step(ctrl: &mut FloppyController, lines: u8) {
+    ctrl.write_prb(lines & !CIAB_DSKSTEP);
+    ctrl.write_prb(lines | CIAB_DSKSTEP);
+}
+
 #[test]
-fn step_pulses_move_head_on_each_falling_edge() {
+fn step_pulses_move_head_only_on_the_rising_edge() {
     let mut ctrl = FloppyController::default();
-    let lower_head = !CIAB_DSKMOTOR & !CIAB_DSKSEL0;
-    let inward_high = lower_head & !CIAB_DSKDIREC;
-    ctrl.write_prb(inward_high);
+    let inward = drive_select_prb(0, true) & !CIAB_DSKDIREC;
+    ctrl.write_prb(inward);
 
-    ctrl.write_prb(inward_high & !CIAB_DSKSTEP);
-    assert_eq!(ctrl.selected_track(), Some(2));
-
-    ctrl.write_prb(inward_high);
-    wait_step_floor(&mut ctrl);
-    ctrl.write_prb(inward_high & !CIAB_DSKSTEP);
-    assert_eq!(ctrl.selected_track(), Some(4));
+    for track in [0, 2] {
+        ctrl.write_prb(inward & !CIAB_DSKSTEP);
+        assert_eq!(ctrl.selected_track(), Some(track));
+        ctrl.write_prb(inward);
+        assert_eq!(ctrl.selected_track(), Some(track + 2));
+        wait_step_floor(&mut ctrl);
+    }
 }
 
 #[test]
@@ -1197,36 +1198,55 @@ fn step_pulses_faster_than_the_mechanism_do_not_move_the_head() {
     let inward_high = lower_head & !CIAB_DSKDIREC;
     ctrl.write_prb(inward_high);
 
-    ctrl.write_prb(inward_high & !CIAB_DSKSTEP);
+    pulse_step(&mut ctrl, inward_high);
     assert_eq!(ctrl.selected_track(), Some(2));
 
     // A second pulse inside the ~40 us floor is ignored (vAmigaTS
     // Drive/step3: a too-fast burst leaves the head in place).
-    ctrl.write_prb(inward_high);
-    ctrl.write_prb(inward_high & !CIAB_DSKSTEP);
+    pulse_step(&mut ctrl, inward_high);
     assert_eq!(ctrl.selected_track(), Some(2));
 
     // After the floor elapses the next pulse steps again.
-    ctrl.write_prb(inward_high);
     wait_step_floor(&mut ctrl);
-    ctrl.write_prb(inward_high & !CIAB_DSKSTEP);
+    pulse_step(&mut ctrl, inward_high);
     assert_eq!(ctrl.selected_track(), Some(4));
 }
 
 #[test]
-fn step_direction_reversal_moves_on_next_falling_edge() {
+fn step_samples_direction_after_it_changes_during_the_pulse() {
     let mut ctrl = FloppyController::default();
-    let lower_head = !CIAB_DSKMOTOR & !CIAB_DSKSEL0;
-    let inward_high = lower_head & !CIAB_DSKDIREC;
-    let outward_high = lower_head | CIAB_DSKDIREC;
-    ctrl.write_prb(inward_high);
+    let outward = drive_select_prb(0, true);
+    let inward = outward & !CIAB_DSKDIREC;
+    ctrl.write_prb(outward);
 
-    ctrl.write_prb(inward_high & !CIAB_DSKSTEP);
+    // After recalibrating at cylinder 0 a loader can pull /STEP low
+    // before setting the new direction. Losing this reversal reads
+    // the boot block in place of track 2 (issue #1125).
+    ctrl.write_prb(outward & !CIAB_DSKSTEP);
+    ctrl.write_prb(inward & !CIAB_DSKSTEP);
+    wait_step_floor(&mut ctrl);
+    assert_eq!(ctrl.selected_track(), Some(0));
+    ctrl.write_prb(inward);
     assert_eq!(ctrl.selected_track(), Some(2));
 
-    ctrl.write_prb(outward_high);
+    // Reverse again, this time changing direction on the release write.
+    ctrl.write_prb(inward & !CIAB_DSKSTEP);
     wait_step_floor(&mut ctrl);
-    ctrl.write_prb(outward_high & !CIAB_DSKSTEP);
+    ctrl.write_prb(outward);
+    assert_eq!(ctrl.selected_track(), Some(0));
+}
+
+#[test]
+fn releasing_step_while_switching_drives_steps_the_previously_selected_drive() {
+    let mut ctrl = FloppyController::default();
+    ctrl.set_connected_drives([true, true, false, false]);
+    let df0 = drive_select_prb(0, true) & !CIAB_DSKDIREC;
+    let df1 = drive_select_prb(1, true) & !CIAB_DSKDIREC;
+    ctrl.write_prb(df0);
+    ctrl.write_prb(df0 & !CIAB_DSKSTEP);
+    assert_eq!(ctrl.selected_track(), Some(0));
+    ctrl.write_prb(df1);
+    assert_eq!(ctrl.track_for_drive(0), 2);
     assert_eq!(ctrl.selected_track(), Some(0));
 }
 
@@ -1239,11 +1259,7 @@ fn sound_steps_name_the_drive_and_the_cylinder_landed_on() {
     let df1 = !CIAB_DSKMOTOR & !CIAB_DSKSEL_MASKS[1];
     let inward_high = df1 & !CIAB_DSKDIREC;
     ctrl.write_prb(inward_high);
-    for _ in 0..3 {
-        ctrl.write_prb(inward_high & !CIAB_DSKSTEP);
-        ctrl.write_prb(inward_high);
-        wait_step_floor(&mut ctrl);
-    }
+    step_head(&mut ctrl, inward_high, 3);
     let steps: Vec<SoundStep> = ctrl.drain_sound_steps().collect();
     assert_eq!(
         steps,
@@ -1277,7 +1293,7 @@ fn pending_drive_sound_events_survive_a_state_round_trip() -> Result<()> {
     ctrl.insert_disk_image_bytes(0, vec![0; ADF_SIZE], PathBuf::from("a.adf"), true)?;
     let inward_high = !CIAB_DSKMOTOR & !CIAB_DSKSEL0 & !CIAB_DSKDIREC;
     ctrl.write_prb(inward_high);
-    ctrl.write_prb(inward_high & !CIAB_DSKSTEP);
+    pulse_step(&mut ctrl, inward_high);
     let bytes = rmp_serde::to_vec_named(&ctrl)?;
     let mut restored: FloppyController = rmp_serde::from_slice(&bytes)?;
     assert_eq!(restored.take_sound_media_changes(), 0b1);
@@ -1303,26 +1319,25 @@ fn outward_step_at_track_zero_is_gated_silent_by_trk0_sensor() {
     let outward_high = selected | CIAB_DSKDIREC;
 
     ctrl.write_prb(outward_high);
-    ctrl.write_prb(outward_high & !CIAB_DSKSTEP);
+    pulse_step(&mut ctrl, outward_high);
     assert_eq!(ctrl.selected_track(), Some(0));
     assert_eq!(ctrl.drain_sound_steps().count(), 0);
 
     // A pulse that does move the head is audible.
     ctrl.write_prb(inward_high);
     wait_step_floor(&mut ctrl);
-    ctrl.write_prb(inward_high & !CIAB_DSKSTEP);
+    pulse_step(&mut ctrl, inward_high);
     assert_eq!(ctrl.selected_track(), Some(2));
     assert_eq!(ctrl.drain_sound_steps().count(), 1);
 
     // Back at cylinder 0, an outward poll goes quiet again.
     ctrl.write_prb(outward_high);
     wait_step_floor(&mut ctrl);
-    ctrl.write_prb(outward_high & !CIAB_DSKSTEP);
+    pulse_step(&mut ctrl, outward_high);
     assert_eq!(ctrl.selected_track(), Some(0));
     assert_eq!(ctrl.drain_sound_steps().count(), 1);
-    ctrl.write_prb(outward_high);
     wait_step_floor(&mut ctrl);
-    ctrl.write_prb(outward_high & !CIAB_DSKSTEP);
+    pulse_step(&mut ctrl, outward_high);
     assert_eq!(ctrl.selected_track(), Some(0));
     assert_eq!(ctrl.drain_sound_steps().count(), 0);
 }
@@ -1336,15 +1351,15 @@ fn inward_step_at_inner_clamp_still_clicks() {
     let selected = !CIAB_DSKMOTOR & !CIAB_DSKSEL0;
     let inward_high = selected & !CIAB_DSKDIREC;
     ctrl.write_prb(inward_high);
-    for _ in 0..usize::from(HEAD_INNER_STOP_CYLINDER) + 3 {
-        ctrl.write_prb(inward_high & !CIAB_DSKSTEP);
-        ctrl.write_prb(inward_high);
-        wait_step_floor(&mut ctrl);
-    }
+    step_head(
+        &mut ctrl,
+        inward_high,
+        usize::from(HEAD_INNER_STOP_CYLINDER) + 3,
+    );
     assert_eq!(ctrl.selected_track(), Some(HEAD_INNER_STOP_CYLINDER * 2));
     ctrl.drain_sound_steps();
 
-    ctrl.write_prb(inward_high & !CIAB_DSKSTEP);
+    pulse_step(&mut ctrl, inward_high);
     assert_eq!(ctrl.selected_track(), Some(HEAD_INNER_STOP_CYLINDER * 2));
     assert_eq!(ctrl.drain_sound_steps().count(), 1);
 }
@@ -1353,8 +1368,7 @@ fn inward_step_at_inner_clamp_still_clicks() {
 /// mechanism's floor so every one is accepted.
 fn step_head(ctrl: &mut FloppyController, lines: u8, count: usize) {
     for _ in 0..count {
-        ctrl.write_prb(lines & !CIAB_DSKSTEP);
-        ctrl.write_prb(lines);
+        pulse_step(ctrl, lines);
         wait_step_floor(ctrl);
     }
 }
@@ -1642,11 +1656,10 @@ fn step_pulse_swallowed_by_the_mechanism_is_silent() {
     let inward_high = selected & !CIAB_DSKDIREC;
     ctrl.write_prb(inward_high);
 
-    ctrl.write_prb(inward_high & !CIAB_DSKSTEP);
+    pulse_step(&mut ctrl, inward_high);
     assert_eq!(ctrl.drain_sound_steps().count(), 1);
 
-    ctrl.write_prb(inward_high);
-    ctrl.write_prb(inward_high & !CIAB_DSKSTEP);
+    pulse_step(&mut ctrl, inward_high);
     assert_eq!(ctrl.selected_track(), Some(2));
     assert_eq!(ctrl.drain_sound_steps().count(), 0);
 }
@@ -1678,14 +1691,14 @@ fn track_zero_line_follows_head_position() -> Result<()> {
     // One inward step to cylinder 1 de-asserts /TRK0 immediately, with no
     // settle delay (the position sensor follows the head, not the data
     // settle).
-    ctrl.write_prb(inward_high & !CIAB_DSKSTEP);
+    pulse_step(&mut ctrl, inward_high);
     assert_eq!(ctrl.selected_track(), Some(2));
     assert_ne!(ctrl.cia_a_status_bits() & CIAA_DSKTRACK0, 0);
 
     // Stepping back out to cylinder 0 re-asserts /TRK0 immediately.
     ctrl.write_prb(outward_high);
     wait_step_floor(&mut ctrl);
-    ctrl.write_prb(outward_high & !CIAB_DSKSTEP);
+    pulse_step(&mut ctrl, outward_high);
     assert_eq!(ctrl.selected_track(), Some(0));
     assert_eq!(ctrl.cia_a_status_bits() & CIAA_DSKTRACK0, 0);
 
@@ -1705,22 +1718,17 @@ fn track_zero_asserts_immediately_during_rapid_recalibrate() {
     let outward_high = selected | CIAB_DSKDIREC;
 
     // Seek inward 3 cylinders.
-    for _ in 0..3 {
-        ctrl.write_prb(inward_high);
-        wait_step_floor(&mut ctrl);
-        ctrl.write_prb(inward_high & !CIAB_DSKSTEP);
-    }
+    ctrl.write_prb(inward_high);
+    step_head(&mut ctrl, inward_high, 3);
     assert_eq!(ctrl.selected_track(), Some(6));
     assert_ne!(ctrl.cia_a_status_bits() & CIAA_DSKTRACK0, 0);
 
     // Fast outward recalibrate (legal pulse spacing, no settle wait);
     // /TRK0 is checked right at each step with no extra delay.
     ctrl.write_prb(outward_high);
-    wait_step_floor(&mut ctrl);
     let mut asserted_at = None;
     for step in 1..=8 {
-        ctrl.write_prb(outward_high & !CIAB_DSKSTEP);
-        ctrl.write_prb(outward_high);
+        pulse_step(&mut ctrl, outward_high);
         if ctrl.cia_a_status_bits() & CIAA_DSKTRACK0 == 0 {
             asserted_at = Some(step);
             break;
@@ -1739,14 +1747,14 @@ fn side_select_crosses_cylinder_head_boundaries_after_steps() {
     let outward_high = lower_head | CIAB_DSKDIREC;
 
     ctrl.write_prb(inward_high);
-    ctrl.write_prb(inward_high & !CIAB_DSKSTEP);
+    pulse_step(&mut ctrl, inward_high);
     assert_eq!(ctrl.selected_track(), Some(2));
-    ctrl.write_prb((inward_high & !CIAB_DSKSTEP) & !CIAB_DSKSIDE);
+    ctrl.write_prb(inward_high & !CIAB_DSKSIDE);
     assert_eq!(ctrl.selected_track(), Some(3));
 
     ctrl.write_prb(outward_high & !CIAB_DSKSIDE);
     wait_step_floor(&mut ctrl);
-    ctrl.write_prb((outward_high & !CIAB_DSKSIDE) & !CIAB_DSKSTEP);
+    pulse_step(&mut ctrl, outward_high & !CIAB_DSKSIDE);
     assert_eq!(ctrl.selected_track(), Some(1));
     ctrl.write_prb(outward_high);
     assert_eq!(ctrl.selected_track(), Some(0));
@@ -2015,7 +2023,7 @@ fn internal_df0_rdy_mirrors_track0_while_motor_is_off() {
 
     // Step inward: off cylinder 0, /RDY goes high with the motor still off.
     ctrl.write_prb(selected_off & !CIAB_DSKDIREC);
-    ctrl.write_prb(selected_off & !CIAB_DSKDIREC & !CIAB_DSKSTEP);
+    pulse_step(&mut ctrl, selected_off & !CIAB_DSKDIREC);
     ctrl.write_prb(selected_off);
     assert_ne!(ctrl.cia_a_status_bits() & CIAA_DSKTRACK0, 0);
     assert_ne!(ctrl.cia_a_status_bits() & CIAA_DSKRDY, 0);
@@ -2033,8 +2041,7 @@ fn internal_df0_rdy_mirrors_track0_while_motor_is_off() {
     ctrl.write_prb(selected_off);
     ctrl.tick(DF0_READY_HOLD_CCK, 0, &mut []);
     assert_ne!(ctrl.cia_a_status_bits() & CIAA_DSKRDY, 0);
-    ctrl.write_prb(selected_off & !CIAB_DSKSTEP);
-    ctrl.write_prb(selected_off);
+    pulse_step(&mut ctrl, selected_off);
     assert_eq!(ctrl.cia_a_status_bits() & CIAA_DSKTRACK0, 0);
     assert_eq!(ctrl.cia_a_status_bits() & CIAA_DSKRDY, 0);
 
@@ -2065,7 +2072,7 @@ fn internal_df0_motor_off_ready_hold_needs_an_asserted_ready_line() {
     let rdy_asserted = |ctrl: &FloppyController| ctrl.cia_a_status_bits() & CIAA_DSKRDY == 0;
 
     ctrl.write_prb(selected_off & !CIAB_DSKDIREC);
-    ctrl.write_prb(selected_off & !CIAB_DSKDIREC & !CIAB_DSKSTEP);
+    pulse_step(&mut ctrl, selected_off & !CIAB_DSKDIREC);
     ctrl.write_prb(selected_off);
     assert_ne!(ctrl.cia_a_status_bits() & CIAA_DSKTRACK0, 0);
 
@@ -4130,7 +4137,7 @@ fn active_read_dma_follows_head_step_to_new_track() -> Result<()> {
 
     let step_high = selected & !CIAB_DSKDIREC;
     ctrl.write_prb(step_high);
-    ctrl.write_prb(step_high & !CIAB_DSKSTEP);
+    pulse_step(&mut ctrl, step_high);
     assert_eq!(ctrl.track_for_drive(0), 2);
 
     assert!(!ctrl.tick(word_cck, dmacon, &mut chip_ram));
@@ -6279,7 +6286,7 @@ fn active_write_dma_splits_output_when_head_steps_to_new_track() -> Result<()> {
 
     let step_high = selected & !CIAB_DSKDIREC;
     ctrl.write_prb(step_high);
-    ctrl.write_prb(step_high & !CIAB_DSKSTEP);
+    pulse_step(&mut ctrl, step_high);
     assert_eq!(ctrl.track_for_drive(0), 2);
 
     assert!(ctrl.tick(word_cck, dmacon, &mut chip_ram));
