@@ -352,6 +352,6 @@ fn lseg_filesystem_loads_into_filesystem_resource() -> Result<(), Box<dyn std::e
         );
     }
 
-    std::fs::remove_dir_all(&scratch)?;
+    std::fs::remove_dir_all(&scratch).ok();
     Ok(())
 }

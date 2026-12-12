@@ -146,6 +146,6 @@ fn opendevice_and_cmd_read_write_round_trip_over_aros_autoboot(
         tail(&output.stderr, 80),
     );
 
-    std::fs::remove_dir_all(&scratch)?;
+    std::fs::remove_dir_all(&scratch).ok();
     Ok(())
 }

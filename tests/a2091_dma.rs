@@ -218,7 +218,9 @@ unit0 = "{}"
         &initial[offset + length..],
         "write touched following sectors"
     );
-    std::fs::remove_dir_all(temp).unwrap();
+    // Best effort: on Windows a scanner can still hold a just-written file
+    // briefly (sharing violation) after the checks have passed.
+    std::fs::remove_dir_all(temp).ok();
 }
 
 #[test]
