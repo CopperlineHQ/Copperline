@@ -16,6 +16,9 @@ for the earlier release notes.
 
 ### Fixed
 
+- Starting a blit now preserves the previous blit's pending interrupt.
+  Crionics' *Total Destruction* now plays the rotating cube sequence
+  and reaches the credits ([#1142](https://github.com/CopperlineHQ/Copperline/issues/1142)).
 - Floppy drives now sample the head direction when the step pulse ends.
   This fixes a Guru Meditation after the first "Press button" prompt in
   Dual Crew's *Megademo*, where the loader read the boot block instead

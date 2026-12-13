@@ -738,27 +738,9 @@ impl Bus {
             }
             0x058 => {
                 self.finish_pending_blitter();
-                // Starting a new blit consumes a stale pending blitter-done
-                // interrupt request: INTREQ.BLIT reflects "the last started blit
-                // has finished", so a BLTSIZE write while the request is still
-                // set (never acknowledged) clears it, and the interrupt for this
-                // blit fires only when it actually completes.
-                //
-                // A BLTSIZE write can follow a long run of polling-only blits
-                // with INTREQ.BLIT still stale-set. Enabling INTENA.BLIT for the
-                // new blit must not take an immediate interrupt before software
-                // patches its handler operands; on real hardware the new
-                // BLTSIZE consumes the stale request and the next request is
-                // raised only when the new blit completes. This is also
-                // consistent with how the OS blitter queue manages the interrupt
-                // via INTENA rather than relying on INTREQ acks while the blitter
-                // is idle.
-                self.paula.intreq &= !crate::chipset::paula::INT_BLIT;
-                self.blit_irq_delay_cck = None;
                 if !matches!(source, BeamWriteSource::Copper) {
                     self.blitter_bzero_visible_at = 0;
                 }
-                self.note_irq_latches_changed();
                 // A blit over the exception-vector area is useful crash context:
                 // flag it so the CPU wrapper can dump the instruction history.
                 if self.blitter_start_may_write_lowmem() {
@@ -859,14 +841,9 @@ impl Bus {
                     return false;
                 }
                 self.finish_pending_blitter();
-                // Same as BLTSIZE: starting a new blit consumes a stale pending
-                // blitter-done interrupt request.
-                self.paula.intreq &= !crate::chipset::paula::INT_BLIT;
-                self.blit_irq_delay_cck = None;
                 if !matches!(source, BeamWriteSource::Copper) {
                     self.blitter_bzero_visible_at = 0;
                 }
-                self.note_irq_latches_changed();
                 if self.blitter_start_may_write_lowmem() {
                     self.diag_lowmem_blit = true;
                 }
