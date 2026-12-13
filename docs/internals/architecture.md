@@ -510,19 +510,23 @@ to a zero terminator as on silicon. Device windows that decode their own
 floating bus keep their own values -- e.g. the A2091 board's unpopulated
 XT-interface bytes read `$FF` from its own model, not the chip data bus.
 
-Write-only and unmapped custom-register offsets float the same way: the
-chips decode the address but drive no data, so `move.w $DFF106,d0` returns
-the bus residue rather than the register's internal latch (which the
-debugger still inspects separately). Each driven word cycle recharges the
-bus, so a longword read pairing a readable register with a write-only one
-floats the second word to the first -- `move.l $DFF01E,d0` reads INTREQR
-in both halves. Software that reads a write-only register back and ORs the
-result into a fresh write therefore picks up garbage bits exactly as on
-real hardware: a floating BPLCON3 LOCT bit, for example, misroutes AGA
-palette writes into the low nibbles and darkens the whole palette. The one
-deliberate exception is DENISEID (`$07C`) on OCS Denise, held at `$FFFF`
-so ECS-detection code (low byte `$FC`) cannot false-match a residue; see
-the TODO in `read_custom_word`.
+A CPU read of an undriven custom-register offset uses the register bus.
+On OCS and ECS the model returns `$FFFF` unless display, audio, Copper or
+blitter DMA drove a word in the colour clock immediately before the CPU
+grant. In that case it returns the DMA word, even when the transfer was
+in the tail of the previous CPU cycle. Disk slots reserve bandwidth only.
+OCS BLTDDAT (`$000`) retains the shared bus residue. OCS DENISEID
+(`$07C`) stays at `$FFFF` to prevent false ECS detection.
+
+This matters for 68000 read-modify-write instructions. With the register
+bus idle, `bset #0,$DFF02E` reads `$FF` and writes `$FF` on both byte lanes.
+The write sets COPCON bit 1 (CDANG), allowing the Copper to access the
+blitter registers. The debugger can inspect the internal latch separately.
+
+AGA keeps the shared bus residue for undriven reads. Each driven word
+cycle recharges the bus, so `move.l $DFF01E,d0` can read INTREQR in both
+halves. A read of write-only BPLCON3 can pick up a stray LOCT bit and
+redirect subsequent palette writes to the low nibbles.
 
 ## Direct executable boot support
 

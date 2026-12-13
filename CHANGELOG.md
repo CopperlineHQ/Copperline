@@ -23,6 +23,10 @@ for the earlier release notes.
 
 ### Fixed
 
+- OCS and ECS now return all ones when the CPU reads a write-only
+  custom register on an idle bus. This restores the moving stone letters
+  in Magic's *The Dawn of Magic*
+  ([#1152](https://github.com/CopperlineHQ/Copperline/issues/1152)).
 - Starting a blit now preserves the previous blit's pending interrupt.
   Crionics' *Total Destruction* now plays the rotating cube sequence
   and reaches the credits ([#1142](https://github.com/CopperlineHQ/Copperline/issues/1142)).

@@ -1478,6 +1478,11 @@ pub struct Bus {
     pending_device_trace_spans: Vec<BusTraceSpan>,
     audio_pending_cck: u32,
     last_chip_bus_owner: ChipBusOwner,
+    /// DMA word visible to a custom-register read in the next slot. Keep
+    /// this separate from data_bus: the CPU can retire its earlier transfer
+    /// after the DMA slot in its bus-cycle tail.
+    #[serde(default)]
+    custom_dma_word: Option<u16>,
     /// Last 16-bit value driven on the chip data bus by a real access (display/
     /// audio/sprite DMA, or a mapped CPU read). CPU reads of unmapped addresses
     /// float to this, like the Agnus-arbitrated chip bus on real hardware, which
@@ -4065,6 +4070,7 @@ impl Bus {
             pending_device_trace_spans: Vec::new(),
             audio_pending_cck: 0,
             last_chip_bus_owner: ChipBusOwner::Idle,
+            custom_dma_word: None,
             data_bus: 0,
             device_clock: DeviceClock::default(),
             emulated_cck: 0,
@@ -5742,6 +5748,7 @@ impl Bus {
         self.slice_bus_advanced_cck = 0;
         self.slice_bus_tick = AgnusTick::default();
         self.last_chip_bus_owner = ChipBusOwner::Idle;
+        self.custom_dma_word = None;
         self.device_clock.reset();
         if restart_time {
             self.rtc.emulated_time_restarted(self.emulated_seconds());
@@ -7762,9 +7769,7 @@ impl Bus {
                 self.cpu_trace_access =
                     addr.map(|addr| cpu_trace_access_for_slot(addr, size, kind, wide_bus, slot));
             }
-            if !self.cpu_short_bus_cycle {
-                sample(self, slot, slot_stride, CpuBusSamplePhase::Start);
-            }
+            sample(self, slot, slot_stride, CpuBusSamplePhase::Start);
             let slot_start_cck = self.emulated_cck;
             let (cck, tick) = self.advance_one_chip_bus_quantum(Some(ChipBusOwner::Cpu));
             self.cpu_trace_access = None;
@@ -10574,11 +10579,20 @@ impl Bus {
         let off = (addr & 0xFFF) as u16;
         let word_off = off & 0xFFE;
         let mut sampled_word = None;
+        let mut preceding_dma = self.custom_dma_word;
         self.grant_cpu_bus_access_sampled_phased(
             Some(custom_register_cpu_addr(addr)),
             size,
             CpuBusAccessKind::Custom,
             |bus, _slot, _stride, phase| {
+                if phase == CpuBusSamplePhase::Start {
+                    // Arbitration may have stalled this access behind DMA.
+                    // Sample before the granted slot replaces the DMA word.
+                    preceding_dma = bus.custom_dma_word;
+                }
+                if bus.cpu_short_bus_cycle {
+                    return;
+                }
                 let sample_phase = if word_off == 0x00E {
                     CpuBusSamplePhase::Start
                 } else {
@@ -10611,7 +10625,8 @@ impl Bus {
             self.note_cpu_custom_access(addr, off, size, true);
         }
         self.poll_stats.tick_read_custom(word_off);
-        let val = sampled_word.unwrap_or_else(|| self.read_custom_word(word_off));
+        let val = sampled_word
+            .unwrap_or_else(|| self.read_custom_word_after_dma(word_off, preceding_dma));
         if diag_cpu_read_matches(word_off, size) {
             self.diag_cpu_read(word_off, size, val as u64);
         }

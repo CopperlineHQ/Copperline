@@ -1123,6 +1123,7 @@ impl Bus {
             }
             *word = self.dma_read_word_wrapping(addr);
         }
+        self.data_bus = words[quantum as usize - 1];
         let data = words
             .iter()
             .take(quantum as usize)

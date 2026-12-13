@@ -2942,15 +2942,37 @@ fn paula_interrupt_write_addresses_use_write_only_custom_bus_readback() {
 
     assert_eq!(bus.custom_read(0x01C, 2), (INT_MASTER | INT_VERTB) as u64);
     assert_eq!(bus.custom_read(0x01E, 2), INT_AUD0 as u64);
-    // The write addresses drive nothing on a read: they return the floating
-    // chip data bus, never the INTENA/INTREQ latches.
+    // Without adjacent DMA the write addresses read high, regardless of
+    // the last CPU transfer or the INTENA/INTREQ latches.
     bus.data_bus = 0x1234;
-    assert_eq!(bus.custom_read(0x09A, 2), 0x1234);
-    assert_eq!(bus.custom_read(0x09C, 2), 0x1234);
+    assert_eq!(bus.custom_read(0x09A, 2), 0xFFFF);
+    assert_eq!(bus.custom_read(0x09C, 2), 0xFFFF);
 }
 
 #[test]
-fn write_only_custom_register_reads_float_to_the_chip_data_bus() {
+fn write_only_read_samples_dma_just_before_the_cpu_grant() {
+    for revision in [AgnusRevision::Ocs, AgnusRevision::Ecs8372Rev4] {
+        let mut bus = empty_bus();
+        bus.set_agnus_revision(revision);
+        bus.set_cpu_bus_arbitration_enabled(true);
+        bus.data_bus = 0x1234;
+        bus.agnus.hpos = 0x0D;
+        bus.agnus.dmacon = DMACON_DMAEN | 1;
+        bus.paula.apply_audio_dmacon_edges(0, bus.agnus.dmacon);
+        bus.paula.transfer_audio_dma_requests();
+        bus.paula.set_audio_dma_ptr_for_test(0, 0x20);
+        write_chip_word(&mut bus, 0x20, 0xA53C);
+
+        // The CPU requests the audio slot. Only the first read immediately
+        // follows its transfer, even though the data latch still holds it.
+        assert_eq!(bus.custom_read(0x02E, 2), 0xA53C);
+        assert_eq!(bus.custom_read(0x02E, 2), 0xFFFF);
+        assert_eq!(bus.data_bus, 0xA53C);
+    }
+}
+
+#[test]
+fn aga_write_only_custom_register_reads_float_to_the_chip_data_bus() {
     // BPLCON3 ($106) and BPL1MOD ($108) drive nothing on a read, so the
     // CPU samples the residue of the last real chip-bus transfer, not a
     // fixed zero. Software that reads a write-only register back and ORs
@@ -2959,6 +2981,7 @@ fn write_only_custom_register_reads_float_to_the_chip_data_bus() {
     // misroutes AGA palette writes into the low nibbles, collapsing the
     // palette toward dark).
     let mut bus = empty_bus();
+    bus.set_chipset_revisions(AgnusRevision::AgaAlice, DeniseRevision::AgaLisa);
     bus.data_bus = 0xA53C;
 
     assert_eq!(bus.custom_read(0x106, 2), 0xA53C);
@@ -2977,16 +3000,16 @@ fn write_only_custom_register_reads_float_to_the_chip_data_bus() {
 }
 
 #[test]
-fn a_driven_word_cycle_recharges_the_bus_for_a_following_undriven_cycle() {
-    // MOVE.L $DFF01E,Dn pairs a driven word with an undriven one: the
-    // INTREQR cycle drives the chip data bus, so the following read of the
-    // write-only DSKPTH ($020) floats to INTREQR's value, not to the
-    // residue from before the transfer.
+fn long_custom_read_samples_each_word_on_its_own_chipset_bus() {
+    // MOVE.L $DFF01E,Dn pairs INTREQR with write-only DSKPTH.
     let mut bus = empty_bus();
     bus.paula.write_intreq(0x8000 | INT_AUD0);
     bus.data_bus = 0x5A5A;
 
     let intreqr = INT_AUD0 as u64;
+    assert_eq!(bus.custom_read(0x01E, 4), (intreqr << 16) | 0xFFFF);
+    bus.set_chipset_revisions(AgnusRevision::AgaAlice, DeniseRevision::AgaLisa);
+    bus.data_bus = 0x5A5A;
     assert_eq!(bus.custom_read(0x01E, 4), (intreqr << 16) | intreqr);
     // The driven cycle's word stays on the bus for later undriven reads.
     assert_eq!(bus.custom_read(0x106, 2), intreqr);
@@ -3699,6 +3722,13 @@ fn bus_with_copper_intreq_move_on_second_word_slot() -> Bus {
 }
 
 #[test]
+fn write_only_read_samples_copper_word_before_cpu_cycle_tail() {
+    let mut bus = bus_with_copper_intreq_move_on_second_word_slot();
+    assert_eq!(bus.custom_read(0x02E, 2), 0x009C);
+    assert_eq!(bus.data_bus, 0x8010);
+}
+
+#[test]
 fn intreqr_word_read_samples_before_copper_write_in_cpu_cycle_tail() {
     let mut bus = bus_with_copper_intreq_move_on_second_word_slot();
 
@@ -4217,11 +4247,7 @@ fn copjmp_strobe_fires_on_read_access() {
     );
 
     bus.data_bus = 0xCAFE;
-    assert_eq!(
-        bus.custom_read(0x088, 2),
-        0xCAFE,
-        "the strobe address is undriven: the read must float to the residue"
-    );
+    assert_eq!(bus.custom_read(0x088, 2), 0xFFFF);
     bus.advance_chipset(6);
     assert_eq!(
         bus.denise.bplcon0, 0x4200,
@@ -4231,11 +4257,7 @@ fn copjmp_strobe_fires_on_read_access() {
     assert!(!bus.custom_write(0x084, 2, 0x0000));
     assert!(!bus.custom_write(0x086, 2, cop2 as u64));
     bus.data_bus = 0xBEEF;
-    assert_eq!(
-        bus.custom_read(0x08A, 2),
-        0xBEEF,
-        "the strobe address is undriven: the read must float to the residue"
-    );
+    assert_eq!(bus.custom_read(0x08A, 2), 0xFFFF);
     bus.advance_chipset(6);
     assert_eq!(
         bus.denise.palette[0], 0x0999,
@@ -14465,8 +14487,8 @@ fn ocs_ignores_ecs_blitter_extension_registers() {
     assert_eq!(bus.blitter.bltcon0, 0xABCD);
     assert_eq!(bus.blitter.bltsizv, 0);
     assert!(!bus.blitter.busy);
-    assert_eq!(bus.custom_read(0x05A, 2), 0);
-    assert_eq!(bus.custom_read(0x05C, 2), 0);
+    assert_eq!(bus.custom_read(0x05A, 2), 0xFFFF);
+    assert_eq!(bus.custom_read(0x05C, 2), 0xFFFF);
 }
 
 #[test]
@@ -16293,7 +16315,7 @@ fn clxdat_reads_and_clears_collision_latch() {
 }
 
 #[test]
-fn denise_write_only_reads_use_zero_bus_approximation() {
+fn denise_write_only_reads_on_an_idle_ocs_bus_return_ones() {
     let mut bus = empty_bus();
 
     assert!(!bus.custom_write(0x098, 2, 0x0A5A));
@@ -16305,12 +16327,12 @@ fn denise_write_only_reads_use_zero_bus_approximation() {
     assert_eq!(bus.denise.bplcon2, 0x1434);
     assert_eq!(bus.denise.palette[0], COLOR_TRANSPARENCY_BIT | 0x0BCD);
     assert_eq!(bus.denise.palette[31], 0x0FED);
-    assert_eq!(bus.custom_read(0x098, 2), 0);
-    assert_eq!(bus.custom_read(0x104, 2), 0);
-    assert_eq!(bus.custom_read(0x180, 2), 0);
-    assert_eq!(bus.custom_read(0x1BE, 2), 0);
-    assert_eq!(bus.custom_read(0x099, 1), 0);
-    assert_eq!(bus.custom_read(0x181, 1), 0);
+    assert_eq!(bus.custom_read(0x098, 2), 0xFFFF);
+    assert_eq!(bus.custom_read(0x104, 2), 0xFFFF);
+    assert_eq!(bus.custom_read(0x180, 2), 0xFFFF);
+    assert_eq!(bus.custom_read(0x1BE, 2), 0xFFFF);
+    assert_eq!(bus.custom_read(0x099, 1), 0xFF);
+    assert_eq!(bus.custom_read(0x181, 1), 0xFF);
 }
 
 #[test]
@@ -16536,7 +16558,7 @@ fn keyboard_event_deadline_caps_idle_fast_forward_while_active() {
 
 /// Every CPU-readable custom register (the `read_custom_word` arms),
 /// HRM Appendix A read column. Everything else returns the undriven
-/// custom-bus fallback (0). The 4-channel audio block ($0A0-$0DE) is
+/// custom-bus fallback. The 4-channel audio block ($0A0-$0DE) is
 /// dispatched to Paula as well but is handled separately below because
 /// HRM marks those write-only and Copperline returns the latch as an
 /// approximation.
@@ -16594,16 +16616,15 @@ fn custom_register_read_map_matches_dispatch() {
         "INTREQR readback"
     );
 
-    // Every offset NOT in the readable map must return the undriven-bus
-    // fallback (0). A fresh bus has no driven state, so a stray new read
-    // arm (or a removed write-only fallback) is caught here.
+    // On an idle OCS bus only BLTDDAT retains the previous CPU word.
     let mut fresh = empty_bus();
+    fresh.data_bus = 0x1234;
     let mut off = 0x000u16;
     while off <= 0x1FE {
         if !is_readable_custom_off(off) {
             assert_eq!(
                 fresh.custom_read(u64::from(off), 2),
-                0,
+                if off == 0 { 0x1234 } else { 0xFFFF },
                 "write-only/unmodeled custom register {off:#05X} must read as the bus fallback"
             );
         }
@@ -16883,7 +16904,7 @@ fn live_collision_replay_accepts_lisa_clxcon2_with_ecs_agnus() {
 fn hhposr_reads_hhposw_latch_on_ecs_agnus_only() {
     let mut ocs = empty_bus();
     assert!(!ocs.custom_write(0x1D8, 2, 0x0155));
-    assert_eq!(ocs.custom_read(0x1DA, 2), 0, "no HHPOSR on OCS");
+    assert_eq!(ocs.custom_read(0x1DA, 2), 0xFFFF, "no HHPOSR on OCS");
 
     let mut ecs = empty_bus();
     ecs.set_agnus_revision(AgnusRevision::Ecs8372Rev4);
@@ -17153,8 +17174,7 @@ fn bplcon0_lpen_enables_light_pen_latch_via_bus() {
 #[test]
 fn custom_register_space_sweep_is_panic_free_and_unused_offsets_inert() {
     // Sweeping every register with byte/word/long reads and writes on
-    // both revisions must never panic -- the dispatch has total coverage
-    // (an explicit arm or the silent `_ => false` / `=> 0` fallbacks).
+    // both revisions must never panic.
     for ecs in [false, true] {
         let mut bus = empty_bus();
         if ecs {
@@ -17180,10 +17200,10 @@ fn custom_register_space_sweep_is_panic_free_and_unused_offsets_inert() {
     let mut bus = empty_bus();
     for off in [0x1F0u16, 0x1F2, 0x1F4, 0x1F6, 0x1F8, 0x1FA, 0x1FC, 0x1FE] {
         assert!(bus.custom_reg_latch(off).is_none());
-        bus.custom_write(u64::from(off), 2, 0xFFFF);
+        bus.custom_write(u64::from(off), 2, 0x1234);
         assert_eq!(
             bus.custom_read(u64::from(off), 2),
-            0,
+            0xFFFF,
             "unused custom offset {off:#05X} must stay inert"
         );
     }

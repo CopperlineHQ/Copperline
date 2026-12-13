@@ -68,6 +68,7 @@ impl Bus {
             return None;
         }
         self.last_chip_bus_owner = ChipBusOwner::Idle;
+        self.custom_dma_word = None;
         let tick = self.advance_beam(span);
         debug_assert_eq!(tick.new_lines, 0);
         self.audio_pending_cck = self.audio_pending_cck.saturating_add(span);
@@ -462,6 +463,16 @@ impl Bus {
             self.note_blitter_slot_ticked(bzero_before, bzero_delay_cck);
         }
         let tick = self.advance_beam(cck);
+        // Display DMA drives its word during advance_beam. Disk slots
+        // only reserve bandwidth here; floppy transfers run separately.
+        self.custom_dma_word = match owner {
+            ChipBusOwner::Bitplane
+            | ChipBusOwner::Sprite
+            | ChipBusOwner::Audio
+            | ChipBusOwner::Copper
+            | ChipBusOwner::Blitter => Some(self.data_bus),
+            _ => None,
+        };
         self.audio_pending_cck = self.audio_pending_cck.saturating_add(cck);
         if tick.new_lines > 0 {
             // Line end: sample the audio state machines' DMA requests into
@@ -618,6 +629,7 @@ impl Bus {
         match action {
             CopperSlotAction::Idle => false,
             CopperSlotAction::BusUsed { subtype, word } => {
+                self.data_bus = word;
                 if let Some(pc) = fetch_pc {
                     self.annotate_bus_slot(
                         vpos,
@@ -634,6 +646,7 @@ impl Bus {
                 true
             }
             CopperSlotAction::Move { register, value } => {
+                self.data_bus = value;
                 self.annotate_bus_slot(
                     vpos,
                     hpos,
@@ -659,6 +672,7 @@ impl Bus {
                 true
             }
             CopperSlotAction::SkippedMove { register, value } => {
+                self.data_bus = value;
                 self.annotate_bus_slot(
                     vpos,
                     hpos,
