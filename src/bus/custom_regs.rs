@@ -9,6 +9,10 @@ use super::*;
 
 impl Bus {
     pub(super) fn read_custom_word(&mut self, off: u16) -> u16 {
+        self.read_custom_word_after_dma(off, self.custom_dma_word)
+    }
+
+    pub(super) fn read_custom_word_after_dma(&mut self, off: u16, dma: Option<u16>) -> u16 {
         let value = match off & 0xFFE {
             0x002 => {
                 // DMACONR. Bit 14 = BBUSY (blitter busy), bit 13 = BZERO
@@ -104,10 +108,8 @@ impl Bus {
             // OCS Denise (8362) has no such register,
             // so $07C reads the undriven custom bus, held here at 0xFFFF (low
             // byte 0xFF != 0xFC, so software correctly detects OCS).
-            // TODO: the accurate OCS model is the floating-bus residue
-            // (`data_bus`) like the write-only fallback below, but a residue
-            // whose low byte happens to be 0xFC would misdetect ECS; keep the
-            // constant until the detection paths are characterized against it.
+            // TODO: check the effect of adjacent DMA on OCS detection
+            // before allowing a DMA word ending in 0xFC to reach this read.
             // HHPOSR (ECS Agnus): UHRES dual-mode H counter readback. The
             // counter is not emulated, so this reads the HHPOSW latch.
             0x1DA if self.agnus.revision().is_ecs() => self.agnus.hhpos(),
@@ -123,34 +125,26 @@ impl Bus {
             // a write-only register performs a bus write of the floating
             // data-bus residue into it -- the UAE/vAmiga model; the strobes
             // are where software depends on it, using TST/MOVE-from to flip
-            // Copper lists mid-vblank.) The CPU still reads back the
-            // undriven bus residue.
-            0x088 => {
-                self.copjmp_strobe(1);
-                return self.data_bus;
-            }
-            0x08A => {
-                self.copjmp_strobe(2);
-                return self.data_bus;
-            }
-            _ => {
-                // Write-only and unmapped custom offsets drive nothing, so
-                // the read samples the residue of the last real chip-bus
-                // transfer (`data_bus`, the same floating-bus model unmapped
-                // address space uses) and leaves it unchanged. Software that
-                // reads a write-only register back and ORs the result into a
-                // fresh write picks up garbage bits here exactly as on real
-                // hardware (e.g. a floating BPLCON3 LOCT bit misrouting AGA
-                // palette writes). The debugger still inspects the internal
-                // latches through `custom_reg_latch`.
-                return self.data_bus;
+            // Copper lists mid-vblank.)
+            off => {
+                match off {
+                    0x088 => self.copjmp_strobe(1),
+                    0x08A => self.copjmp_strobe(2),
+                    _ => {}
+                }
+                // On OCS/ECS an undriven register read normally returns
+                // ones. A DMA transfer in the preceding colour clock can
+                // leave its word on the register bus. AGA and OCS BLTDDAT
+                // retain the shared data-bus residue, including CPU traffic.
+                return if self.aga_enabled() || (off == 0 && !self.agnus.revision().is_ecs()) {
+                    self.data_bus
+                } else {
+                    dma.unwrap_or(0xFFFF)
+                };
             }
         };
-        // A driven word cycle recharges the chip data bus, so a following
-        // undriven cycle floats to this word even inside the same CPU
-        // transfer: MOVE.L $DFF01E,Dn reads INTREQR and then the write-only
-        // $020, and the second word must sample the first, not the residue
-        // from before the transfer.
+        // A driven cycle recharges the chip data bus. On AGA the second
+        // word of MOVE.L $DFF01E,Dn can therefore echo INTREQR.
         self.data_bus = value;
         // A freezer cartridge keeps the value every driven read returned,
         // so its monitor can show the readable registers as the

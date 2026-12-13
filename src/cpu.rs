@@ -10919,6 +10919,16 @@ mod tests {
     }
 
     #[test]
+    fn write_only_read_sees_blitter_dma_in_previous_cpu_cycle_tail() {
+        let mut bus = cpu_bus_before_final_d_only_blitter_write(0xABCD);
+        // The CPU reads the old value, then the blitter drives zero in
+        // the trailing slot. Retiring the read must not hide the DMA word.
+        assert_eq!(bus.read_word(0x0400), 0xABCD);
+        assert_eq!(bus.read_word(0x00DF_F02E), 0);
+        assert_eq!(bus.read_word(0x00DF_F02E), 0xFFFF);
+    }
+
+    #[test]
     fn chip_ram_byte_read_samples_before_final_blitter_d_tail_write() {
         let mut bus = cpu_bus_before_final_d_only_blitter_write(0xABCD);
 
@@ -11052,6 +11062,27 @@ mod tests {
             chip_accel, chip_stock,
             "chip RAM code is chip-bus bound regardless of CPU clock"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn m68000_bset_on_write_only_copcon_does_not_echo_prefetch() -> Result<()> {
+        use crate::chipset::agnus::AgnusRevision;
+
+        for revision in [AgnusRevision::Ocs, AgnusRevision::Ecs8372Rev4] {
+            let mut machine = machine_with_program(
+                0x100,
+                &[
+                    0x08F9, 0x0000, 0x00DF, 0xF02E, // BSET #0,COPCON
+                    0x7000, 0x7000, // MOVEQ #0,D0
+                ],
+            )?;
+            machine.bus_mut().set_agnus_revision(revision);
+            machine.step_slice(1)?;
+            // With DMA idle the byte reads as $FF. Mirroring the written
+            // byte sets CDANG (bit 1), even though BSET targets bit 0.
+            assert_eq!(machine.bus().agnus.copcon, 2);
+        }
         Ok(())
     }
 
