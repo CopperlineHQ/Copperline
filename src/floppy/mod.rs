@@ -1409,6 +1409,10 @@ impl FloppyController {
         self.idle_cache = false;
         let prev = self.prb;
         self.prb = val;
+        // /STEP is active low. The drive selected during the pulse samples
+        // DSKDIREC when /STEP rises. A loader can reverse direction while
+        // /STEP is low, including on the first step away from cylinder 0.
+        let step_rising_edge = prev & CIAB_DSKSTEP == 0 && val & CIAB_DSKSTEP != 0;
         // DSKSIDE is active-low on Amiga drives: 0 selects the upper
         // head, which maps to odd ADF tracks. Lower/even is selected
         // when the bit is high.
@@ -1460,13 +1464,7 @@ impl FloppyController {
                 self.drives[idx].advance_external_id();
             }
 
-            let step_falling_edge = (prev & CIAB_DSKSTEP != 0) && (val & CIAB_DSKSTEP == 0);
-            if selected && step_falling_edge {
-                // The drive latches the direction line present at the STEP
-                // edge, which is the value being written (val), not the prior
-                // PRB state. Some trackloaders set DSKDIREC in the same write
-                // that drives the step pulse, so sampling `prev` would step
-                // the wrong way on the first move after a direction change.
+            if was_selected && step_rising_edge {
                 let inward = val & CIAB_DSKDIREC == 0;
                 let stepper_fired = self.drives[idx].step(inward);
                 self.handle_active_dma_track_change(idx);

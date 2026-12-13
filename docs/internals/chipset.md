@@ -575,13 +575,17 @@ visible again before Kickstart reads the reset vectors.
 
 ## Floppy (`floppy/`)
 
-The floppy subsystem is track-timed: a drive has a rotational position,
-and data under the head right now is what disk DMA sees. Track stepping
-pays settle time, direction reversals cost more, and the index pulse fires
-once per revolution into CIA-B FLAG. The stepper also enforces a minimum
-step-pulse spacing (~40 us, 140 colour clocks): a pulse arriving sooner
-after the last accepted one -- in either direction -- is ignored, so the
-mechanism never over-steps on pulses faster than the head can move.
+Disk DMA sees the data passing under the head as the disk rotates. The
+index pulse fires once per revolution into CIA-B FLAG.
+
+The drive selected just before the rising edge of `/STEP` (CIA-B PB0)
+samples `DSKDIREC` (PB1) on that edge. A trackloader can pull `/STEP`
+low, change direction, then raise `/STEP` to move away from cylinder 0.
+Sampling on the falling edge loses that first inward step and leaves
+the head one cylinder behind. The stepper ignores pulses less than 140
+colour clocks (about 40 us) after the last accepted rising edge in
+either direction. Read data takes longer to settle after a reversal
+than after another step in the same direction.
 
 The head travels from cylinder 0, where /TRK0 gates further outward
 pulses, to an inner end stop at cylinder 83, past the 80 cylinders that

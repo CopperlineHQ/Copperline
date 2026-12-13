@@ -8,6 +8,13 @@ for the earlier release notes.
 
 ## Unreleased
 
+### Fixed
+
+- Floppy drives now sample the head direction when the step pulse ends.
+  This fixes a Guru Meditation after the first "Press button" prompt in
+  Dual Crew's *Megademo*, where the loader read the boot block instead
+  of the first part ([#1125](https://github.com/CopperlineHQ/Copperline/issues/1125)).
+
 ## 1.4.0 - 2026-12-12
 
 ### Added
