@@ -1127,6 +1127,24 @@ impl Blitter {
         }
     }
 
+    /// Test the channel latched at BLTSIZE. Software may already have
+    /// rewritten BLTCON0/1 in preparation for the next operation.
+    pub(crate) fn pending_uses_modulo(&self, channel: u16) -> bool {
+        match &self.pending {
+            Some(PendingBlit::Normal(state)) => match channel {
+                BLTCON0_USE_A => state.use_a,
+                BLTCON0_USE_B => state.use_b,
+                BLTCON0_USE_C => state.use_c,
+                BLTCON0_USE_D => state.use_d,
+                _ => unreachable!(),
+            },
+            // Lines use A/B for the error terms even with B DMA off.
+            // D follows the C pointer and has no independent row step.
+            Some(PendingBlit::Line(_)) => channel != BLTCON0_USE_D,
+            None => false,
+        }
+    }
+
     /// Whether the currently scheduled (pending) blit is a line blit. None
     /// when no blit is pending. Used by per-frame bus accounting.
     pub fn pending_is_line(&self) -> Option<bool> {
