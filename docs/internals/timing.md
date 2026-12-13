@@ -397,12 +397,18 @@ have been fetched. Software can rewrite SPRxPOS/SPRxCTL while a sprite is
 pending, or before a later pair slot, to reposition an already active
 sprite on that scanline. Those writes update the channel's register copies
 and vertical comparators (re-evaluated at once when they land on the
-matching line), but they leave SPRxPT alone: the data stream continues
-from the live pointer, and only the rewritten HSTART applies from that
-line. An SPRxPT write while a sprite is pending or armed retargets the
+matching line), but they leave SPRxPT alone. The line-start comparison
+uses the values held before any writes on that line. Even before the
+first DMA slot, changing VSTART cannot undo a start that already matched,
+and moving VSTOP later cannot keep an already stopped channel running.
+This lets the Copper write just the horizontal position bits on the first
+line of a sprite and still fetch its first data pair at the live pointer.
+An SPRxPT write while a sprite is pending or armed retargets the
 next fetched data words, including for a sprite armed directly by CPU
 POS/CTL writes. The whole per-channel state is chip state and is
 serialized in save states. Tests:
+`early_sprite_reposition_preserves_line_start_match`,
+`early_sprite_ctl_write_preserves_line_stop_match`,
 `pending_sprite_control_rewrite_preserves_descriptor_data_origin`,
 `active_sprite_control_rewrite_preserves_descriptor_data_origin`,
 `pending_descriptor_sprite_pointer_write_retargets_data_stream`,

@@ -402,7 +402,13 @@ impl Bus {
         if sprite >= 8 {
             return;
         }
-        let beam_y = vpos as i32;
+        // The slots normally catch up the line-start comparison. An earlier
+        // POS/CTL write must first latch any match on the old coordinates,
+        // before replacing them and comparing again with the new ones.
+        let compare = !self.sprite_comparators_inhibited_by_vertical_blank_at(vpos);
+        if compare {
+            self.sprite_comparators_catch_up(sprite, vpos, self.effective_bitplane_dmacon());
+        }
         let v9 = self.agnus.revision().sprite_v9();
         let state = &mut self.display_dma_sprite_state[sprite];
         match write {
@@ -411,8 +417,8 @@ impl Bus {
         }
         // TODO: near the end of a line the hardware comparator already sees
         // the next line's counter (vAmiga applies pos.v+1 from cck $E1).
-        if !self.sprite_comparators_inhibited_by_vertical_blank_at(vpos) {
-            self.display_dma_sprite_state[sprite].reevaluate_comparators_at(beam_y);
+        if compare {
+            state.reevaluate_comparators_at(vpos as i32);
         }
     }
 
