@@ -258,6 +258,12 @@ later run supplies its own origin and word positions. The sequencer counts
 word intervals at the resolution in effect as it walks the line, so a
 later resolution change cannot overwrite words captured earlier.
 
+The capture also keeps the highest display plane count seen during the
+row's fetches. When a Copper write lowers BPLCON0's plane count, Agnus can
+still deliver a word from the old fetch sequence. Resizing the row for a
+shorter run must preserve the earlier words from every plane. Denise uses
+the beam-timed BPLCON0 value to select the planes visible at each pixel.
+
 When ECS starts DMA on an odd colour clock, the first fetch unit can
 already be past counter zero. Transfers from that partial unit occupy the
 first word interval. Counting from the next counter-zero slot would

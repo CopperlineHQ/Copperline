@@ -6587,6 +6587,47 @@ fn bitplane_bplcon0_clear_reaches_fetcher_after_three_cck() {
 }
 
 #[test]
+fn lowering_bplcon0_mid_row_preserves_the_planes_already_fetched() {
+    for revision in [AgnusRevision::Ocs, AgnusRevision::Ecs8372Rev4] {
+        for new_bplcon0 in [0, 0x1000] {
+            let mut bus = empty_bus();
+            bus.set_chipset_revisions(revision, DeniseRevision::Ocs);
+            bus.agnus.dmacon = DMACON_DMAEN | DMACON_BPLEN;
+            bus.agnus.vpos = 0x2C;
+            bus.agnus.hpos = 0x38;
+            bus.denise.diwstrt = 0x2C81;
+            bus.denise.diwstop = 0x2DC1;
+            bus.denise.ddfstrt = 0x38;
+            bus.denise.ddfstop = 0x50;
+            bus.denise.bplcon0 = 0x5000;
+            for plane in 0..5 {
+                let ptr = (plane + 1) * 0x100;
+                bus.display_dma_bplpt[plane] = ptr as u32;
+                for word in 0..4 {
+                    write_chip_word(&mut bus, ptr + word * 2, (ptr + word) as u16);
+                }
+            }
+
+            // Two complete groups, then BPL4 and BPL2 still fetch at
+            // $49 and $4B before Agnus sees the reduced count at $4C.
+            bus.advance_chipset(0x48 - 0x38);
+            bus.write_custom_word_from(0x100, new_bplcon0, BeamWriteSource::Copper);
+            bus.advance_chipset(0x58 - 0x48);
+
+            let row = bus.frame_captured_bitplane_rows()[0].as_ref().unwrap();
+            assert_eq!(row.nplanes, 5, "{revision:?} BPLCON0={new_bplcon0:#06x}");
+            assert_eq!(&row.planes[4][..2], &[0x500, 0x501]);
+            assert_eq!(&row.planes[1][..3], &[0x200, 0x201, 0x202]);
+            if new_bplcon0 == 0 {
+                assert_eq!(row.planes[0], [0x100, 0x101, 0]);
+            } else {
+                assert_eq!(row.planes[0], [0x100, 0x101, 0x102, 0x103]);
+            }
+        }
+    }
+}
+
+#[test]
 fn bitplane_dma_latches_plane_count_per_fetch_block() {
     let mut bus = empty_bus();
     bus.agnus.dmacon = DMACON_DMAEN | DMACON_BPLEN;

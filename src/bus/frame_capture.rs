@@ -1700,8 +1700,11 @@ impl Bus {
         word_idx: usize,
         fetched: u16,
     ) -> bool {
+        // A BPLCON0 reduction can reach Denise while Agnus still has a
+        // fetch in flight. Keep the planes used earlier on this line so
+        // replay can use the captured words up to the switch.
         let row_needs_init = match &self.current_frame_bitplane_rows[fb_y] {
-            Some(row) => row.nplanes != display_planes || row.words_per_row != words_per_row,
+            Some(row) => row.nplanes < display_planes || row.words_per_row != words_per_row,
             None => true,
         };
         if row_needs_init {
@@ -1716,7 +1719,9 @@ impl Bus {
                     fetch_origin_cck: None,
                     first_bpl1dat: Bpl1DatCapture::Untracked,
                 });
-            row.nplanes = display_planes;
+            row.nplanes = old_row
+                .as_ref()
+                .map_or(display_planes, |old| old.nplanes.max(display_planes));
             row.words_per_row = words_per_row;
             row.fetch_origin_cck = None;
             row.first_bpl1dat = old_row
@@ -1730,7 +1735,7 @@ impl Bus {
                 row.planes[plane].fill(self.denise.bpldat[plane]);
             }
             if let Some(old_row) = old_row.as_ref() {
-                let copy_planes = old_row.nplanes.min(display_planes).min(8);
+                let copy_planes = old_row.nplanes.min(8);
                 let copy_words = old_row.words_per_row.min(words_per_row);
                 for plane in 0..copy_planes {
                     row.planes[plane][..copy_words]
