@@ -14,7 +14,7 @@ import time
 def main():
     appimage = Path(sys.argv[1]).resolve(strict=True)
     helper = Path(__file__).with_name("copperline-desktop-setup")
-    app_id = "dev.copperline.Copperline"
+    app_id = Path(__file__).with_name("app-id").read_text().strip()
     with tempfile.TemporaryDirectory(prefix="copperline-desktop-test-") as temporary:
         root = Path(temporary)
         data = root / "data"
@@ -47,6 +47,8 @@ def main():
             run(sys.executable, str(helper), "install", str(wrapped))
             desktop = data / f"applications/{app_id}.desktop"
             run("desktop-file-validate", str(desktop))
+            assert f"Icon={app_id}" in desktop.read_text().splitlines()
+            assert (data / f"icons/hicolor/256x256/apps/{app_id}.png").stat().st_size > 0
             files = [str(root / "Disk 1.adf"), str(root / "Disk café.adf")]
             log.unlink(missing_ok=True)
             run("gio", "launch", str(desktop), *files)

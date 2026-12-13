@@ -405,6 +405,10 @@ menu and **Open with** entries without changing default applications. Repeat
 `install` after moving or renaming the AppImage. Adding metadata inside an
 AppImage alone does not install it into the host desktop's MIME database.
 
+On Wayland, the launcher, emulator, Video Toaster monitors and Flyer converter
+share the taskbar icon from `dev.copperline.Copperline.desktop`. If you create
+your own desktop entry, use that filename.
+
 ## Example configuration
 
 A fully commented example configuration is available in `copperline.example.toml`

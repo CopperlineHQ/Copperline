@@ -8,6 +8,8 @@ import shutil
 import subprocess
 import tempfile
 
+# Keep the distributed helper standalone. The Wayland smoke test checks
+# this value against packaging/linux/app-id.
 APP_ID = "dev.copperline.Copperline"
 PAYLOAD = {
     f"applications/{APP_ID}.desktop": f"applications/{APP_ID}.desktop",

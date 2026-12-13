@@ -20,6 +20,10 @@ on:
     branches: [main]
     paths:
       - "src/video/**"
+      - "src/paths.rs"
+      - "src/bin/flyer-convert.rs"
+      - "packaging/linux/**"
+      - "packaging/appimage/**"
       - "vendor/**"
       - "Cargo.lock"
       - "Cargo.toml"
@@ -28,6 +32,10 @@ on:
   pull_request:
     paths:
       - "src/video/**"
+      - "src/paths.rs"
+      - "src/bin/flyer-convert.rs"
+      - "packaging/linux/**"
+      - "packaging/appimage/**"
       - "vendor/**"
       - "Cargo.lock"
       - "Cargo.toml"
@@ -69,7 +77,7 @@ jobs:
       - name: Show Vulkan driver
         run: vulkaninfo --summary | head -n 25
       - name: Build
-        run: cargo build --release --locked --bin copperline --bin copperline-ctl
+        run: cargo build --release --locked --bin copperline --bin copperline-ctl --bin flyer-convert
       - name: Windowed present smoke (Vulkan surface + CCP screenshot)
         # Boots the bundled AROS ROM in a real window on the virtual X
         # server, which forces the wgpu instance/adapter/surface up on the
@@ -106,6 +114,7 @@ jobs:
       - name: Native Wayland present smoke
         run: |
           python3 tools/check-wayland-present.py ./target/release/copperline \
+            --converter ./target/release/flyer-convert \
             --output-dir /tmp/wayland-present
       - name: Upload present screenshot
         if: always()

@@ -41,7 +41,7 @@ use winit::{
     event::{ElementState, MouseButton, WindowEvent},
     event_loop::ActiveEventLoop,
     keyboard::{KeyCode, PhysicalKey},
-    window::{Window, WindowAttributes, WindowId},
+    window::{Window, WindowId},
 };
 
 use super::monitor_panel::{self, Beam, Key, Knob, Look, Panel, PowerEdge, Settings};
@@ -1395,7 +1395,7 @@ impl CardMonitors {
             // Half the artwork's size, stacked to the right of the main
             // window where there is room.
             let size = LogicalSize::new(aw as f64 / 2.0, ah as f64 / 2.0);
-            let mut attrs = WindowAttributes::default()
+            let mut attrs = super::window_attributes(event_loop)
                 .with_title(format!("Toaster {}", output.name()))
                 .with_inner_size(size)
                 .with_min_inner_size(LogicalSize::new(aw as f64 / 8.0, ah as f64 / 8.0));

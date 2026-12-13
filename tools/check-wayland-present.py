@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import socket
 import subprocess
 import tempfile
@@ -106,11 +107,52 @@ def wait_for_frames(control, emulator, log_path, before_frame, before_submitted=
             raise TimeoutError("Wayland window did not continue presenting")
 
 
+def desktop_app_id():
+    """Check the packaged desktop name, icon and standalone installer agree."""
+    packaging = Path(__file__).resolve().parents[1] / "packaging/linux"
+    app_id = (packaging / "app-id").read_text().strip()
+    desktop = packaging / f"{app_id}.desktop"
+    if f"Icon={app_id}" not in desktop.read_text().splitlines():
+        raise RuntimeError(f"{desktop.name} does not use the packaged icon")
+    installer = runpy.run_path(str(packaging / "copperline-desktop-setup"))
+    if installer["APP_ID"] != app_id:
+        raise RuntimeError(f"desktop installer does not use app ID {app_id!r}")
+    return app_id
+
+
+def check_app_id(log, expected):
+    match = re.search(r'xdg_toplevel[@#]\d+\.set_app_id\("([^"]*)"\)', log)
+    if not match:
+        raise RuntimeError("Wayland window did not set an application ID")
+    if match.group(1) != expected:
+        raise RuntimeError(f"expected Wayland app ID {expected!r}, got {match.group(1)!r}")
+
+
+def check_converter(binary, env, output, expected):
+    log = output / "flyer-convert.log"
+    with log.open("w") as stream:
+        converter = subprocess.Popen(
+            [str(binary.resolve()), "--media", env["XDG_RUNTIME_DIR"]],
+            env=env, stdout=stream, stderr=subprocess.STDOUT,
+        )
+        try:
+            deadline = time.monotonic() + 30
+            while converter.poll() is None and time.monotonic() < deadline:
+                if ".set_app_id(" in log.read_text():
+                    break
+                time.sleep(0.1)
+            check_app_id(log.read_text(), expected)
+        finally:
+            stop(converter)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
+    parser.add_argument("--converter", type=Path)
     parser.add_argument("--output-dir", type=Path, required=True)
     args = parser.parse_args()
+    app_id = desktop_app_id()
     output = args.output_dir.resolve()
     output.mkdir(parents=True, exist_ok=True)
     compositor = None
@@ -164,6 +206,7 @@ def main():
                 submitted, log = wait_for_frames(control, emulator, log_path, before["frame"])
                 if "window_system=Wayland" not in log or "backend=Vulkan" not in log:
                     raise RuntimeError("test did not use native Wayland and Vulkan")
+                check_app_id(log, app_id)
                 if not re.search(r"wl_surface[@#]\d+\.frame\(", log):
                     raise RuntimeError("no compositor frame callback was requested")
                 # Let the event loop idle, then prove redraws resume as well as
@@ -186,6 +229,8 @@ def main():
                 emulator.wait(timeout=15)
                 if emulator.returncode != 0:
                     raise RuntimeError(f"emulator exited with {emulator.returncode}")
+                if args.converter:
+                    check_converter(args.converter, env, output, app_id)
                 print(f"Wayland/Vulkan: {submitted} submitted frames, pause/resume, screenshot and shutdown OK")
             finally:
                 stop(emulator)

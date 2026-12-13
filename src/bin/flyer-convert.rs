@@ -191,6 +191,7 @@ fn main() -> eframe::Result {
         .unwrap_or_else(copperline::paths::toaster_files_dir);
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
+            .with_app_id(copperline::paths::desktop_app_id())
             .with_title("Convert Media to Flyer Clips")
             .with_inner_size(WIN)
             .with_resizable(false)
