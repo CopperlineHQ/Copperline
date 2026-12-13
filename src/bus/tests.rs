@@ -13517,7 +13517,65 @@ fn lowmem_blit_diagnostic_uses_mode_specific_write_gate() {
 }
 
 #[test]
-fn bltsize_stale_blit_clear_rearms_interrupt_recognition_for_next_completion() {
+fn blit_start_preserves_masked_request_until_acknowledged() {
+    for extended in [false, true] {
+        let mut bus = empty_bus();
+        if extended {
+            bus.set_agnus_revision(AgnusRevision::Ecs8372Rev4);
+        }
+        bus.irq_latency_setting = 6;
+        bus.agnus.dmacon = DMACON_DMAEN | DMACON_BLTEN;
+        bus.agnus.hpos = 0x20;
+        bus.blitter.bltcon0 = BLTCON0_USE_D;
+        bus.begin_cpu_slice();
+
+        // Poll the first blit with BLIT interrupts disabled.
+        bus.custom_write(0x058, 2, (1 << 6) | 1);
+        bus.advance_chipset(8);
+        assert!(!bus.blitter.busy);
+        assert_ne!(bus.read_custom_word(0x01E) & INT_BLIT, 0);
+
+        // Enable BLIT while the second transfer is still running.
+        if extended {
+            bus.custom_write(0x05C, 2, 1);
+            bus.custom_write(0x05E, 2, 16);
+        } else {
+            bus.custom_write(0x058, 2, (1 << 6) | 16);
+        }
+        assert_ne!(bus.read_custom_word(0x01E) & INT_BLIT, 0);
+        bus.write_custom_word_from(0x09A, 0x8000 | INT_MASTER | INT_BLIT, BeamWriteSource::Cpu);
+        assert_eq!(bus.next_irq_visible_cck(), Some(6));
+        bus.advance_chipset(6);
+        assert!(bus.blitter.busy);
+        assert_ne!(bus.cpu_visible_intreq() & INT_BLIT, 0);
+
+        bus.write_custom_word_from(0x09C, INT_BLIT, BeamWriteSource::Cpu);
+        assert_eq!(bus.read_custom_word(0x01E) & INT_BLIT, 0);
+        bus.advance_chipset(64);
+        assert_ne!(bus.cpu_visible_intreq() & INT_BLIT, 0);
+    }
+}
+
+#[test]
+fn blit_start_preserves_previous_completions_irq_countdown() {
+    let mut bus = empty_bus();
+    bus.agnus.dmacon = DMACON_DMAEN | DMACON_BLTEN;
+    bus.agnus.hpos = 0x20;
+    bus.blitter.bltcon0 = BLTCON0_USE_D;
+    bus.begin_cpu_slice();
+    bus.custom_write(0x058, 2, (1 << 6) | 1);
+    bus.advance_chipset(bus.next_blitter_completion_cck().unwrap());
+    assert_eq!(bus.next_blitter_irq_cck(), Some(1));
+
+    bus.custom_write(0x058, 2, (1 << 6) | 16);
+    assert_eq!(bus.read_custom_word(0x01E) & INT_BLIT, 0);
+    bus.advance_chipset(1);
+    assert!(bus.blitter.busy);
+    assert_ne!(bus.read_custom_word(0x01E) & INT_BLIT, 0);
+}
+
+#[test]
+fn intreq_blit_ack_rearms_interrupt_recognition_for_next_completion() {
     let mut bus = empty_bus();
     bus.irq_latency_setting = 6;
     bus.paula.intena = INT_MASTER | INT_BLIT;
@@ -13531,6 +13589,8 @@ fn bltsize_stale_blit_clear_rearms_interrupt_recognition_for_next_completion() {
     bus.begin_cpu_slice();
 
     assert!(!bus.custom_write(0x058, 2, (1 << 6) | 1));
+    assert_eq!(bus.irq_latency_last_pending & INT_BLIT, INT_BLIT);
+    bus.write_custom_word_from(0x09C, INT_BLIT, BeamWriteSource::Cpu);
     assert_eq!(bus.paula.intreq & INT_BLIT, 0);
     assert_eq!(bus.irq_latency_last_pending & INT_BLIT, 0);
     assert_eq!(bus.irq_latency_mask & INT_BLIT, 0);
@@ -13997,9 +14057,10 @@ fn busy_bltsize_write_finishes_current_blit_then_starts_replacement() {
 
     assert!(bus.blitter.busy);
     assert_eq!(&bus.mem.chip_ram[0x20..0x24], &[0x11, 0x11, 0x22, 0x22]);
-    // Starting the replacement blit consumes the finished blit's pending
-    // interrupt request: INTREQ.BLIT means "the last started blit has
-    // finished", and the replacement has not finished yet.
+    // The first transfer completed during the drain. Acknowledge its request
+    // so we can distinguish the replacement's completion below.
+    assert_ne!(bus.paula.intreq & INT_BLIT, 0);
+    bus.write_custom_word_from(0x09C, INT_BLIT, BeamWriteSource::Cpu);
     assert_eq!(bus.paula.intreq & INT_BLIT, 0);
     assert_eq!(bus.next_blitter_completion_cck(), Some(6));
 

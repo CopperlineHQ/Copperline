@@ -748,6 +748,13 @@ cross-emulator slot traces:
   retire the queued D word without overwriting registers programmed for
   the next blit.
 
+Paula latches `INTREQ.BLIT` even with `INTENA.BLIT` disabled. Starting
+another transfer with `BLTSIZE` or ECS `BLTSIZH` leaves both the latched
+request and any outstanding completion countdown intact. Enabling BLIT
+can therefore interrupt the CPU while the next blit is busy. Software
+acknowledges the request by writing `$0040` to `INTREQ`. Completions
+before that acknowledgement share one request bit.
+
 Normal-mode A/B barrel-shifter carry is cleared at the first word of a new
 BLTSIZE, then carries from the last source word of one row into the first
 source word of the next inside that blit; masks, modulos, and fill carry
