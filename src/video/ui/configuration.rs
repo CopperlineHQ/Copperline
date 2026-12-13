@@ -1216,6 +1216,9 @@ pub(in crate::video) fn control_live(ui: &UiState, control: UiControl) -> bool {
     // anywhere, not a place on the screen, so it is nowhere for the
     // marker to stand -- and standing on it, covering the panel, there
     // was nothing beyond it to step to.
+    if state.load_dialog.is_some() && control == UiControl::LauncherLoad {
+        return false;
+    }
     if state.save_dialog && control == UiControl::LauncherSave {
         return false;
     }
@@ -3050,13 +3053,12 @@ pub(in crate::video::ui) fn draw_launcher(
         let text = truncate_to_width(&status.text, rect.w.saturating_sub(20));
         canvas.text(rect.x + 10, launcher_status_y(rect), &text, color, 1);
     }
-    // Action bar. While the Save dialog is up, every position outside
-    // its three buttons answers as the Save control (a stray click puts
-    // the dialog away), so pointer-lighting the button under it would
-    // flash on every hover in the dialog -- the button stays unlit until
-    // the dialog is gone.
+    // A click outside a Load or Save dialog returns its action button
+    // to dismiss it. Keep that button unlit until the dialog is gone.
     for (control, button_rect) in launcher_action_rects(rect) {
-        let light = if control == UiControl::LauncherSave && state.save_dialog {
+        let light = if (control == UiControl::LauncherSave && state.save_dialog)
+            || (control == UiControl::LauncherLoad && state.load_dialog.is_some())
+        {
             0.0
         } else {
             lit(hover, control)
@@ -3068,6 +3070,9 @@ pub(in crate::video::ui) fn draw_launcher(
             true,
             light,
         );
+    }
+    if let Some(load) = &state.load_dialog {
+        draw_launcher_load_dialog(canvas, rect, load, hover);
     }
     draw_launcher_save_dialog(canvas, rect, state, hover);
     draw_launcher_confirm(canvas, rect, state, hover);

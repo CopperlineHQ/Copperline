@@ -498,7 +498,35 @@ impl MachineSetup {
 
     /// Load a configuration file into the typed model, validating it.
     pub fn load_from(path: &Path) -> Result<Self> {
-        let setup = Self::from_raw(&crate::config::raw_from_path(path)?)?;
+        Self::load_with_df0(path, &[], false)
+    }
+
+    /// Override the boot disk before validation, just as an explicit
+    /// command-line disk replaces even a stale path in the file.
+    pub(in crate::video) fn load_with_df0(
+        path: &Path,
+        floppies: &[PathBuf],
+        protected: bool,
+    ) -> Result<Self> {
+        let mut raw = crate::config::raw_from_path(path)?;
+        if !floppies.is_empty() {
+            if raw.set_startup_media(floppies, None).is_err() {
+                // Preserve an unknown machine error, but keep command-line
+                // drive selection advice out of the launcher status line.
+                if let Some(model) = &raw.machine.profile {
+                    crate::config::parse_machine_model(model)?;
+                }
+                anyhow::bail!("This configuration has no usable DF0");
+            }
+            if protected {
+                // A new configuration must never unlock the disk we kept.
+                raw.floppy
+                    .df0
+                    .get_or_insert_with(Default::default)
+                    .write_protected = Some(true);
+            }
+        }
+        let setup = Self::from_raw(&raw)?;
         // The loaded configuration is now the one in hand, so its `[paths]`
         // is where things go from here -- a screenshot taken after loading
         // it should not still be following the one before.

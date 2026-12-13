@@ -4,6 +4,134 @@
 
 use super::*;
 
+const LOAD_ROW_H: usize = 24;
+const LOAD_BROWSE_W: usize = 100;
+
+/// The list and the footer share their geometry with hit testing and
+/// keyboard navigation. An empty history leaves just the footer.
+pub(in crate::video::ui) fn launcher_load_dialog_rect(
+    rect: Rect,
+    load: &launcher::LoadDialog,
+) -> Rect {
+    let w = 580;
+    let list = if load.recent.is_empty() {
+        0
+    } else {
+        22 + load.recent.len() * LOAD_ROW_H
+    };
+    let h = TITLE_H + 2 * SAVE_DIALOG_MARGIN + list + LOAD_ROW_H;
+    Rect {
+        x: rect.x + (rect.w - w) / 2,
+        y: rect.y + (rect.h - h) / 2,
+        w,
+        h,
+    }
+}
+
+pub(in crate::video::ui) fn launcher_load_items(
+    dialog: Rect,
+    load: &launcher::LoadDialog,
+) -> impl Iterator<Item = (UiControl, Rect)> {
+    let x = dialog.x + SAVE_DIALOG_MARGIN;
+    let w = dialog.w - 2 * SAVE_DIALOG_MARGIN;
+    let y = dialog.y + dialog.h - SAVE_DIALOG_MARGIN - LOAD_ROW_H;
+    let h = SAVE_DIALOG_BUTTON.1;
+    let rows = (0..load.recent.len()).map(move |i| {
+        (
+            UiControl::LauncherRecentConfig(i),
+            Rect {
+                x,
+                y: dialog.y + TITLE_H + SAVE_DIALOG_MARGIN + 16 + i * LOAD_ROW_H,
+                w,
+                h,
+            },
+        )
+    });
+    let keep = load.df0.as_ref().map(|_| {
+        (
+            UiControl::LauncherKeepDf0,
+            Rect {
+                x,
+                y,
+                w: w - LOAD_BROWSE_W - SAVE_DIALOG_MARGIN,
+                h,
+            },
+        )
+    });
+    let browse = (
+        UiControl::LauncherBrowseConfig,
+        Rect {
+            x: x + w - LOAD_BROWSE_W,
+            y,
+            w: LOAD_BROWSE_W,
+            h,
+        },
+    );
+    rows.chain(keep).chain([browse])
+}
+
+pub(in crate::video::ui) fn draw_launcher_load_dialog(
+    canvas: &mut dyn Canvas,
+    rect: Rect,
+    load: &launcher::LoadDialog,
+    hover: Option<UiControl>,
+) {
+    canvas.blend(rect, SCRIM, SCRIM_ALPHA);
+    let dialog = launcher_load_dialog_rect(rect, load);
+    canvas.fill(dialog, PANEL_BG);
+    canvas.bevel(dialog, BUTTON_EDGE_LIGHT, BUTTON_EDGE_DARK);
+    title_bar(
+        canvas,
+        dialog,
+        "Load configuration...",
+        lit(hover, UiControl::LauncherDialogClose),
+    );
+    if !load.recent.is_empty() {
+        canvas.text(
+            dialog.x + SAVE_DIALOG_MARGIN,
+            dialog.y + TITLE_H + SAVE_DIALOG_MARGIN,
+            "Recent configurations",
+            PANEL_TEXT_HILIGHT,
+            1,
+        );
+    }
+    for (control, item) in launcher_load_items(dialog, load) {
+        let light = lit(hover, control);
+        match control {
+            UiControl::LauncherRecentConfig(i) => {
+                let path = clip_path_keep_name(&load.recent[i].to_string_lossy(), item.w - 16);
+                canvas.fill(item, light_face(BUTTON_FACE, BUTTON_FACE_HOVER, light));
+                canvas.bevel(item, BUTTON_EDGE_LIGHT, BUTTON_EDGE_DARK);
+                canvas.text(
+                    item.x + 8,
+                    item.y + (item.h - font::GLYPH_H) / 2,
+                    &path,
+                    BUTTON_TEXT,
+                    1,
+                );
+            }
+            UiControl::LauncherKeepDf0 => {
+                let Some(path) = load.df0.as_deref() else {
+                    continue;
+                };
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                let label = truncate_to_width(
+                    &format!("Keep current DF0: {name}"),
+                    item.w - LAUNCH_TICK_BOX - LAUNCH_TICK_LABEL_GAP,
+                );
+                let at = Rect {
+                    y: item.y + (item.h - LAUNCH_TICK_BOX) / 2,
+                    h: LAUNCH_TICK_BOX,
+                    ..item
+                };
+                draw_launcher_tick_choice(canvas, at, &label, load.keep_df0, false, light);
+            }
+            UiControl::LauncherBrowseConfig => text_button(canvas, item, "Browse...", true, light),
+            _ => unreachable!(),
+        }
+    }
+}
+
 /// The "are you sure" over Reset default, centred on the panel.
 pub(in crate::video::ui) fn launcher_confirm_rect(rect: Rect) -> Rect {
     // Its own width, which its title bar and two buttons decide, but the

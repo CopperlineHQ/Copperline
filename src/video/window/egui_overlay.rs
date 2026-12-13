@@ -995,6 +995,13 @@ mod tests {
             state.tab = tab;
             state
         };
+        let mut load = page(LauncherTab::Memory);
+        load.load_dialog = Some(crate::video::launcher::LoadDialog {
+            recent: vec!["Amiga/Workbench.toml".into()],
+            df0: Some("disks/boot.adf".into()),
+            keep_df0: true,
+        });
+        cases.push(("load-dialog".into(), ui_state(load), none, 1));
         let mut save = page(LauncherTab::Memory);
         save.save_dialog = true;
         cases.push(("save-dialog".into(), ui_state(save), none, 1));
@@ -1141,7 +1148,7 @@ mod tests {
             // Everything else is exact.
             let dimmed = matches!(
                 panel,
-                Panel::Launcher(state) if state.save_dialog || state.confirm_reset
+                Panel::Launcher(state) if state.load_dialog.is_some() || state.save_dialog || state.confirm_reset
             );
             let n = differing(&theirs, &ours, rect, *scale, u8::from(dimmed));
             if n != 0 {

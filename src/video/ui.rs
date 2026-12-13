@@ -738,9 +738,8 @@ pub fn panel_control_at(panel: &Panel, pos: (i32, i32)) -> Option<UiControl> {
         matches!(panel, Panel::Launcher(state) if state.login.is_some() || state.meta.is_some());
     #[cfg(not(feature = "game-library"))]
     let modal = false;
-    // The confirm, then the Save menu: each answers before anything under
-    // it, including the close gadget, because while one is up it is the
-    // only thing being asked.
+    // The configuration dialogs take precedence over the launcher,
+    // including its close gadget.
     if let Panel::Launcher(state) = panel {
         if state.confirm_reset {
             let (yes, _) = launcher_confirm_button_rects(rect);
@@ -754,6 +753,18 @@ pub fn panel_control_at(panel: &Panel, pos: (i32, i32)) -> Option<UiControl> {
             // answer that changes nothing. A question about deleting
             // something should not be answerable by a stray click.
             return Some(UiControl::LauncherCancelReset);
+        }
+        if let Some(load) = &state.load_dialog {
+            let dialog = launcher_load_dialog_rect(rect, load);
+            if close_button_rect(dialog).contains(pos) {
+                return Some(UiControl::LauncherDialogClose);
+            }
+            if !dialog.contains(pos) {
+                return Some(UiControl::LauncherLoad);
+            }
+            return launcher_load_items(dialog, load)
+                .find_map(|(control, item)| item.contains(pos).then_some(control))
+                .or(Some(UiControl::PanelBody));
         }
         if state.save_dialog {
             if let Some(control) = launcher_save_dialog_hit(rect, pos) {
@@ -1247,6 +1258,9 @@ pub enum UiControl {
     },
     /// Configuration screen: load a .toml configuration.
     LauncherLoad,
+    LauncherBrowseConfig,
+    LauncherRecentConfig(usize),
+    LauncherKeepDf0,
     /// Configuration screen: open the Save menu.
     LauncherSave,
     /// Save menu: save the configuration back to the file last loaded or
@@ -1351,7 +1365,7 @@ pub(in crate::video) fn launcher_wheel_control(ui: &UiState, pos: (i32, i32)) ->
     let Some(Panel::Launcher(state)) = &ui.panel else {
         return None;
     };
-    if state.save_dialog || state.confirm_reset {
+    if state.load_dialog.is_some() || state.save_dialog || state.confirm_reset {
         return None;
     }
     let rect = launcher_panel_rect(ui)?;
@@ -6418,7 +6432,10 @@ pub(in crate::video) fn draw_menu_columns(
 
 /// Where each open level sits. Drawing and hit-testing both come through
 /// here, so the menu cannot be clicked anywhere but where it is drawn.
-fn menu_columns(levels: &[&[menu::MenuRow]], nav: &menu::MenuNav) -> Vec<menu::layout::Column> {
+pub(in crate::video) fn menu_columns(
+    levels: &[&[menu::MenuRow]],
+    nav: &menu::MenuNav,
+) -> Vec<menu::layout::Column> {
     let opened: Vec<Option<usize>> = (0..levels.len()).map(|d| nav.open_at(d)).collect();
     menu::layout::columns(
         levels,

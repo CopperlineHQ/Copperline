@@ -4,6 +4,97 @@
 
 use super::*;
 
+/// Launcher history is host UI state, independent of the selected
+/// machine's `[paths]` and the file its Save button writes.
+pub(super) struct RecentConfigs {
+    pub(super) file: Option<PathBuf>,
+    // Session-only entries, including updates we could not save yet.
+    pending: Vec<PathBuf>,
+}
+
+impl Default for RecentConfigs {
+    fn default() -> Self {
+        Self {
+            file: if cfg!(test) {
+                None
+            } else {
+                crate::paths::config_file("recent-configs.json")
+            },
+            pending: Vec::new(),
+        }
+    }
+}
+
+impl RecentConfigs {
+    const LIMIT: usize = 6;
+    const MAX_BYTES: u64 = 64 * 1024;
+
+    fn merged(&self) -> Result<Vec<PathBuf>> {
+        let mut paths = self.pending.clone();
+        let Some(file) = &self.file else {
+            return Ok(paths);
+        };
+        // Only a missing history is an empty history. A transient read
+        // error or invalid JSON must leave the existing file untouched.
+        let meta = match file.metadata() {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(paths),
+            Err(err) => return Err(err.into()),
+        };
+        anyhow::ensure!(
+            meta.is_file() && meta.len() <= Self::MAX_BYTES,
+            "Invalid history file"
+        );
+        let saved: Vec<PathBuf> = serde_json::from_slice(&std::fs::read(file)?)?;
+        for path in saved {
+            if paths.len() == Self::LIMIT {
+                break;
+            }
+            if path.is_absolute() && !paths.contains(&path) {
+                paths.push(path);
+            }
+        }
+        Ok(paths)
+    }
+
+    fn visible(&self) -> Vec<PathBuf> {
+        let mut paths = self.merged().unwrap_or_else(|_| self.pending.clone());
+        paths.retain(|path| path.is_file());
+        paths
+    }
+
+    fn remember(&mut self, path: &std::path::Path) -> Result<()> {
+        let path = std::path::absolute(path)?;
+        // JSON cannot represent a non-Unicode path. Do not let one such
+        // filename prevent later history updates.
+        if path.to_str().is_none() {
+            return Ok(());
+        }
+        self.pending.retain(|p| p != &path);
+        self.pending.insert(0, path);
+        self.pending.truncate(Self::LIMIT);
+        if let Some(file) = &self.file {
+            crate::paths::ensure_parent(file)?;
+            // Serialize the read/merge/write across windows. The JSON file
+            // itself is replaced on save, so lock a stable sibling instead.
+            let lock = std::fs::File::options()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .open(file.with_extension("lock"))?;
+            lock.lock()?;
+            let data = serde_json::to_vec_pretty(&self.merged()?)?;
+            anyhow::ensure!(
+                data.len() as u64 <= Self::MAX_BYTES,
+                "History file too large"
+            );
+            crate::paths::write_replacing(file, &data)?;
+            self.pending.clear();
+        }
+        Ok(())
+    }
+}
+
 impl App {
     pub(super) fn scroll_launcher_with_wheel(&mut self, delta: MouseScrollDelta) -> bool {
         let target = self
@@ -1176,6 +1267,44 @@ impl App {
         );
     }
 
+    pub(super) fn launcher_toggle_load_dialog(&mut self) {
+        if self.launcher_close_load_dialog() {
+            return;
+        }
+        let recent = self.recent_configs.visible();
+        let df0 = self.keepable_df0().map(PathBuf::from);
+        if recent.is_empty() && df0.is_none() {
+            // Nothing to choose yet. Keep the original one-click picker.
+            self.launcher_load();
+            return;
+        }
+        let dialog = crate::video::launcher::LoadDialog {
+            recent,
+            df0,
+            keep_df0: false,
+        };
+        if let Some(state) = self.launcher_state_mut() {
+            state.load_dialog = Some(dialog);
+        }
+    }
+
+    pub(super) fn launcher_close_load_dialog(&mut self) -> bool {
+        self.launcher_state_mut()
+            .and_then(|s| s.load_dialog.take())
+            .is_some()
+    }
+
+    pub(super) fn launcher_load_recent(&mut self, index: usize) {
+        let path = self
+            .launcher_state()
+            .and_then(|s| s.load_dialog.as_ref())
+            .and_then(|load| load.recent.get(index))
+            .cloned();
+        if let Some(path) = path {
+            self.launcher_load_from(&path);
+        }
+    }
+
     pub(super) fn launcher_load(&mut self) {
         let dialog = self.config_load_request();
         self.pick_path(dialog, |app, picked| {
@@ -1183,6 +1312,53 @@ impl App {
                 app.launcher_load_from(&path);
             }
         });
+    }
+
+    /// The setup stores disk paths as strings. Only offer to keep a disk
+    /// if every path we would carry over can make that round trip.
+    fn keepable_df0(&self) -> Option<&std::path::Path> {
+        let disk = self.emu.bus().floppy.inserted_disk_path(0)?;
+        disk.to_str()?;
+        let playlist = &self.disk_playlists[0];
+        if playlist
+            .get(self.disk_playlist_index[0])
+            .map(PathBuf::as_path)
+            == Some(disk)
+            && playlist.iter().any(|path| path.to_str().is_none())
+        {
+            return None;
+        }
+        Some(disk)
+    }
+
+    /// Keep the actually mounted disk first, followed by the rest in swap
+    /// order. A scripted insert or restored state may not be on the list.
+    fn launcher_setup_from(&self, path: &std::path::Path) -> Result<MachineSetup> {
+        let Some(disk) = self
+            .launcher_state()
+            .and_then(|s| s.load_dialog.as_ref())
+            .filter(|load| load.keep_df0)
+            .and_then(|load| load.df0.as_ref())
+        else {
+            return MachineSetup::load_from(path);
+        };
+        let floppy = &self.emu.bus().floppy;
+        anyhow::ensure!(
+            self.keepable_df0() == Some(disk.as_path()),
+            "DF0 changed, please choose the configuration again"
+        );
+        let mut paths = self.disk_playlists[0].clone();
+        let index = self.disk_playlist_index[0];
+        if paths.get(index) == Some(disk) {
+            paths.rotate_left(index);
+        } else {
+            paths = vec![disk.clone()];
+        }
+        MachineSetup::load_with_df0(
+            path,
+            &paths,
+            floppy.disk_image_write_protected(0).unwrap_or(true),
+        )
     }
 
     /// Where the configuration pickers open: beside the file Save writes
@@ -1226,6 +1402,11 @@ impl App {
 
     /// Make `path` the file Save writes to, or forget it with `None`.
     pub(super) fn set_config_file(&mut self, path: Option<std::path::PathBuf>) {
+        if let Some(file) = &path {
+            if let Err(error) = self.recent_configs.remember(file) {
+                warn!("Unable to save recent configurations: {error:#}");
+            }
+        }
         self.config_file = path.clone();
         if let Some(state) = self.launcher_state_mut() {
             state.config_file = path;
@@ -1236,7 +1417,9 @@ impl App {
     /// if it asks for that.
     pub(super) fn launcher_load_from(&mut self, path: &std::path::Path) {
         let mut run_at_once = false;
-        match MachineSetup::load_from(path) {
+        let setup = self.launcher_setup_from(path);
+        self.launcher_close_load_dialog();
+        match setup {
             Ok(setup) => {
                 if let Some(state) = self.launcher_state_mut() {
                     // `[emulation] auto_launch`: the file asks to run

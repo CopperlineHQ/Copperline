@@ -1809,6 +1809,123 @@ fn opening_the_menu_builds_it_and_closing_puts_it_away() {
 }
 
 #[test]
+fn menu_hover_keeps_the_path_during_a_crossing_and_obeys_clicks() {
+    use crate::video::ui::menu_columns;
+    let mut app = test_app();
+    app.toggle_menu();
+    let video = app
+        .ui
+        .menu_rows
+        .iter()
+        .position(|r| r.label == "Video Settings")
+        .unwrap();
+    let expire = |app: &mut super::App| {
+        app.poll_menu_hover(std::time::Instant::now() + std::time::Duration::from_secs(1));
+    };
+    let root = menu_columns(&[&app.ui.menu_rows], &app.ui.menu_nav)[0];
+    let (x, y, w, h) = root.row_rect(video);
+    let start = ((x + w / 2) as i32, (y + h / 2) as i32);
+    app.cursor_pos = Some(start);
+    assert!(app.follow_menu_hover());
+    assert_eq!(app.ui.menu_nav.depth(), 0);
+    expire(&mut app);
+    assert_eq!(app.ui.menu_nav.path(), &[video]);
+
+    let across = (start.0 - 12, start.1 + h as i32);
+    app.cursor_pos = Some(across);
+    assert!(!app.follow_menu_hover());
+    assert_eq!(app.ui.menu_nav.path(), &[video]);
+    // Arrive at the child before the deadline. No delayed parent action.
+    app.cursor_pos = Some((x as i32 - 8, across.1));
+    assert!(app.follow_menu_hover());
+    assert_eq!(app.ui.menu_nav.path(), &[video]);
+    app.cursor_pos = Some(start);
+    app.follow_menu_hover();
+    expire(&mut app);
+    assert_eq!(app.ui.menu_nav.path(), &[video]);
+
+    // Stopping on the other row eventually changes focus. Clicking there
+    // opens it immediately, and cancels the outstanding hover.
+    app.cursor_pos = Some(across);
+    app.follow_menu_hover();
+    expire(&mut app);
+    assert_eq!(app.ui.menu_nav.depth(), 0);
+    assert_eq!(app.ui.menu_nav.cursor(), Some(video + 1));
+    app.activate_ui_control(app.ui.control_at(across).unwrap());
+    assert_eq!(app.ui.menu_nav.path(), &[video + 1]);
+    expire(&mut app);
+    assert_eq!(app.ui.menu_nav.path(), &[video + 1]);
+}
+
+#[test]
+fn menu_hover_uses_the_whole_diagonal_even_if_the_last_step_is_vertical() {
+    let mut app = test_app();
+    app.toggle_menu();
+    let video = app
+        .ui
+        .menu_rows
+        .iter()
+        .position(|r| r.label == "Video Settings")
+        .unwrap();
+    let root = crate::video::ui::menu_columns(&[&app.ui.menu_rows], &app.ui.menu_nav)[0];
+    let (x, y, w, h) = root.row_rect(video);
+    let start = ((x + w / 2) as i32, (y + h / 2) as i32);
+    let cross = (y + h) as i32;
+    let point = |app: &mut super::App, pos| {
+        app.cursor_pos = Some(pos);
+        app.follow_menu_hover();
+    };
+
+    // The same canvas x on consecutive events is common at 2x and 3x.
+    point(&mut app, start);
+    app.activate_ui_control(app.ui.control_at(start).unwrap());
+    for step in 1..=6 {
+        point(&mut app, (start.0 - step, start.1 + step));
+    }
+    point(&mut app, (start.0 - 6, cross));
+    assert_eq!(app.ui.menu_nav.path(), &[video]);
+    // Turning away leaves the corridor before the timer expires.
+    point(&mut app, (start.0 - 6, cross + h as i32));
+    assert!(app.ui.menu_nav.path().is_empty());
+
+    // A vertical walk with a little horizontal jitter is not a diagonal.
+    point(&mut app, start);
+    app.activate_ui_control(app.ui.control_at(start).unwrap());
+    point(&mut app, (start.0 - 1, cross));
+    assert!(app.ui.menu_nav.path().is_empty());
+    assert_eq!(app.ui.menu_nav.cursor(), Some(video + 1));
+}
+
+#[test]
+fn menu_hover_cannot_cover_the_target_or_override_keyboard_navigation() {
+    let mut app = test_app();
+    crate::video::set_menu_scale(crate::config::MenuScale::Large);
+    app.toggle_menu();
+    let video = app
+        .ui
+        .menu_rows
+        .iter()
+        .position(|r| r.label == "Video Settings")
+        .unwrap();
+    let root = crate::video::ui::menu_columns(&[&app.ui.menu_rows], &app.ui.menu_nav)[0];
+    let (x, y, w, h) = root.row_rect(video);
+    let pos = ((x + w / 2) as i32, (y + h / 2) as i32);
+    app.cursor_pos = Some(pos);
+    app.follow_menu_hover();
+    app.poll_menu_hover(std::time::Instant::now() + std::time::Duration::from_secs(1));
+    assert_eq!(app.ui.menu_nav.depth(), 0);
+    app.activate_ui_control(app.ui.control_at(pos).unwrap());
+    assert_eq!(app.ui.menu_nav.path(), &[video]);
+    app.nav_back();
+    app.cursor_pos = Some((pos.0, pos.1 + h as i32));
+    app.follow_menu_hover();
+    assert!(app.menu_hover.is_some());
+    app.nav_move(crate::video::nav::Dir::Up, None);
+    assert!(app.menu_hover.is_none());
+    assert_eq!(app.ui.menu_nav.cursor(), Some(video));
+}
+
+#[test]
 fn choosing_a_setting_leaves_the_menu_open_and_shows_it_took() {
     let mut app = test_app();
     app.activate_bar_control(super::BarControl::Menu);
@@ -18814,6 +18931,301 @@ fn pickers_open_where_the_last_of_their_kind_was_answered() {
     // A folder that has gone since is not handed to the next dialog.
     std::fs::remove_dir(&floppies).unwrap();
     assert_eq!(app.picked_dir(PickDir::Floppy), None);
+}
+
+#[test]
+fn launcher_recent_configs_persist_in_order_and_skip_failed_or_missing_files() {
+    let _guard = crate::paths::adopted_store_lock();
+    let dir = tempfile::tempdir().unwrap();
+    let history = dir.path().join("recent.json");
+    let mut app = test_app();
+    app.recent_configs.file = Some(history.clone());
+    app.open_launcher();
+    let files = (0..7)
+        .map(|i| dir.path().join(format!("machine-{i}.toml")))
+        .collect::<Vec<_>>();
+    for file in &files {
+        std::fs::write(file, "").unwrap();
+        app.launcher_load_from(file);
+    }
+    app.launcher_load_from(&files[3]);
+    app.launcher_load_from(&dir.path().join("absent.toml"));
+    assert_eq!(app.config_file.as_ref(), Some(&files[3]));
+    app.activate_ui_control(UiControl::LauncherLoad);
+    let order = [3, 6, 5, 4, 2, 1].map(|i| files[i].clone());
+    let load = app.launcher_state().unwrap().load_dialog.as_ref().unwrap();
+    assert_eq!(load.recent, order);
+    assert!(load.df0.is_none());
+    app.ui_handle_key(KeyCode::Escape, None, None);
+    assert!(app.launcher_state().unwrap().load_dialog.is_none());
+
+    std::fs::remove_file(&files[3]).unwrap();
+    let mut next = test_app();
+    next.recent_configs.file = Some(history);
+    next.open_launcher();
+    next.activate_ui_control(UiControl::LauncherLoad);
+    let load = next.launcher_state().unwrap().load_dialog.as_ref().unwrap();
+    assert_eq!(load.recent, order[1..]);
+    next.activate_ui_control(UiControl::LauncherRecentConfig(1));
+    assert_eq!(next.config_file.as_ref(), Some(&files[5]));
+    assert!(next.launcher_state().unwrap().load_dialog.is_none());
+}
+
+#[test]
+fn launcher_history_survives_a_missing_volume_and_another_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let history = dir.path().join("recent.json");
+    let [a, b, c] = ["a.toml", "b.toml", "c.toml"].map(|name| {
+        let path = dir.path().join(name);
+        std::fs::write(&path, "").unwrap();
+        path
+    });
+    let mut first = test_app();
+    let mut second = test_app();
+    first.recent_configs.file = Some(history.clone());
+    second.recent_configs.file = Some(history.clone());
+    first.open_launcher();
+    first.set_config_file(Some(a.clone()));
+    first.set_config_file(Some(b.clone()));
+    std::fs::remove_file(&a).unwrap();
+    first.activate_ui_control(UiControl::LauncherLoad);
+    let load = first
+        .launcher_state()
+        .unwrap()
+        .load_dialog
+        .as_ref()
+        .unwrap();
+    assert_eq!(load.recent, std::slice::from_ref(&b));
+    first.activate_ui_control(UiControl::LauncherDialogClose);
+    second.set_config_file(Some(c.clone()));
+    first.set_config_file(Some(b.clone()));
+    std::fs::write(&a, "").unwrap();
+    first.activate_ui_control(UiControl::LauncherLoad);
+    let load = first
+        .launcher_state()
+        .unwrap()
+        .load_dialog
+        .as_ref()
+        .unwrap();
+    assert_eq!(load.recent, [b, c, a]);
+    let saved: Vec<PathBuf> = serde_json::from_slice(&std::fs::read(history).unwrap()).unwrap();
+    assert_eq!(saved, load.recent);
+}
+
+#[test]
+fn launcher_history_does_not_overwrite_an_unreadable_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let history = dir.path().join("recent.json");
+    let config = dir.path().join("machine.toml");
+    std::fs::write(&config, "").unwrap();
+    let mut app = test_app();
+    app.open_launcher();
+    app.recent_configs.file = Some(history.clone());
+    let mut oversized = b"[]".to_vec();
+    oversized.resize(65537, b' ');
+    for data in [b"bad history".to_vec(), oversized] {
+        std::fs::write(&history, &data).unwrap();
+        app.set_config_file(Some(config.clone()));
+        assert_eq!(std::fs::read(&history).unwrap(), data);
+        // A failed history write must not prevent a session-local choice.
+        app.activate_ui_control(UiControl::LauncherLoad);
+        let load = app.launcher_state().unwrap().load_dialog.as_ref().unwrap();
+        assert_eq!(load.recent, std::slice::from_ref(&config));
+        app.activate_ui_control(UiControl::LauncherDialogClose);
+    }
+
+    // Once readable again, merge both the unsaved and restored entries.
+    let previous = dir.path().join("previous.toml");
+    let next = dir.path().join("next.toml");
+    std::fs::write(&history, serde_json::to_vec(&[&previous]).unwrap()).unwrap();
+    app.set_config_file(Some(next.clone()));
+    let saved: Vec<PathBuf> = serde_json::from_slice(&std::fs::read(history).unwrap()).unwrap();
+    assert_eq!(saved, [next, config, previous]);
+}
+
+#[cfg(unix)]
+#[test]
+fn launcher_keep_df0_requires_a_representable_playlist() {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = tempfile::tempdir().unwrap();
+    let good = dir.path().join("disk.adf");
+    let bad = dir
+        .path()
+        .join(std::ffi::OsStr::from_bytes(b"Spiel\xe4.adf"));
+    let mut app = test_app();
+    let file = dir.path().join("machine.toml");
+    std::fs::write(&file, "").unwrap();
+    app.set_config_file(Some(file));
+    app.open_launcher();
+    for (paths, expected) in [
+        (vec![good.clone()], Some(&good)),
+        (vec![bad.clone()], None),
+        (vec![good.clone(), bad], None),
+    ] {
+        // macOS rejects non-UTF-8 filenames. Supply the image bytes directly
+        // so the drive retains the exact path without creating the file.
+        app.emu
+            .bus_mut()
+            .floppy
+            .insert_disk_image_bytes(0, vec![0; crate::floppy::ADF_SIZE], paths[0].clone(), true)
+            .unwrap();
+        app.disk_playlists[0] = paths;
+        app.activate_ui_control(UiControl::LauncherLoad);
+        let load = app.launcher_state().unwrap().load_dialog.as_ref().unwrap();
+        assert_eq!(load.df0.as_ref(), expected);
+        app.activate_ui_control(UiControl::LauncherDialogClose);
+    }
+}
+
+#[test]
+fn launcher_load_dialog_keyboard_walk_reaches_recent_keep_and_browse() {
+    use crate::video::nav::{Dir, NavTarget::Ui};
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("saved.toml");
+    let disk = dir.path().join("disk.adf");
+    std::fs::write(&disk, vec![0; crate::floppy::ADF_SIZE]).unwrap();
+    let mut app = test_app();
+    assert!(app.insert_disk_playlist(0, vec![disk]));
+    app.open_launcher();
+    app.config_file = Some(file.clone());
+    app.launcher_save_current();
+    assert!(file.exists());
+    app.nav.show(Some(Ui(UiControl::LauncherLoad)));
+    app.nav_press(None);
+    assert_eq!(
+        app.nav.focus(),
+        Some(Ui(UiControl::LauncherRecentConfig(0)))
+    );
+    app.nav_move(Dir::Down, None);
+    assert_eq!(app.nav.focus(), Some(Ui(UiControl::LauncherKeepDf0)));
+    app.nav_press(None);
+    assert!(
+        app.launcher_state()
+            .unwrap()
+            .load_dialog
+            .as_ref()
+            .unwrap()
+            .keep_df0
+    );
+    app.nav_move(Dir::Right, None);
+    assert_eq!(app.nav.focus(), Some(Ui(UiControl::LauncherBrowseConfig)));
+    app.nav_back();
+    assert_eq!(app.nav.focus(), Some(Ui(UiControl::LauncherLoad)));
+    assert!(app.launcher_state().unwrap().load_dialog.is_none());
+}
+
+#[test]
+fn launcher_keep_df0_boots_the_live_disk_and_preserves_swap_order() {
+    let _guard = crate::paths::adopted_store_lock();
+    let dir = tempfile::tempdir().unwrap();
+    let [a, b, c] = ["a.adf", "b.adf", "c.adf"].map(|name| {
+        let path = dir.path().join(name);
+        std::fs::write(&path, vec![0; crate::floppy::ADF_SIZE]).unwrap();
+        path
+    });
+    let mut app = test_app();
+    assert!(app.insert_disk_playlist(0, vec![a.clone(), b.clone(), c.clone()]));
+    app.cycle_disk();
+    app.open_launcher();
+
+    let file = dir.path().join("machine.toml");
+    let text = "[machine]\nprofile='A1200'\n[audio]\noutput_enabled=false\n[floppy.df0]\npath='absent.adf'\nwrite_protected=false\n[emulation]\nauto_launch=true\n";
+    std::fs::write(&file, text).unwrap();
+    app.activate_ui_control(UiControl::LauncherLoad);
+    let load = app.launcher_state().unwrap().load_dialog.as_ref().unwrap();
+    assert_eq!(load.df0.as_ref(), Some(&b));
+    assert!(!load.keep_df0);
+    app.activate_ui_control(UiControl::LauncherKeepDf0);
+    app.launcher_load_from(&file);
+    assert!(
+        app.launcher_state().is_none(),
+        "{:?}",
+        app.launcher_state().and_then(|s| s.status.as_ref())
+    );
+    assert_eq!(app.disk_playlists[0], [b.clone(), c.clone(), a]);
+    assert_eq!(
+        app.emu.bus().floppy.inserted_disk_path(0),
+        Some(b.as_path())
+    );
+    assert_eq!(
+        app.emu.bus().floppy.disk_image_write_protected(0),
+        Some(true)
+    );
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+    app.cycle_disk();
+    assert_eq!(
+        app.emu.bus().floppy.inserted_disk_path(0),
+        Some(c.as_path())
+    );
+    app.eject_drive_disk(0);
+    app.open_launcher();
+    app.activate_ui_control(UiControl::LauncherLoad);
+    assert!(app
+        .launcher_state()
+        .unwrap()
+        .load_dialog
+        .as_ref()
+        .unwrap()
+        .df0
+        .is_none());
+}
+
+#[test]
+fn launcher_keep_df0_is_opt_in_and_rejects_incompatible_drives_before_launch() {
+    let _guard = crate::paths::adopted_store_lock();
+    let dir = tempfile::tempdir().unwrap();
+    let disk = dir.path().join("live.adf");
+    std::fs::write(&disk, vec![0; crate::floppy::ADF_SIZE]).unwrap();
+    let file = dir.path().join("machine.toml");
+    let mut app = test_app();
+    assert!(app.insert_disk_image(0, disk.clone(), false));
+    app.open_launcher();
+    std::fs::write(&file, "").unwrap();
+    app.launcher_load_from(&file);
+    for incompatible in [
+        "[machine]\nprofile='CD32'",
+        "[floppy.df0]\nenabled=false",
+        "[floppy.df0]\nbridge='greaseweazle'",
+    ] {
+        std::fs::write(&file, incompatible).unwrap();
+        app.activate_ui_control(UiControl::LauncherLoad);
+        app.activate_ui_control(UiControl::LauncherKeepDf0);
+        app.activate_ui_control(UiControl::LauncherRecentConfig(0));
+        let state = app.launcher_state().unwrap();
+        assert_eq!(
+            state.status.as_ref().unwrap().text,
+            "Load failed: This configuration has no usable DF0"
+        );
+        assert_eq!(
+            state.setup.selected_model(),
+            crate::config::MachineModel::A500
+        );
+        assert_eq!(
+            app.emu.bus().floppy.inserted_disk_path(0),
+            Some(disk.as_path())
+        );
+    }
+    std::fs::write(&file, "[machine]\nprofile='unknown'").unwrap();
+    app.activate_ui_control(UiControl::LauncherLoad);
+    app.activate_ui_control(UiControl::LauncherKeepDf0);
+    app.activate_ui_control(UiControl::LauncherRecentConfig(0));
+    let status = app.launcher_state().unwrap().status.as_ref().unwrap();
+    assert!(status
+        .text
+        .starts_with("Load failed: Unknown machine model"));
+
+    std::fs::write(&file, "[machine]\nprofile='A1200'").unwrap();
+    app.activate_ui_control(UiControl::LauncherLoad);
+    app.activate_ui_control(UiControl::LauncherRecentConfig(0));
+    let state = app.launcher_state().unwrap();
+    assert_eq!(
+        state.setup.selected_model(),
+        crate::config::MachineModel::A1200
+    );
+    assert!(state
+        .setup
+        .path(crate::video::launcher::LauncherField::Df0Image)
+        .is_none());
 }
 
 /// Save writes the screen back over the configuration it was loaded from,

@@ -4217,6 +4217,30 @@ fn panels_render_into_their_rects() {
         draw(&mut frame, scale, &ui, None, None);
         save(&frame, "launcher-paths-set");
 
+        let mut frame = vec![0u8; w * h * 4];
+        let mut state = LauncherState::new(launcher::MachineSetup::default());
+        state.load_dialog = Some(launcher::LoadDialog {
+            recent: ["A500 OCS", "A1200 Workbench", "CD32"]
+                .map(|name| format!("/Amiga/Configs/{name}.toml").into())
+                .into(),
+            df0: Some("/Amiga/Disks/Workbench 1.3.adf".into()),
+            keep_df0: true,
+        });
+        let ui = UiState {
+            menu_open: false,
+            menu_rows: Vec::new(),
+            menu_nav: menu::MenuNav::default(),
+            panel: Some(Panel::Launcher(Box::new(state))),
+        };
+        draw(
+            &mut frame,
+            scale,
+            &ui,
+            Some(UiControl::LauncherRecentConfig(1)),
+            None,
+        );
+        save(&frame, "launcher-load-menu");
+
         // Drawn at a scale of more than one, which is where anything
         // handing an unscaled rect to a scaled draw shows up: at scale
         // one the two are the same and the mistake is invisible.
@@ -4478,6 +4502,45 @@ fn panels_render_into_their_rects() {
         // The two dialogs are the same height, so they read as one
         // window asking two things rather than two boxes.
         assert_eq!(dialog.h, launcher_save_dialog_rect(rect).h);
+    }
+
+    // The same controls are available to the mouse and keyboard. Check
+    // both the full list and a first load with only a live floppy.
+    for count in [0, 6] {
+        let mut state = LauncherState::new(launcher::MachineSetup::default());
+        let load = launcher::LoadDialog {
+            recent: (0..count)
+                .map(|i| format!("config-{i}.toml").into())
+                .collect(),
+            df0: Some("current.adf".into()),
+            keep_df0: false,
+        };
+        state.load_dialog = Some(load.clone());
+        let panel = Panel::Launcher(Box::new(state));
+        let rect = panel_rect(&panel);
+        let dialog = launcher_load_dialog_rect(rect, &load);
+        let centre = |r: Rect| ((r.x + r.w / 2) as i32, (r.y + r.h / 2) as i32);
+        for (control, item) in launcher_load_items(dialog, &load) {
+            assert_eq!(panel_control_at(&panel, centre(item)), Some(control));
+        }
+        let background = (dialog.x as i32 + 16, dialog.y as i32 + TITLE_H as i32 + 4);
+        assert_eq!(
+            panel_control_at(&panel, background),
+            Some(UiControl::PanelBody)
+        );
+        if count > 0 {
+            let (_, first) = launcher_load_items(dialog, &load).next().unwrap();
+            let gap = (first.x as i32 + 10, (first.y + first.h + 1) as i32);
+            assert_eq!(panel_control_at(&panel, gap), Some(UiControl::PanelBody));
+        }
+        assert_eq!(
+            panel_control_at(&panel, centre(close_button_rect(dialog))),
+            Some(UiControl::LauncherDialogClose)
+        );
+        assert_eq!(
+            panel_control_at(&panel, centre(launcher_action_rects(rect)[3].1)),
+            Some(UiControl::LauncherLoad)
+        );
     }
 
     // The Save dialog: every button reachable, nothing under it

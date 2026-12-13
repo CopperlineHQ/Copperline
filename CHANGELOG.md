@@ -8,6 +8,13 @@ for the earlier release notes.
 
 ## Unreleased
 
+### Added
+
+- The launcher's **Load...** lists up to six recent configurations.
+  **Keep current DF0** lets you boot another configuration with the
+  mounted floppy and its swap playlist
+  ([#1138](https://github.com/CopperlineHQ/Copperline/issues/1138)).
+
 ### Changed
 
 - Windows ARM64 release packages now use profile-guided optimisation,
@@ -36,6 +43,10 @@ for the earlier release notes.
   taskbar icon ([#1126](https://github.com/CopperlineHQ/Copperline/issues/1126)).
   Standalone players use a per-game ID (see docs/guide/publishing.md).
   The Toaster monitors also show the application icon on X11.
+- Submenus that would cover their parent now wait for a click. Moving
+  diagonally into an open submenu no longer closes it immediately when
+  crossing another row
+  ([#1139](https://github.com/CopperlineHQ/Copperline/issues/1139)).
 
 ## 1.4.0 - 2026-12-12
 

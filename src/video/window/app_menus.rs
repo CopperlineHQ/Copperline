@@ -4,6 +4,26 @@
 
 use super::*;
 
+/// Crossing other rows on the way to a submenu should not dismiss it.
+/// Bound the grace period from the first crossing, even over several rows.
+const MENU_CROSSING_GRACE: std::time::Duration = std::time::Duration::from_millis(250);
+
+#[derive(Clone, Copy)]
+pub(super) enum MenuHover {
+    Open {
+        depth: usize,
+        row: usize,
+        until: Instant,
+    },
+    /// The origin stays fixed while the pointer is on the open row.
+    /// Start the deadline only once it crosses into a neighbouring row.
+    Approach {
+        depth: usize,
+        origin: (i32, i32),
+        until: Option<Instant>,
+    },
+}
+
 impl App {
     /// The menu as it stands for this machine, built when it is opened.
     ///
@@ -226,6 +246,7 @@ impl App {
     /// menu up and rebuild it, so what it shows keeps pace with what it just
     /// changed.
     pub(super) fn activate_menu_row(&mut self, event_loop: Option<&ActiveEventLoop>) {
+        self.menu_hover = None;
         let rows = std::mem::take(&mut self.ui.menu_rows);
         let Some(cursor) = self.ui.menu_nav.cursor() else {
             self.ui.menu_rows = rows;
@@ -635,101 +656,129 @@ impl App {
         self.persist_settings();
     }
 
-    /// Put the menu cursor under the pointer. Returns true when it moved.
-    ///
-    /// Hovering a row of a level closes anything opened deeper from it: the
-    /// lit row and the open trail are then always the same thing, whether the
-    /// pointer or the keys put it there.
+    pub(super) fn track_menu_parent(&mut self, depth: usize) {
+        self.menu_hover = self.cursor_pos.map(|origin| MenuHover::Approach {
+            depth,
+            origin,
+            until: None,
+        });
+    }
+
+    /// Follow the pointer immediately, except on a diagonal into an open
+    /// submenu. Judge the whole movement, since a single scaled pointer
+    /// event crossing a row can easily have no horizontal component.
     pub(super) fn follow_menu_hover(&mut self) -> bool {
-        if !self.ui.menu_open || self.ui.menu_rows.is_empty() {
+        if !self.ui.menu_open {
             return false;
         }
+        let armed = self.menu_hover.take();
         let Some(pos) = self.cursor_pos else {
             return false;
         };
-        let pos = (pos.0.max(0) as usize, pos.1.max(0) as usize);
-        let Some((depth, row)) = ui::menu_hit(&self.ui.menu_rows, &self.ui.menu_nav, pos) else {
-            // Off every row: a submenu arming for its dwell stands down.
-            self.menu_hover_arm = None;
+        let hit = (pos.0.max(0) as usize, pos.1.max(0) as usize);
+        let nav = &self.ui.menu_nav;
+        let Some((depth, row)) = ui::menu_hit(&self.ui.menu_rows, nav, hit) else {
             return false;
         };
-        // The pointer is resting on the row this level is already open to.
-        // Leave it alone: the pointer sits on that row for as long as it takes
-        // to set off towards the level it opened, and rebuilding the path here
-        // would take that level away before it could be reached.
-        if self.ui.menu_nav.open_at(depth) == Some(row) {
+        if nav.open_at(depth) == Some(row) {
+            if matches!(armed, Some(MenuHover::Approach { depth: d, until: None, .. }) if d == depth)
+            {
+                self.menu_hover = armed;
+            } else {
+                // Re-entering the parent starts a fresh journey.
+                self.track_menu_parent(depth);
+            }
             return false;
         }
-        if self.ui.menu_nav.depth() == depth && self.ui.menu_nav.cursor() == Some(row) {
+        if nav.depth() == depth && nav.cursor() == Some(row) {
+            // Movement within a row does not restart its dwell.
+            self.menu_hover = armed.filter(|action| matches!(action, MenuHover::Open { .. }));
             return false;
         }
-        let mut path = self.menu_path_to(depth);
-        // A category opens as the pointer rests on it, so submenus are
-        // walked into rather than clicked into -- after a brief dwell, so
-        // a pointer passing through on its way somewhere else does not
-        // pull levels open behind it. The cursor stays off the level that
-        // opens until the pointer is actually over one of its rows; the
-        // category itself stays lit as the way back.
-        let opens = self
-            .menu_row_at(depth, row)
-            .is_some_and(|r| r.enabled && r.is_submenu());
-        let cursor = if opens {
-            let now = Instant::now();
-            match self.menu_hover_arm {
-                Some((d, r, since)) if (d, r) == (depth, row) => {
-                    if now.duration_since(since) < MENU_SUBMENU_DWELL {
-                        // Still waiting: light the row, open nothing yet.
-                        self.ui.menu_nav.open_path(path, Some(row));
-                        return true;
-                    }
-                    self.menu_hover_arm = None;
-                }
-                _ => {
-                    self.menu_hover_arm = Some((depth, row, now));
-                    self.ui.menu_nav.open_path(path, Some(row));
+        if let Some(MenuHover::Approach {
+            depth: parent,
+            origin,
+            until,
+        }) = armed
+        {
+            if parent == depth && nav.depth() > depth {
+                let levels = nav.levels(&self.ui.menu_rows);
+                if ui::menu_columns(&levels, nav)
+                    .get(depth + 1)
+                    .is_some_and(|child| child.approaching(origin, pos))
+                {
+                    self.menu_hover = Some(MenuHover::Approach {
+                        depth,
+                        origin,
+                        until: Some(until.unwrap_or_else(|| Instant::now() + MENU_CROSSING_GRACE)),
+                    });
                     self.request_redraw();
-                    return true;
+                    return false;
                 }
             }
-            path.push(row);
-            None
-        } else {
-            self.menu_hover_arm = None;
-            Some(row)
-        };
-        self.ui.menu_nav.open_path(path, cursor);
+        }
+
+        let path = self.menu_path_to(depth);
+        self.ui.menu_nav.open_path(path, Some(row));
+        if self
+            .menu_row_at(depth, row)
+            .is_some_and(|r| r.enabled && r.is_submenu())
+        {
+            self.menu_hover = Some(MenuHover::Open {
+                depth,
+                row,
+                until: Instant::now() + MENU_SUBMENU_DWELL,
+            });
+        }
         true
     }
 
-    /// Open an armed submenu whose dwell has elapsed while the pointer
-    /// rests still -- resting produces no cursor events, so the frame
-    /// poll asks.
-    pub(super) fn poll_menu_hover_arm(&mut self) {
-        let Some((depth, row, since)) = self.menu_hover_arm else {
-            return;
-        };
+    /// A resting pointer produces no motion events. Recheck the hit and
+    /// the actual layout before opening anything under it.
+    pub(super) fn poll_menu_hover(&mut self, now: Instant) {
         if !self.ui.menu_open {
-            self.menu_hover_arm = None;
+            self.menu_hover = None;
             return;
         }
-        if since.elapsed() < MENU_SUBMENU_DWELL {
+        let until = match self.menu_hover {
+            Some(
+                MenuHover::Open { until, .. }
+                | MenuHover::Approach {
+                    until: Some(until), ..
+                },
+            ) => until,
+            _ => return,
+        };
+        if now < until {
             self.request_redraw();
             return;
         }
-        // Only if the pointer is still on the armed row.
-        let still_there = self
-            .cursor_pos
-            .map(|p| (p.0.max(0) as usize, p.1.max(0) as usize))
-            .and_then(|pos| ui::menu_hit(&self.ui.menu_rows, &self.ui.menu_nav, pos))
-            == Some((depth, row));
-        self.menu_hover_arm = None;
-        if !still_there {
+        let Some(MenuHover::Open { depth, row, .. }) = self.menu_hover.take() else {
+            if self.follow_menu_hover() {
+                self.request_redraw();
+            }
+            return;
+        };
+        let Some((x, y)) = self.cursor_pos else {
+            return;
+        };
+        let pos = (x.max(0) as usize, y.max(0) as usize);
+        let rows = &self.ui.menu_rows;
+        if ui::menu_hit(rows, &self.ui.menu_nav, pos) != Some((depth, row)) {
             return;
         }
         let mut path = self.menu_path_to(depth);
         path.push(row);
-        self.ui.menu_nav.open_path(path, None);
-        self.request_redraw();
+        let mut next = crate::video::menu::MenuNav::default();
+        next.open_path(path, None);
+        let columns = ui::menu_columns(&next.levels(rows), &next);
+        if let Some(child) = columns.get(depth + 1) {
+            if child.beside(&columns[depth]) && child.row_at(pos.0, pos.1).is_none() {
+                self.ui.menu_nav = next;
+                self.track_menu_parent(depth);
+                self.request_redraw();
+            }
+        }
     }
 
     /// The open path down to `depth`, for a pointer that has landed on a level
@@ -774,6 +823,7 @@ impl App {
                 return true;
             }
             KeyCode::Escape => {
+                self.menu_hover = None;
                 if !self.ui.menu_nav.ascend() {
                     self.close_menu();
                 }
@@ -786,7 +836,7 @@ impl App {
 
     /// Close the menu and forget where it was open to.
     pub(super) fn close_menu(&mut self) {
-        self.menu_hover_arm = None;
+        self.menu_hover = None;
         self.ui.menu_open = false;
         self.ui.menu_rows = Vec::new();
         self.ui.menu_nav.reset();
@@ -840,6 +890,17 @@ impl App {
             // An armed Input Mapping row eats the next key, including Escape
             // (which cancels the binding rather than closing the panel).
             if self.input_map_handle_key(code) {
+                return true;
+            }
+            if self
+                .launcher_state()
+                .is_some_and(|state| state.load_dialog.is_some())
+            {
+                if code == KeyCode::Escape {
+                    self.nav_back();
+                } else {
+                    self.handle_nav_key(code, event_loop);
+                }
                 return true;
             }
             // So do the launcher's dialogs: each is the only thing being
@@ -1219,6 +1280,7 @@ impl App {
     /// reach it. Closing asks for the grab again, which auto mode takes and
     /// the other modes decline, exactly as closing a panel does.
     pub(super) fn toggle_menu(&mut self) {
+        self.menu_hover = None;
         self.ui.menu_open = !self.ui.menu_open;
         // Each open starts at the top of the list; a position left over from
         // the last time would be a small mystery.

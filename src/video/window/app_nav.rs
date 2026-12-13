@@ -173,7 +173,11 @@ impl App {
         // panels on the screen, so stepping down off the bottom of one
         // reaches it and stepping back up returns. Hidden, it is not
         // there to be walked -- a player build never shows it at all.
-        if crate::video::status_bar_hidden() {
+        if crate::video::status_bar_hidden()
+            || self
+                .launcher_state()
+                .is_some_and(|s| s.load_dialog.is_some())
+        {
             return items;
         }
         let media = self.media_bar();
@@ -202,6 +206,7 @@ impl App {
         // so while it is open the focus is that cursor, whichever hand
         // is moving it.
         if self.ui.menu_open {
+            self.menu_hover = None;
             let ui = &mut self.ui;
             match dir {
                 // The menu does not cycle: the top of a level is the
@@ -428,9 +433,17 @@ impl App {
             return;
         }
         if self.ui.menu_open {
+            self.menu_hover = None;
             if !self.ui.menu_nav.ascend() {
                 self.close_menu();
             }
+            self.request_redraw();
+            return;
+        }
+        if self.launcher_close_load_dialog() {
+            self.nav_show(Some(crate::video::nav::NavTarget::Ui(
+                UiControl::LauncherLoad,
+            )));
             self.request_redraw();
             return;
         }
@@ -522,10 +535,16 @@ impl App {
         let Some(Panel::Launcher(state)) = self.ui.panel.as_ref() else {
             return None;
         };
-        // A dialog over the page is the only thing being answered while
-        // it is up, so it is where the focus starts: on the first of the
-        // three things the Save dialog offers, and on the one thing the
-        // confirm asks.
+        // Start on a useful action in the open dialog before considering
+        // anything on the page behind it.
+        if let Some(load) = &state.load_dialog {
+            let control = if load.recent.is_empty() {
+                UiControl::LauncherBrowseConfig
+            } else {
+                UiControl::LauncherRecentConfig(0)
+            };
+            return Some(crate::video::nav::NavTarget::Ui(control));
+        }
         if state.save_dialog {
             return Some(crate::video::nav::NavTarget::Ui(
                 crate::video::ui::SAVE_ACTIONS[0],
@@ -557,6 +576,12 @@ impl App {
         items: &[crate::video::nav::NavItem],
     ) -> Option<crate::video::nav::NavTarget> {
         use crate::video::nav::NavTarget;
+        if self
+            .launcher_state()
+            .is_some_and(|s| s.load_dialog.is_some())
+        {
+            return self.nav_home();
+        }
         let column = self
             .launcher_state()
             .map(|state| state.tab.parent_tab().unwrap_or(state.tab))
