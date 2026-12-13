@@ -8,6 +8,12 @@ for the earlier release notes.
 
 ## Unreleased
 
+### Changed
+
+- Windows ARM64 release packages now use profile-guided optimisation,
+  matching Windows x64, Linux and macOS
+  ([#1123](https://github.com/CopperlineHQ/Copperline/issues/1123)).
+
 ### Fixed
 
 - Floppy drives now sample the head direction when the step pulse ends.

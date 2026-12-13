@@ -140,12 +140,10 @@ would hide the performance effect that required the refresh.
 
 ## Profile-guided release builds
 
-The Linux, macOS and Windows x64 release packages are built with
-profile-guided optimisation (PGO) by `tools/pgo-build.sh` (Windows ARM64
-ships a plain build for now; `RELEASE.md` has why): an instrumented
-build of the emulator
-(`-Cprofile-generate`), training runs of it, and then the release build
-with the merged profile (`-Cprofile-use`). The
+The Linux, macOS and Windows release packages use profile-guided
+optimisation (PGO). `tools/pgo-build.sh` builds an instrumented emulator
+(`-Cprofile-generate`), runs the training set and builds the release
+binaries with the merged profile (`-Cprofile-use`). The
 [getting-started guide](../guide/getting-started.md#profile-guided-builds)
 has the command; `RELEASE.md` lists which packages use it, which workflow
 runs take that path, and what has not been run yet.
@@ -185,10 +183,11 @@ the second of two serial boots sharing a file crashed after writing its
 screenshot. All 50 workloads finished with separate files, but
 `llvm-profdata` rejected their symbol names. This matches
 [rust-lang/rust#156675](https://github.com/rust-lang/rust/issues/156675).
-The ARM64 experiment uses Rust's bundled `rust-lld` to lay out the
-instrumented executable's profiling sections. The final build keeps
-the default MSVC linker.
-Other targets share a pool of up to eight files to save disk space.
+On Windows ARM64, Rust's bundled `rust-lld` now links the instrumented
+executable. In the [next run](https://github.com/CopperlineHQ/Copperline/actions/runs/49032728041/job/150820330731)
+`llvm-profdata` merged all 50 profiles and the final build succeeded with
+the default MSVC linker. Other targets share a pool of up to eight files
+to save disk space.
 
 The instrumented binary runs at about the speed of the machine it emulates
 (a plain release build is several times faster), which is what bounds the
@@ -278,7 +277,7 @@ where a plain build of the same three binaries took 9.5, and its largest
 process was no larger than the plain build's (10.5 GB resident in both).
 The x86-64 slice builds the same way on Apple Silicon, cross-compiled with
 the instrumented binary training under Rosetta: 26 minutes on the M5,
-about three of them training. The Windows x64 build has not been measured.
+about three of them training. Neither Windows build has been benchmarked.
 
 ### Checking that nothing emulated changed
 
