@@ -172,12 +172,11 @@ are too slow for real-time emulation.
 
 ### Profile-guided builds
 
-The Linux, macOS and Windows x64 releases use profile-guided optimisation
+The Linux, macOS and Windows releases use profile-guided optimisation
 (PGO). The compiler arranges the emulator's hot paths using execution
 counts measured on a running copy. This reduced host CPU cost by about a
 fifth to a quarter in [Linux and macOS benchmarks](../internals/jit-performance.md#profile-guided-release-builds)
 without changing the emulated machine.
-Windows ARM64 ships a plain release build while PGO is under test.
 
 Run these commands to build with PGO on Linux, macOS or Git Bash on Windows.
 

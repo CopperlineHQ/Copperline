@@ -265,11 +265,10 @@ packaging/windows/build-zip.ps1
 The ZIP script uses Cargo's resolved target directory, including a
 custom `CARGO_TARGET_DIR`, for all three executables.
 
-The x64 release packages are built with `-Pgo` as well, which makes the build
-profile-guided (see
-[Profile-guided optimisation](#profile-guided-optimisation)). It needs Git
-for Windows, a checkout with LF line endings (`core.autocrlf false`) and
-rustc's `llvm-tools` component.
+The Windows workflow passes `-Pgo` for both x64 and ARM64 release packages.
+[Profile-guided optimisation](#profile-guided-optimisation) needs Git for
+Windows, a checkout with LF line endings (`core.autocrlf false`) and rustc's
+`llvm-tools` component.
 
 The installer wraps that exact ZIP payload using Inno Setup 6.3 or newer
 (preinstalled on both GitHub runner images). To build both formats locally:
@@ -454,8 +453,7 @@ Which packages use it, and when:
 |---|---|---|
 | Linux AppImage, net helper and tools tarballs | every run of the `AppImage` workflow | `build-appimage.sh` calls `tools/pgo-build.sh`. This is the run that shows first when a change breaks the training. |
 | macOS disk image, both slices | `v*` tags and manual runs of the `macOS` workflow | The build job calls `tools/pgo-build.sh --target` for each slice. The arm64 one trains natively; the x86-64 one is cross-compiled and trains under Rosetta. Branch and pull request runs build plain. |
-| Windows installer and ZIP, x64 | `v*` tags and manual runs of the `Windows` workflow | The build job passes `-Pgo` to `build-zip.ps1`, which runs `tools/pgo-build.sh` under Git for Windows' bash. Branch and pull request runs build plain. |
-| Windows installer and ZIP, ARM64 | manual tests only | Releases use a plain build pending verification of [#1123](https://github.com/CopperlineHQ/Copperline/issues/1123). |
+| Windows installer and ZIP, x64 and ARM64 | `v*` tags and manual runs of the `Windows` workflow | The build job passes `-Pgo` to `build-zip.ps1`, which runs `tools/pgo-build.sh` under Git Bash. Branch pushes and pull requests build plain. |
 | Libretro cores | no | The core is a shared library with no command line to train through: it would need its own instrumented build, driven by a libretro frontend. |
 | Homebrew | no | It builds on the user's machine with Homebrew's Rust, which has no `llvm-profdata`. |
 | Browser build | no | The toolchain has no profiling runtime for `wasm32-unknown-unknown`. |
@@ -468,11 +466,11 @@ alone took 92 minutes), and nothing a profile-guided build compiles can
 come from the build cache, since every crate is built against a profile
 that is new each run. Expect a release's macOS and Windows packages hours
 after the tag, not minutes.
-The price is that those two workflows take the profile-guided path only at
-a release. Before tagging, run each by hand on `main` (Actions
-tab, "Run workflow"; for `Windows` leave `release_tag` empty and set
-`signing` to `none`) and let it finish: that is the same build the tag
-will make, and its packages are smoke-tested the same way.
+
+Before tagging, run both workflows by hand on `main` (Actions tab, "Run
+workflow") and let them finish. Leave `release_tag` empty in both workflows
+and set `signing` to `none` for Windows. This exercises the same profile-guided
+builds and package smoke tests as a tag without publishing the packages.
 
 What has and has not been run: the script has run end to end on Linux
 x86-64, on Apple Silicon for both macOS targets (the x86-64 one under
@@ -480,18 +478,12 @@ Rosetta) and on an Intel Mac. On the hosted runners the Linux and macOS
 arm64 jobs have each got through the instrumented build and the training,
 and neither has yet finished a profile-guided final build: the first
 attempts ran out of memory on Linux and out of time on macOS, which the
-link limit and the longer timeout are there for. The Windows path (Git
-Bash) was first run for 1.4.0. In the [manual run before the tag](https://github.com/CopperlineHQ/Copperline/actions/runs/48944067145),
-x64 built and trained. On ARM64 the instrumented binary built, but 48 of
-50 training runs crashed. Only the A500 Plus and A600 boots passed.
+link limit and the longer timeout are there for.
 
-To test ARM64 PGO, run the `Windows` workflow on a branch with `arm64_pgo`
-checked, `signing` set to `none` and `release_tag` empty. This tests the
-build and the packaged binaries on `windows-11-arm`. A diagnostic step
-also runs two A500 boots in sequence against one shared profile. Check
-their native exit codes and screenshots to see whether reusing the file
-reproduces the crash. This profile stays out of the build. The ARM64
-option has no effect on tags or when attaching packages to a release.
+The [manual Windows run](https://github.com/CopperlineHQ/Copperline/actions/runs/49032728041)
+completed the profile-guided builds and passed the ZIP and installer smoke
+tests on both x64 and ARM64. On ARM64 only the instrumented binary uses
+Rust's bundled `rust-lld`. The release binaries use the default MSVC linker.
 
 Rules for changing it:
 
