@@ -319,6 +319,8 @@ thread_local! {
         const { std::cell::Cell::new(None) };
     static MT32_PANEL_SHOWN_LOCAL: std::cell::Cell<Option<bool>> =
         const { std::cell::Cell::new(None) };
+    static MENU_SCALE_LOCAL: std::cell::Cell<Option<crate::config::MenuScale>> =
+        const { std::cell::Cell::new(None) };
     static TRACK_DISPLAY_LOCAL: std::cell::Cell<Option<crate::config::TrackDisplay>> =
         const { std::cell::Cell::new(None) };
 }
@@ -444,14 +446,23 @@ pub fn track_display() -> crate::config::TrackDisplay {
 static MENU_SCALE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
 pub fn set_menu_scale(scale: crate::config::MenuScale) {
-    let index = crate::config::MenuScale::MENU_ORDER
-        .iter()
-        .position(|s| *s == scale)
-        .unwrap_or(0);
-    MENU_SCALE.store(index as u8, std::sync::atomic::Ordering::Relaxed);
+    #[cfg(test)]
+    MENU_SCALE_LOCAL.with(|local| local.set(Some(scale)));
+    #[cfg(not(test))]
+    {
+        let index = crate::config::MenuScale::MENU_ORDER
+            .iter()
+            .position(|s| *s == scale)
+            .unwrap_or(0);
+        MENU_SCALE.store(index as u8, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 pub fn menu_scale() -> crate::config::MenuScale {
+    #[cfg(test)]
+    if let Some(mode) = MENU_SCALE_LOCAL.with(std::cell::Cell::get) {
+        return mode;
+    }
     let index = usize::from(MENU_SCALE.load(std::sync::atomic::Ordering::Relaxed));
     crate::config::MenuScale::MENU_ORDER
         .get(index)

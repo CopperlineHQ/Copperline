@@ -1781,6 +1781,7 @@ pub struct App {
     /// opens, so a machine run from a loaded file can be saved back to it
     /// after it has been running a while.
     config_file: Option<PathBuf>,
+    recent_configs: app_launcher::RecentConfigs,
     /// Per-drive disk-swap playlists: the ordered image paths the user can
     /// cycle through for each drive with the disk-swap shortcut. Lets a
     /// multi-disk demo run on a single drive.
@@ -1986,9 +1987,8 @@ pub struct App {
     /// analyzer panes live in separate tool-window state so they can be
     /// open at the same time.
     ui: UiState,
-    /// A submenu the pointer is resting on, waiting out the dwell before
-    /// it opens: `(depth, row, since)`. Hovering elsewhere disarms it.
-    menu_hover_arm: Option<(usize, usize, Instant)>,
+    /// Pointer dwell or movement towards a submenu. A click or key takes priority.
+    menu_hover: Option<app_menus::MenuHover>,
     /// When the About panel opened, driving its entrance animation, and
     /// when its animation last asked for a frame.
     about_opened_at: Instant,
@@ -3555,6 +3555,7 @@ impl App {
             pending_pick: None,
             picked_dirs: Default::default(),
             config_file: None,
+            recent_configs: Default::default(),
             disk_playlists,
             disk_write_protected,
             disk_playlist_index: [0; 4],
@@ -3630,7 +3631,7 @@ impl App {
             run_ahead_frames,
             runahead_machine_block,
             ui: UiState::default(),
-            menu_hover_arm: None,
+            menu_hover: None,
             about_opened_at: Instant::now(),
             about_redraw_at: Instant::now(),
             about_machine_lines,
@@ -5975,7 +5976,7 @@ impl ApplicationHandler for App {
                 }
                 // The pointer moves the same cursor the keys do, so hovering
                 // a row lights it and Return would take it.
-                if self.follow_menu_hover() {
+                if pos != previous_cursor_pos && self.follow_menu_hover() {
                     self.request_redraw();
                 }
                 let layout = bar_layout(&self.media_bar());
@@ -6018,7 +6019,7 @@ impl ApplicationHandler for App {
                 self.track_light_pen_pointer(None);
                 self.volume_dragging = false;
                 self.analyzer_dragging = false;
-                self.menu_hover_arm = None;
+                self.menu_hover = None;
                 let layout = bar_layout(&self.media_bar());
                 if bar_hover_changed(&layout, previous_cursor_pos, self.cursor_pos)
                     || self.main_ui_hover_changed(previous_cursor_pos, self.cursor_pos)
@@ -7454,7 +7455,9 @@ impl ApplicationHandler for App {
         // Resample the performance overlay after the step so its revision
         // is current when the redraw decision below is taken.
         self.update_perf_overlay(running);
-        self.poll_menu_hover_arm();
+        if self.menu_hover.is_some() {
+            self.poll_menu_hover(Instant::now());
+        }
         // The About panel's entrance and wave play on the clock; keep
         // the frames coming while it is up.
         if matches!(self.ui.panel, Some(Panel::About))
@@ -8189,6 +8192,9 @@ impl App {
                 let path = self.menu_path_to(depth);
                 self.ui.menu_nav.open_path(path, Some(row));
                 self.activate_menu_row(event_loop);
+                if self.ui.menu_nav.open_at(depth) == Some(row) {
+                    self.track_menu_parent(depth);
+                }
             }
             UiControl::RemapSet(set) => self.input_map_select_mapping(set),
             UiControl::RemapBind(index) => self.input_map_arm_capture(index),
@@ -8870,7 +8876,17 @@ impl App {
             }
             UiControl::LauncherBrowse(field) => self.launcher_browse(field),
             UiControl::LauncherZorroAdd => self.launcher_add_zorro(),
-            UiControl::LauncherLoad => self.launcher_load(),
+            UiControl::LauncherLoad => self.launcher_toggle_load_dialog(),
+            UiControl::LauncherBrowseConfig => self.launcher_load(),
+            UiControl::LauncherRecentConfig(index) => self.launcher_load_recent(index),
+            UiControl::LauncherKeepDf0 => {
+                if let Some(load) = self
+                    .launcher_state_mut()
+                    .and_then(|s| s.load_dialog.as_mut())
+                {
+                    load.keep_df0 = !load.keep_df0;
+                }
+            }
             UiControl::LauncherSave => self.launcher_toggle_save_dialog(),
             UiControl::LauncherSaveCurrent => self.launcher_save_current(),
             UiControl::LauncherSaveAs => self.launcher_save(),
@@ -8881,6 +8897,7 @@ impl App {
             // Whichever is up. Only one ever is: opening the confirm puts
             // the Save dialog away rather than stacking on it.
             UiControl::LauncherDialogClose => {
+                self.launcher_close_load_dialog();
                 self.launcher_close_confirm();
                 self.launcher_close_save_dialog();
             }

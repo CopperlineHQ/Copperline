@@ -1435,6 +1435,38 @@ pub mod layout {
             (self.x, self.y + n * self.row_h, self.w, self.row_h)
         }
 
+        /// A shared bevel is fine, but opening over the parent's controls
+        /// changes what a click means without the pointer having moved.
+        pub fn beside(&self, parent: &Self) -> bool {
+            let overlap = (self.x + self.w)
+                .min(parent.x + parent.w)
+                .saturating_sub(self.x.max(parent.x));
+            overlap <= MENU_COL_OVERLAP * (self.row_h / MENU_ROW_H)
+        }
+
+        /// Project the movement from the open parent row to our near
+        /// edge. Stay inside the triangle between the origin and the two
+        /// corners, allowing for one pixel of rounding at the edge.
+        pub fn approaching(&self, from: (i32, i32), to: (i32, i32)) -> bool {
+            let left = self.x as i32;
+            let right = (self.x + self.w) as i32;
+            let (distance, progress) = if from.0 < left {
+                (left - from.0, to.0 - from.0)
+            } else if from.0 >= right {
+                (from.0 - right + 1, from.0 - to.0)
+            } else {
+                return false;
+            };
+            // A one-pixel wobble while walking the parent is not a turn.
+            if progress < 2 || progress > distance {
+                return false;
+            }
+            let top = self.y as i32 - 1;
+            let bottom = (self.y + self.h) as i32;
+            let rise = (to.1 - from.1) * distance;
+            (top - from.1) * progress <= rise && rise <= (bottom - from.1) * progress
+        }
+
         /// Which drawn row, if any, contains `(px, py)`.
         pub fn row_at(&self, px: usize, py: usize) -> Option<usize> {
             if px < self.x || px >= self.x + self.w || py < self.y {
@@ -1933,6 +1965,35 @@ mod tests {
 
         let load = find(save.children().expect("children"), "Quick Load").expect("quick load");
         assert_eq!(load.children().expect("slots")[0].label, "Quick Load");
+    }
+
+    #[test]
+    fn video_submenu_only_fits_beside_the_parent_at_normal_size() {
+        let none: [String; 0] = [];
+        let rows = build(&state(&none, &none, &none, &none, &empty_slots()));
+        let video = rows
+            .iter()
+            .position(|r| r.label == "Video Settings")
+            .unwrap();
+        let levels = [rows.as_slice(), rows[video].children().unwrap()];
+        let anchor = crate::video::ui::MENU_BUTTON_X + crate::video::ui::MENU_BUTTON_W;
+        for px in [1, 2] {
+            let cols = layout::columns(&levels, &[Some(video)], anchor, 537, px);
+            assert_eq!(cols[1].beside(&cols[0]), px == 1);
+        }
+        // The same target can open either way depending on the space available.
+        for right in [false, true] {
+            let anchor = if right { 300 } else { anchor };
+            let cols = layout::columns(&levels, &[Some(video)], anchor, 537, 1);
+            let from = (anchor as i32 - 50, cols[1].y as i32);
+            let sign = if right { 1 } else { -1 };
+            let to = (from.0 + sign * 15, from.1 + 14);
+            assert!(cols[1].approaching(from, to));
+            assert!(!cols[1].approaching(to, from));
+            assert!(!cols[1].approaching(from, (from.0 + sign, from.1 + 14)));
+            assert!(!cols[1].approaching(from, (to.0, from.1 - 14)));
+            assert!(!cols[1].approaching(from, (from.0 + sign * 2, from.1 + 30)));
+        }
     }
 
     /// The menu scale multiplies every length, so the whole thing grows

@@ -4097,6 +4097,15 @@ struct RomNote {
     cells: (String, String, String),
 }
 
+/// The choices shown by Load. The disk belongs to the live machine,
+/// independent of the configuration being edited.
+#[derive(Debug, Clone, Default)]
+pub struct LoadDialog {
+    pub recent: Vec<PathBuf>,
+    pub df0: Option<PathBuf>,
+    pub keep_df0: bool,
+}
+
 /// The full interactive state of the open configuration panel.
 #[derive(Debug, Clone)]
 pub struct LauncherState {
@@ -4105,6 +4114,7 @@ pub struct LauncherState {
     /// default. One flag, because it holds nothing -- four buttons and a
     /// close gadget, and every click either picks one or puts it away.
     pub save_dialog: bool,
+    pub load_dialog: Option<LoadDialog>,
     /// The file Save writes to, which the dialog names: the configuration
     /// last loaded or saved on this screen this session. `None` until
     /// there is one, and Save then asks where, as Save As does. A copy of
@@ -5395,6 +5405,7 @@ impl LauncherState {
         setup.adopt_whdload_defaults();
         let mut state = Self {
             save_dialog: false,
+            load_dialog: None,
             config_file: None,
             confirm_reset: false,
             #[cfg(feature = "game-library")]

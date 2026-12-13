@@ -751,6 +751,13 @@ impl FloppyController {
             .is_some_and(|drive| drive.image.is_some())
     }
 
+    /// Only a file-backed disk can be reopened on another machine.
+    #[cfg(feature = "frontend")]
+    pub(crate) fn inserted_disk_path(&self, drive_idx: usize) -> Option<&Path> {
+        let image = self.drives.get(drive_idx)?.image.as_ref()?;
+        (image.backing == FloppyImageBacking::File).then_some(&image.path)
+    }
+
     /// File name of the inserted image, for UI labels. Read from the image
     /// itself rather than any host-side playlist, so CLI and config-embedded
     /// inserts are covered too.

@@ -431,8 +431,16 @@ or off is ticked in place. Categories with nothing to offer are not shown
 at all: the serial port unless it is in MIDI mode, the parallel port
 unless a sampler is on it, and the PCMCIA slot on machines without one.
 
-Point at a category and it opens; point at one of its rows and that row is
-where the keyboard is. The cursor keys walk the same path -- up and down
+Click a category to open it immediately. If its list fits beside the
+parent menu, resting the pointer on the category for half a second also
+opens it. A list that would cover the parent menu waits for a click. This
+is especially useful at 2x, where the new list could otherwise change
+what is under the pointer. Moving diagonally towards an open list gives
+you a quarter of a second to cross neighbouring rows without closing it.
+Moving up or down the parent menu changes the highlight immediately.
+
+Point at a row to move the keyboard cursor there. The cursor keys walk
+the same path -- up and down
 within a list, right into a category, left back out -- and Return picks the
 row under the cursor. `Esc` steps back one level, and closes the menu from
 the top.
@@ -1160,8 +1168,9 @@ The layout is:
   device with no `bootpri` stays at 0.
   See [](configuration.md) for how the priority ranks against Kickstart's
   DF0: boot node at 5.
-- **Action bar** (bottom). **Load...** reads a `.toml` config through a file
-  dialog. **Save...** opens a small dialog of four buttons, each described
+- **Action bar** (bottom). **Load...** opens a recent configuration or
+  lets you browse for a `.toml` file. See [Loading a configuration](#launcher-load).
+  **Save...** opens a small dialog of four buttons, each described
   in the dialog as the pointer moves over it: **Save** writes the
   configuration back over the file last loaded with **Load...** or saved
   with **Save As** this session, without asking -- the dialog names that
@@ -1172,7 +1181,7 @@ The layout is:
   the settings that differ from the chosen profile's defaults, so it reads
   like the example configs), opening in the folder of the file **Save**
   would write and suggesting its name, else where the last configuration
-  dialog was answered, else the `[paths] configs` folder; **Load...** opens
+  dialog was answered, else the `[paths] configs` folder. **Browse...** opens
   in the same place. **Save default** saves the running configuration as the one Copperline
   starts with, including settings changed from the menu during the session:
   this screen opens showing it, and a run with no `--config`
@@ -1201,6 +1210,40 @@ Saved files use the same schema as a hand-written `copperline.toml`
 interchangeable: configure a machine and save it, or load an existing config to
 tweak it. **Run** builds the machine in place, so the configuration screen and a
 direct `--config` launch produce an identical machine.
+
+(launcher-load)=
+### Loading a configuration
+
+Choose **Load...** to pick one of the last six files loaded or saved by
+the launcher, most recent first, or **Browse...** to open another file.
+Copperline keeps the list in `recent-configs.json` in its host-data
+directory. It hides missing files, so a configuration on a removable drive
+can reappear when you reconnect it, as long as it is still among the last
+six. With no recent files available and no floppy to keep, **Load...**
+goes straight to the file picker.
+
+```{figure} ../images/ui-preview-launcher-load-menu.png
+:alt: Load configuration dialog with three recent files, Keep current DF0 and Browse
+:width: 75%
+
+Tick **Keep current DF0** before picking a file to try the mounted disk
+on another machine.
+```
+
+**Keep current DF0** is available when DF0 holds a file-backed disk image
+and all paths in the playlist can be stored as UTF-8. It starts off
+unticked each time. Ticking it replaces the incoming DF0
+playlist with the current one, starting at the disk in the drive and
+keeping the swap order. It also clears a WHDLoad game in the loaded setup,
+just as naming a floppy on the command line does. The disk stays protected
+if either the current disk or the loaded configuration requests write
+protection. A configuration with a disabled, absent or physical DF0
+cannot take the image. Copperline reports the problem and leaves the
+running machine in place.
+
+**Run** boots the new machine. A file with `[emulation] auto_launch = true`
+boots as soon as you pick it. Loading leaves the file on disk unchanged.
+**Save** writes the edited setup, including any kept disk, back to that file.
 
 (create-image)=
 ### Create Image
