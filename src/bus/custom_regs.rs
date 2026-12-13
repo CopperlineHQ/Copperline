@@ -895,22 +895,30 @@ impl Bus {
                 false
             }
             0x060 => {
-                self.finish_pending_blitter();
+                if self.blitter.pending_uses_modulo(BLTCON0_USE_C) {
+                    self.finish_pending_blitter();
+                }
                 self.blitter.bltcmod = (val & 0xFFFE) as i16;
                 false
             }
             0x062 => {
-                self.finish_pending_blitter();
+                if self.blitter.pending_uses_modulo(BLTCON0_USE_B) {
+                    self.finish_pending_blitter();
+                }
                 self.blitter.bltbmod = (val & 0xFFFE) as i16;
                 false
             }
             0x064 => {
-                self.finish_pending_blitter();
+                if self.blitter.pending_uses_modulo(BLTCON0_USE_A) {
+                    self.finish_pending_blitter();
+                }
                 self.blitter.bltamod = (val & 0xFFFE) as i16;
                 false
             }
             0x066 => {
-                self.finish_pending_blitter();
+                if self.blitter.pending_uses_modulo(BLTCON0_USE_D) {
+                    self.finish_pending_blitter();
+                }
                 self.blitter.bltdmod = (val & 0xFFFE) as i16;
                 false
             }

@@ -14,6 +14,10 @@ for the earlier release notes.
   This fixes a Guru Meditation after the first "Press button" prompt in
   Dual Crew's *Megademo*, where the loader read the boot block instead
   of the first part ([#1125](https://github.com/CopperlineHQ/Copperline/issues/1125)).
+- Preparing an unused blitter channel's modulo no longer finishes a
+  screen clear early. This fixes flashing horizontal gaps in the rotating
+  3D objects in Cryptoburners' *Third Dimension*
+  ([#1140](https://github.com/CopperlineHQ/Copperline/issues/1140)).
 - On Wayland, the launcher, emulator, Video Toaster monitors and Flyer
   converter now use the installed Copperline desktop entry for their
   taskbar icon ([#1126](https://github.com/CopperlineHQ/Copperline/issues/1126)).

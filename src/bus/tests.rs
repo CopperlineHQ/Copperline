@@ -13672,18 +13672,74 @@ fn busy_blitter_register_writes_finish_current_blit_before_latching_next_state()
     assert_busy_blitter_register_write_drains_current_blit(0x056, 0x0090, |bus| {
         assert_eq!(bus.blitter.bltdpt, 0x0090);
     });
-    assert_busy_blitter_register_write_drains_current_blit(0x060, 0x0012, |bus| {
-        assert_eq!(bus.blitter.bltcmod, 0x0012);
-    });
-    assert_busy_blitter_register_write_drains_current_blit(0x062, 0x0022, |bus| {
-        assert_eq!(bus.blitter.bltbmod, 0x0022);
-    });
     assert_busy_blitter_register_write_drains_current_blit(0x064, 0x0032, |bus| {
         assert_eq!(bus.blitter.bltamod, 0x0032);
     });
     assert_busy_blitter_register_write_drains_current_blit(0x066, 0x0042, |bus| {
         assert_eq!(bus.blitter.bltdmod, 0x0042);
     });
+}
+
+#[test]
+fn unused_modulo_writes_preserve_scheduled_clear_and_next_blit_stride() {
+    let mut bus = empty_bus();
+    bus.agnus.dmacon = DMACON_DMAEN | DMACON_BLTEN;
+    bus.agnus.hpos = 0x20;
+    bus.blitter.bltcon0 = BLTCON0_USE_D;
+    bus.blitter.bltdpt = 0x1000;
+    bus.mem.chip_ram[0x1000..0x1020].fill(0xFF);
+    assert!(!bus.custom_write(0x058, 2, (2 << 6) | 8));
+    bus.advance_chipset(10);
+    assert_eq!(&bus.mem.chip_ram[0x1000..0x1002], &[0, 0]);
+
+    // Prepare the next blit while the display can still fetch the uncleared tail.
+    let remaining = bus.next_blitter_completion_cck();
+    assert!(!bus.custom_write(0x060, 2, 0x0005));
+    assert!(!bus.custom_write(0x062, 2, 0xFFFD));
+    assert!(!bus.custom_write(0x064, 2, 0x0012));
+    assert_eq!(bus.next_blitter_completion_cck(), remaining);
+    assert_ne!(bus.custom_read(0x002, 2) & (1 << 14), 0);
+    assert_eq!(bus.paula.intreq & INT_BLIT, 0);
+    assert_eq!(&bus.mem.chip_ram[0x101E..0x1020], &[0xFF, 0xFF]);
+    bus.advance_chipset(48);
+    assert_eq!(&bus.mem.chip_ram[0x1000..0x1020], &[0; 32]);
+    assert_ne!(bus.paula.intreq & INT_BLIT, 0);
+    assert_eq!(bus.blitter.bltamod, 0x12);
+    assert_eq!(bus.blitter.bltbmod, -4);
+
+    // Two single-word rows, with the four-byte C modulo programmed above.
+    write_chip_word(&mut bus, 0x2000, 0x1234);
+    write_chip_word(&mut bus, 0x2006, 0xABCD);
+    bus.blitter.bltcpt = 0x2000;
+    bus.blitter.bltdpt = 0x1000;
+    bus.blitter.bltcon0 = BLTCON0_USE_C | BLTCON0_USE_D | 0xAA;
+    assert!(!bus.custom_write(0x058, 2, (2 << 6) | 1));
+    bus.advance_chipset(32);
+    assert_eq!(&bus.mem.chip_ram[0x1000..0x1004], &[0x12, 0x34, 0xAB, 0xCD]);
+}
+
+#[test]
+fn modulo_writes_follow_the_scheduled_blit_mode() {
+    let mut bus = bus_with_pending_two_word_a_to_d_blit();
+    assert!(!bus.custom_write(0x042, 2, BLTCON1_LINE as u64));
+    assert!(!bus.custom_write(0x060, 2, 0x0012));
+    assert!(!bus.custom_write(0x062, 2, 0x0022));
+    assert!(bus.blitter.bbusy);
+    bus.advance_chipset(12);
+    assert_eq!(&bus.mem.chip_ram[0x20..0x24], &[0x11, 0x11, 0x22, 0x22]);
+    assert_eq!(bus.blitter.bltcmod, 0x12);
+    assert_eq!(bus.blitter.bltbmod, 0x22);
+
+    // A line steps D through C and uses BMOD even with B DMA disabled.
+    bus.blitter.bltcon0 = BLTCON0_USE_A | BLTCON0_USE_C | 0xFA;
+    bus.blitter.bltcpt = 0x1000;
+    bus.blitter.bltdpt = 0x1000;
+    assert!(!bus.custom_write(0x058, 2, (8 << 6) | 2));
+    assert!(!bus.custom_write(0x066, 2, 0x002C));
+    assert!(bus.blitter.bbusy);
+    assert!(!bus.custom_write(0x062, 2, 0));
+    assert!(!bus.blitter.busy);
+    assert_eq!(bus.blitter.bltdmod, 0x2C);
 }
 
 #[test]

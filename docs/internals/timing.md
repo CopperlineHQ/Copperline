@@ -843,7 +843,7 @@ classification of writes while BBUSY is set:
 | `BLTCON0L` (ECS) | Deferred | The minterm-only write drains the current blit before latching. |
 | `BLTAFWM`, `BLTALWM` | Deferred | First/last-word masks captured by the scheduled state at BLTSIZE. |
 | `BLT[ABCD]PTH/PTL` | Deferred | Pointer writes do not retarget the already-scheduled transfer. |
-| `BLT[ABCD]MOD` | Deferred | Modulos captured at BLTSIZE. |
+| `BLT[ABCD]MOD` | Immediate if unused, otherwise deferred | The scheduled blit determines which modulos are in use. |
 | `BLTADAT` | Deferred | A USEA-off blit uses the value captured at BLTSIZE. A DMA loads each raw fetched word (before the FWM/LWM masks) into the register on its fetch slot, so a later USEA-off blit consumes the last fetched A word, not the last CPU-written one. |
 | `BLTBDAT` | Immediate, write-time shifter | The write runs the B barrel shifter with the BSH/DESC current at write time (unlike BLTADAT/BLTCDAT); USEB-off blits consume that latched hold word. Normal-mode completion resets the next write's old-word input; line completion preserves the raw B carry. B DMA also updates raw data and the hold. |
 | `BLTSIZE` | Deferred restart | A second start strobe drains the current blit first, then starts the replacement from the post-completion pointer state. |
@@ -854,6 +854,18 @@ No covered mid-operation write is modelled as ignored; less common writes
 are treated as deferred by draining first. Tests:
 `busy_bltcon0_write_disables_remaining_d_output_without_draining_blit`,
 `busy_bltsize_write_finishes_current_blit_then_starts_replacement`.
+
+In area mode only enabled channels add a modulo at the end of a row.
+Software can prepare BLTCMOD during a D-only clear or BLTBMOD and BLTCMOD
+during an A-to-D fill. Those writes leave BBUSY, the remaining DMA slots
+and the completion interrupt on their original schedule. Finishing the
+clear at the register write would erase rows before display DMA fetches
+them. The check uses the channels latched at BLTSIZE, even if software
+has since rewritten BLTCON0 or BLTCON1. In line mode A and B supply the
+error terms, C supplies the row stride and D follows C, so only BLTDMOD
+can be prepared this way. The tests
+`unused_modulo_writes_preserve_scheduled_clear_and_next_blit_stride` and
+`modulo_writes_follow_the_scheduled_blit_mode` cover both modes.
 
 A line blit steps ASH, SIGN and BSH inside the live BLTCON0/BLTCON1
 registers, and publishes that end state when BBUSY drops. A software write
