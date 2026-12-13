@@ -10369,6 +10369,57 @@ fn pending_sprite_control_rewrite_preserves_descriptor_data_origin() {
 }
 
 #[test]
+fn early_sprite_reposition_preserves_line_start_match() {
+    let mut bus = empty_bus();
+    let ptr = 0x0100;
+    let (pos, ctl) = sprite_control_words(0x2C, 0x120, 0x0080);
+    write_chip_word(&mut bus, ptr, pos);
+    write_chip_word(&mut bus, ptr + 2, ctl);
+    write_chip_word(&mut bus, ptr + 4, 0x1111);
+    write_chip_word(&mut bus, ptr + 6, 0x2222);
+    bus.agnus.dmacon = DMACON_DMAEN | DMACON_SPREN;
+    bus.display_dma_sprpt[0] = ptr as u32;
+    sprite_fetch_control_words_at_reset_line(&mut bus);
+
+    // The Copper supplies only horizontal coordinates on the very line
+    // that starts DMA. Both writes precede sprite 0's first slot at $15.
+    let (moved_pos, moved_ctl) = sprite_control_words(0, 0, 0x00A1);
+    bus.agnus.vpos = 0x2C;
+    bus.agnus.hpos = 8;
+    bus.write_custom_word_from(0x140, moved_pos, BeamWriteSource::Copper);
+    bus.agnus.hpos = 12;
+    bus.write_custom_word_from(0x142, moved_ctl, BeamWriteSource::Copper);
+    bus.advance_chipset(12);
+
+    let lines = bus.frame_captured_sprite_lines();
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0].hstart, 0x00A1);
+    assert_eq!((lines[0].data, lines[0].datb), (0x1111, 0x2222));
+    assert_eq!(bus.display_dma_sprpt[0], ptr as u32 + 8);
+}
+
+#[test]
+fn early_sprite_ctl_write_preserves_line_stop_match() {
+    let mut bus = empty_bus();
+    let ptr = 0x0100;
+    let (pos, ctl) = sprite_control_words(0x2C, 0x2D, 0x0080);
+    write_chip_word(&mut bus, ptr, pos);
+    write_chip_word(&mut bus, ptr + 2, ctl);
+    bus.agnus.dmacon = DMACON_DMAEN | DMACON_SPREN;
+    bus.display_dma_sprpt[0] = ptr as u32;
+    sprite_fetch_control_words_at_reset_line(&mut bus);
+    assert!(bus.captured_sprite_line_at(0, 0x2C).is_some());
+
+    // Moving VSTOP before the slots can prevent a control fetch, but
+    // the line-start comparison has already switched off data DMA.
+    bus.agnus.vpos = 0x2D;
+    bus.agnus.hpos = 8;
+    bus.write_custom_word_from(0x142, 0x3000, BeamWriteSource::Cpu);
+    assert!(bus.captured_sprite_line_at(0, 0x2D).is_none());
+    assert_eq!(bus.display_dma_sprpt[0], ptr as u32 + 8);
+}
+
+#[test]
 fn active_sprite_pos_write_retimes_hstart_without_clearing_dma_stream() {
     let mut bus = empty_bus();
     let sprite_ptr = 0x0100usize;

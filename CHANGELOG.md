@@ -19,6 +19,10 @@ for the earlier release notes.
 - Starting a blit now preserves the previous blit's pending interrupt.
   Crionics' *Total Destruction* now plays the rotating cube sequence
   and reaches the credits ([#1142](https://github.com/CopperlineHQ/Copperline/issues/1142)).
+- Sprites now start and stop on the correct scanline when the Copper or CPU
+  rewrites their position before the first DMA fetch. This restores the
+  sine scroller after the rain in The Silents' *Tropical Sunset*
+  ([#1146](https://github.com/CopperlineHQ/Copperline/issues/1146)).
 - Floppy drives now sample the head direction when the step pulse ends.
   This fixes a Guru Meditation after the first "Press button" prompt in
   Dual Crew's *Megademo*, where the loader read the boot block instead
