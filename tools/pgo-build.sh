@@ -175,17 +175,29 @@ echo "==> PGO 1/3: instrumented build ($target)"
 # would be merged in with this one's.
 rm -rf "$profraw_dir" "$merged"
 mkdir -p "$profraw_dir"
-cargo_build "-Cprofile-generate=$profraw_dir" \
-  --target-dir "$pgo_dir/instrumented" --bin copperline \
+instrument_args=(--target-dir "$pgo_dir/instrumented" --bin copperline)
+if [ "$target" = aarch64-pc-windows-msvc ]; then
+  # With link.exe even a fresh profile has an unreadable name table
+  # (#1123, rust-lang/rust#156675). Try Rust's bundled COFF linker for
+  # the instrumented executable only. The final build still uses MSVC.
+  echo "==> Linking the ARM64 training binary with rust-lld"
+  instrument_args+=(--config "target.$target.linker='rust-lld'")
+fi
+cargo_build "-Cprofile-generate=$profraw_dir" "${instrument_args[@]}" \
   ${shared_args[@]+"${shared_args[@]}"}
 
 echo "==> PGO 2/3: training"
-# %m names the file after the binary's signature and lets every run merge
-# into it under a lock, where the default pattern would leave one file of
-# tens of megabytes per run; the 8 spreads parallel runs over eight files
-# so they do not queue on one lock.
-LLVM_PROFILE_FILE="$profraw_dir/copperline-%8m.profraw" \
-  tools/pgo-train.sh "$pgo_dir/instrumented/$target/release/copperline$target_exe"
+train_bin="$pgo_dir/instrumented/$target/release/copperline$target_exe"
+if [ "$target" = aarch64-pc-windows-msvc ]; then
+  # On Windows ARM64 48 of 50 runs crashed with %8m (#1123). Avoid
+  # merging at process exit. Give each workload its own file and leave
+  # all merging to llvm-profdata below. Windows can reuse process IDs.
+  tools/pgo-train.sh "$train_bin" "$profraw_dir"
+else
+  # %8m lets runs merge under a lock into a pool of up to eight files,
+  # saving tens of megabytes per run.
+  LLVM_PROFILE_FILE="$profraw_dir/copperline-%8m.profraw" tools/pgo-train.sh "$train_bin"
+fi
 if ! ls "$profraw_dir"/*.profraw >/dev/null 2>&1; then
   echo "error: the training runs wrote no profile to $profraw_dir" >&2
   exit 1

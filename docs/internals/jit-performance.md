@@ -179,6 +179,17 @@ Every run renders its frames and mixes audio into a WAV file, so the
 renderer and the mixer are in the profile. A run that fails stops the
 build.
 
+On Windows ARM64 each workload writes its own `.profraw` file. In the
+[ARM64 diagnostic run](https://github.com/CopperlineHQ/Copperline/actions/runs/49018896646/job/150775518558)
+the second of two serial boots sharing a file crashed after writing its
+screenshot. All 50 workloads finished with separate files, but
+`llvm-profdata` rejected their symbol names. This matches
+[rust-lang/rust#156675](https://github.com/rust-lang/rust/issues/156675).
+The ARM64 experiment uses Rust's bundled `rust-lld` to lay out the
+instrumented executable's profiling sections. The final build keeps
+the default MSVC linker.
+Other targets share a pool of up to eight files to save disk space.
+
 The instrumented binary runs at about the speed of the machine it emulates
 (a plain release build is several times faster), which is what bounds the
 set: 50 runs that take about four minutes, four at a time, on the machine
