@@ -5,7 +5,7 @@
 
 use std::io::{ErrorKind, Read, Write};
 use std::os::fd::AsRawFd;
-use std::sync::{mpsc, Arc};
+use std::sync::{mpsc, Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -31,11 +31,12 @@ use sctk::reexports::client::protocol::wl_keyboard::{self, WlKeyboard};
 use sctk::reexports::client::protocol::wl_pointer::{self, WlPointer};
 use sctk::reexports::client::protocol::wl_seat::WlSeat;
 use sctk::reexports::client::protocol::wl_surface::WlSurface;
-use sctk::reexports::client::{Connection, Dispatch, Proxy, QueueHandle};
+use sctk::reexports::client::{Connection, Dispatch, Proxy, QueueHandle, WEnum};
 use sctk::registry::{ProvidesRegistryState, RegistryState};
 use sctk::seat::{Capability, SeatHandler, SeatState};
 use sctk::{delegate_data_device, delegate_registry, delegate_seat, registry_handlers};
 
+use super::super::key_labels::WaylandLayout;
 use super::uri_list::parse_uri_list;
 use super::DropEvent;
 
@@ -72,6 +73,7 @@ enum Command {
 pub(in crate::video::window) struct WaylandData {
     events: mpsc::Receiver<DropEvent>,
     commands: channel::Sender<Command>,
+    layout: Arc<Mutex<WaylandLayout>>,
     worker: Option<JoinHandle<()>>,
 }
 
@@ -140,9 +142,11 @@ impl WaylandData {
             };
         let (events_tx, events) = mpsc::channel();
         let (commands, commands_rx) = channel::channel();
+        let layout = Arc::new(Mutex::new(WaylandLayout::default()));
         let notify = Notify {
             tx: events_tx,
             wake,
+            layout: layout.clone(),
         };
         let worker = std::thread::Builder::new()
             .name("wayland-data".into())
@@ -153,8 +157,13 @@ impl WaylandData {
         Some(Self {
             events,
             commands,
+            layout,
             worker: Some(worker),
         })
+    }
+
+    pub(in crate::video::window) fn keyboard_layout(&self) -> WaylandLayout {
+        self.layout.lock().unwrap().clone()
     }
 
     /// The drag events queued since the last call, oldest first.
@@ -183,6 +192,7 @@ impl Drop for WaylandData {
 struct Notify {
     tx: mpsc::Sender<DropEvent>,
     wake: Box<dyn Fn() + Send>,
+    layout: Arc<Mutex<WaylandLayout>>,
 }
 
 impl Notify {
@@ -269,6 +279,7 @@ struct SeatDevice {
     seat: WlSeat,
     device: DataDevice,
     keyboard: Option<WlKeyboard>,
+    layout: WaylandLayout,
     pointer: Option<WlPointer>,
 }
 
@@ -312,6 +323,7 @@ impl State {
                 seat,
                 device,
                 keyboard: None,
+                layout: WaylandLayout::default(),
                 pointer: None,
             });
         }
@@ -766,9 +778,9 @@ impl SeatHandler for State {
     }
 }
 
-// The keyboard and pointer are bound only for their event serials:
-// wl_data_device.set_selection must name the serial of recent input that
-// this connection received. Key and pointer contents are winit's to handle.
+// wl_data_device.set_selection needs the serial of recent input. Keep the
+// active keyboard's layout for the mapping panel too; actual keystrokes
+// and pointer input remain winit's to handle.
 impl Dispatch<WlKeyboard, WlSeat> for State {
     fn event(
         state: &mut Self,
@@ -778,12 +790,28 @@ impl Dispatch<WlKeyboard, WlSeat> for State {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
+        if let wl_keyboard::Event::Key { serial, .. } = event {
+            state.last_input = Some((seat.clone(), serial));
+            return;
+        }
+        let Some(device) = state.devices.iter_mut().find(|d| &d.seat == seat) else {
+            return;
+        };
         match event {
-            wl_keyboard::Event::Enter { serial, .. } | wl_keyboard::Event::Key { serial, .. } => {
+            wl_keyboard::Event::Keymap { format, fd, size } => {
+                device.layout.keymap =
+                    matches!(format, WEnum::Value(wl_keyboard::KeymapFormat::XkbV1))
+                        .then(|| (Arc::new(fd.into()), size));
+            }
+            wl_keyboard::Event::Modifiers { group, .. } if group != device.layout.group => {
+                device.layout.group = group;
+            }
+            wl_keyboard::Event::Enter { serial, .. } => {
                 state.last_input = Some((seat.clone(), serial));
             }
-            _ => {}
+            _ => return,
         }
+        *state.notify.layout.lock().unwrap() = device.layout.clone();
     }
 }
 

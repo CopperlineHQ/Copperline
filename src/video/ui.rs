@@ -592,6 +592,8 @@ pub struct InputMapPanel {
     /// Working copy of the map. Edits here do not reach the live machine
     /// until Save.
     pub map: crate::keymap::KeyMap,
+    /// The names on the host keyboard. Amiga targets keep their rawkey names.
+    pub(crate) labels: crate::keymap::HostKeyLabels,
     /// Feedback line under the table.
     pub message: String,
 }
@@ -610,6 +612,7 @@ impl InputMapPanel {
             capturing: None,
             capturing_key: None,
             map,
+            labels: Default::default(),
             message: INPUT_MAP_CONTROLLER_HINT.to_string(),
         }
     }
@@ -648,11 +651,7 @@ impl InputMapPanel {
             }
             self.map.keyboard_mut().set(code, Some(key.rawkey));
             self.capturing_key = None;
-            self.message = format!(
-                "{} now types {}.",
-                crate::keymap::short_key_label(code),
-                key.label
-            );
+            self.message = format!("{} now types {}.", self.labels.label(code), key.label);
             return true;
         }
         let Some(control) = self.capturing else {
@@ -664,11 +663,7 @@ impl InputMapPanel {
         }
         self.map.bind(self.mapping, control, code);
         self.capturing = None;
-        self.message = format!(
-            "{} bound to {}.",
-            control.label(),
-            crate::keymap::short_key_label(code)
-        );
+        self.message = format!("{} bound to {}.", control.label(), self.labels.label(code));
         true
     }
 }
@@ -3539,7 +3534,9 @@ fn draw_input_map(
                 let key = &crate::keymap::AMIGA_KEYS[index];
                 (
                     key.label,
-                    panel.map.keyboard().binding_text(key.rawkey),
+                    panel
+                        .labels
+                        .binding_text(&panel.map.keyboard().host_keys_for(key.rawkey)),
                     panel.capturing_key == Some(index),
                 )
             })
@@ -3550,7 +3547,7 @@ fn draw_input_map(
             .map(|control| {
                 (
                     control.label(),
-                    mapping.binding_text(*control),
+                    panel.labels.binding_text(mapping.keys(*control)),
                     panel.capturing == Some(*control),
                 )
             })

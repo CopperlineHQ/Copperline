@@ -4266,9 +4266,9 @@ impl App {
     /// Open the Input Mapping panel on a working copy of the live map, so
     /// closing without saving changes nothing.
     fn open_input_mapping(&mut self) {
-        self.ui.panel = Some(Panel::InputMap(Box::new(ui::InputMapPanel::new(
-            self.keymap.clone(),
-        ))));
+        let mut panel = ui::InputMapPanel::new(self.keymap.clone());
+        panel.labels = self.input_map_labels().unwrap_or_default();
+        self.ui.panel = Some(Panel::InputMap(Box::new(panel)));
         self.request_redraw();
     }
 
@@ -4276,6 +4276,20 @@ impl App {
         match self.ui.panel.as_mut() {
             Some(Panel::InputMap(panel)) => Some(panel),
             _ => None,
+        }
+    }
+
+    // A layout can change with the panel open. winit also supplies the
+    // unshifted symbol on hosts where we cannot query the whole layout.
+    fn input_map_key_label(&mut self, code: KeyCode, event: &KeyEvent) {
+        use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
+        let Some(panel) = self.input_map_panel_mut().filter(|panel| panel.armed()) else {
+            return;
+        };
+        if let winit::keyboard::Key::Character(symbol) = event.key_without_modifiers() {
+            if let Ok(ch) = symbol.parse::<char>() {
+                panel.labels.set(code, ch);
+            }
         }
     }
 
@@ -5625,18 +5639,12 @@ impl ApplicationHandler for App {
             WindowEvent::CloseRequested => {
                 event_loop.exit();
             }
-            WindowEvent::KeyboardInput {
-                event:
-                    KeyEvent {
-                        state,
-                        physical_key: PhysicalKey::Code(code),
-                        repeat,
-                        text,
-                        ..
-                    },
-                ..
-            } => {
-                if self.should_drop_repeated_main_key(code, state, repeat) {
+            WindowEvent::KeyboardInput { event, .. } => {
+                let PhysicalKey::Code(code) = event.physical_key else {
+                    return;
+                };
+                let state = event.state;
+                if self.should_drop_repeated_main_key(code, state, event.repeat) {
                     return;
                 }
                 // An open menu takes the keyboard first: while it is up the
@@ -5897,8 +5905,11 @@ impl ApplicationHandler for App {
                     }
                     (other, state) => {
                         let pressed = state == ElementState::Pressed;
-                        if pressed && self.ui_handle_key(other, text.as_deref(), Some(event_loop)) {
-                            return;
+                        if pressed {
+                            self.input_map_key_label(other, &event);
+                            if self.ui_handle_key(other, event.text.as_deref(), Some(event_loop)) {
+                                return;
+                            }
                         }
                         // Open panels are modal: key presses must not leak
                         // into the emulated machine. Releases still pass so
@@ -8964,6 +8975,26 @@ mod egui_paint;
 mod gdb;
 mod host_input;
 mod kbdpanel;
+#[cfg(any(
+    target_os = "linux",
+    target_os = "dragonfly",
+    target_os = "freebsd",
+    target_os = "netbsd",
+    target_os = "openbsd"
+))]
+mod key_labels;
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "dragonfly",
+    target_os = "freebsd",
+    target_os = "netbsd",
+    target_os = "openbsd"
+)))]
+impl App {
+    fn input_map_labels(&self) -> Option<keymap::HostKeyLabels> {
+        None
+    }
+}
 #[cfg(target_os = "macos")]
 mod macos_about;
 #[cfg(target_os = "macos")]

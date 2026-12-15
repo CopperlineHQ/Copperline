@@ -1703,6 +1703,13 @@ an imaginary clock, and then an imaginary date.
 
 ## Input (`gamepad.rs`, window input paths)
 
+Input Mapping stores physical winit key codes. When the panel opens on
+Linux, `video/window/key_labels.rs` looks up unshifted symbols in the
+active XKB group. X11 supplies the symbols directly. On Wayland the
+existing data-device worker keeps the compositor's keymap file and group
+for the panel to read. Each capture can update the displayed name from
+winit's unmodified key. Only the panel uses these labels.
+
 Host keyboard events translate to Amiga raw codes and feed a 6500/1
 keyboard-MCU model (`chipset/keyboard.rs`) that clocks each event into
 CIA-A bit by bit over the emulated KCLK/KDAT lines: 60 us bit cells,

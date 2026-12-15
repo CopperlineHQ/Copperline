@@ -893,6 +893,7 @@ dependencies = [
  "windows-sys 0.101.0",
  "winit",
  "x11-dl",
+ "xkbcommon-dl",
  "zerocopy",
  "zeroize",
  "zip",

@@ -23,6 +23,9 @@ for the earlier release notes.
 
 ### Fixed
 
+- On Linux, **Input Mapping** now shows host keys in the active keyboard
+  layout. Pressing A on a French AZERTY keyboard shows A instead of Q.
+  Existing bindings and Amiga key codes are unchanged.
 - OCS and ECS now return all ones when the CPU reads a write-only
   custom register on an idle bus. This restores the moving stone letters
   in Magic's *The Dawn of Magic*

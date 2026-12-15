@@ -4973,6 +4973,51 @@ fn check_netplay_controls(internet: bool, player: usize) {
 }
 
 #[test]
+fn input_map_azerty_labels_leave_both_bindings_physical() {
+    use crate::keymap::{JoyControl, KeyMap, AMIGA_KEYS};
+    use winit::keyboard::KeyCode;
+
+    let mut panel = InputMapPanel::new(KeyMap::default());
+    panel.labels.set(KeyCode::KeyQ, 'a');
+    panel.labels.set(KeyCode::KeyW, 'z');
+    panel.labels.set(KeyCode::KeyA, 'q');
+    panel.labels.set(KeyCode::Semicolon, 'm');
+    let bindings = |panel: &InputMapPanel, control| {
+        panel
+            .labels
+            .binding_text(panel.map.mapping(0).keys(control))
+    };
+    // Defaults and existing assignments have their local names before
+    // capture. The physical A position is the French Q.
+    assert_eq!(bindings(&panel, JoyControl::Forward), "Q");
+    panel.capturing = Some(JoyControl::Up);
+    assert!(panel.capture_key(KeyCode::KeyQ));
+    assert_eq!(panel.message, "Up bound to A.");
+    assert_eq!(bindings(&panel, JoyControl::Up), "Up / A");
+    assert_eq!(panel.map.lookup(KeyCode::KeyQ), Some((0, JoyControl::Up)));
+    assert_eq!(
+        panel.map.lookup(KeyCode::KeyA),
+        Some((0, JoyControl::Forward))
+    );
+
+    panel.amiga_keys = true;
+    panel.capturing_key = AMIGA_KEYS.iter().position(|key| key.rawkey == 0x63);
+    assert!(panel.capture_key(KeyCode::KeyW));
+    assert_eq!(panel.message, "Z now types Ctrl.");
+    let keyboard = panel.map.keyboard();
+    assert_eq!(
+        panel.labels.binding_text(&keyboard.host_keys_for(0x63)),
+        "Z / LCtrl"
+    );
+    assert_eq!(keyboard.rawkey_for(KeyCode::KeyW), Some(0x63));
+    assert_eq!(keyboard.rawkey_for(KeyCode::KeyZ), Some(0x31));
+    assert_eq!(
+        panel.labels.binding_text(&keyboard.host_keys_for(0x29)),
+        "M"
+    );
+}
+
+#[test]
 fn input_map_amiga_keys_tab_hit_tests_only_live_controls() {
     use crate::keymap::{KeyMap, AMIGA_KEYS};
     let mut panel = InputMapPanel::new(KeyMap::default());

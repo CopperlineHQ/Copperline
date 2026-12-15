@@ -2031,6 +2031,14 @@ restores the built-in layouts, and **Save** writes the map and applies it to
 the running machine, letting go of any key held at that moment. Closing the
 panel without saving discards the edits.
 
+On Linux the panel reads your keyboard layout when it opens. The binding
+column and the confirmation after **Set** show the host key. For example,
+pressing **A** on a French AZERTY keyboard shows **A**, even though
+`keymap.toml` calls that position `KeyQ`. Keys the panel cannot display
+keep their physical names. The left column on **Amiga Keys** uses the
+US Amiga key names. For AZERTY typing in Workbench, select the French
+keyboard in **Prefs -> Input** on the Amiga.
+
 A control may hold several keys, and they OR together: fire ships bound to
 Right Ctrl, Right Alt, Left Ctrl and `C`, so compact keyboards without the
 right-hand modifiers still work, and releasing one alias while another is
