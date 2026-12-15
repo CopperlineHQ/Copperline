@@ -649,7 +649,7 @@ impl WebEmu {
         // like the desktop, so screen changes do not jump.
         let h_shift = self
             .presentation_latch
-            .presentation_h_shift(&base, self.overscan);
+            .frame_h_shift(self.emu.bus(), self.overscan);
         let placement = present_common::post_process_rendered_field(
             &mut self.fb,
             geometry,

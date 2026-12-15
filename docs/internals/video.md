@@ -1692,11 +1692,16 @@ framebuffer):
 - **Full-overscan horizontal recentring**: in `"full"` presentation, a standard
   (non-overscan) display is recentred because the framebuffer captures a deep
   slab of left overscan that would otherwise push the picture right of centre.
-  The decision keys off the bitplane data the display actually fetches (DDF),
-  not just the DIW window: a demo that opens DIW wide around a standard-width
-  picture (Virtual Dreams' "Absolute Inebriation") is still recentred, while a
-  display that genuinely fetches bitplane data into the overscan border is left
-  exactly as rendered.
+  The registers at frame wrap can describe either end of a split display.
+  For each captured DMA row, presentation replays window and mode writes
+  up to the first BPL1DAT load (the left canvas edge for untimed wide
+  fetches). It clips the fetched span, using the captured origin when
+  available and the actual word count, to the display window. A wide
+  window around a standard fetch still centres, as in Virtual Dreams'
+  "Absolute Inebriation". If any visible fetch reaches the horizontal
+  overscan, the entire field stays in beam position, including narrower
+  bands. With no captured rows, the frame-start registers supply the
+  window and fetch geometry.
 - **Tint**: `[display] tint` recolours the picture through a 256-entry
   luma-indexed table (`tint_lut` in `window/present.rs`) built by evaluating
   the web frontend's CSS filter chain on grey. The window applies it to the

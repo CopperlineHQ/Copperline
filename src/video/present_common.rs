@@ -805,7 +805,7 @@ impl CaptureFieldMap {
         let base = bus.frame_render_base();
         let mut latch = PresentationLatch::default();
         let h_shift = if hcenter_enabled() {
-            latch.presentation_h_shift(&base, overscan)
+            latch.frame_h_shift(bus, overscan)
         } else {
             0
         };
@@ -1168,8 +1168,22 @@ impl PresentationLatch {
         *self = Self::default();
     }
 
-    /// The horizontal recentring shift for one frame under `overscan`,
-    /// latching the decision of any frame that carries content.
+    /// Resolve full-overscan centring from all fetched bands of the field.
+    /// TV and Smart use a fixed raster origin and leave the latch alone.
+    pub fn frame_h_shift(&mut self, bus: &crate::bus::Bus, overscan: Overscan) -> usize {
+        if overscan != Overscan::Full {
+            return 0;
+        }
+        self.resolve_h_shift(bitplane::field_horizontal_content_class(
+            &bus.frame_render_base(),
+            bus.frame_render_events(),
+            bus.frame_captured_bitplane_rows(),
+            bus.frame_visible_start_vpos(),
+        ))
+    }
+
+    /// Horizontal recentring when only a register snapshot is available.
+    /// Use [`Self::frame_h_shift`] for a completed field.
     pub fn presentation_h_shift(
         &mut self,
         snapshot: &RenderRegisterSnapshot,
@@ -1181,18 +1195,17 @@ impl PresentationLatch {
             // copy pixels sideways here: a standard hi-res screen already
             // occupies the right edge of Copperline's 716-pixel cutout.
             Overscan::Tv | Overscan::Smart => 0,
-            Overscan::Full => match bitplane::horizontal_content_class(snapshot) {
-                bitplane::HorizontalContentClass::Standard { shift } => {
-                    self.h_shift = shift;
-                    shift
-                }
-                bitplane::HorizontalContentClass::Overscan => {
-                    self.h_shift = 0;
-                    0
-                }
-                bitplane::HorizontalContentClass::Neutral => self.h_shift,
-            },
+            Overscan::Full => self.resolve_h_shift(bitplane::horizontal_content_class(snapshot)),
         }
+    }
+
+    fn resolve_h_shift(&mut self, class: bitplane::HorizontalContentClass) -> usize {
+        self.h_shift = match class {
+            bitplane::HorizontalContentClass::Standard { shift } => shift,
+            bitplane::HorizontalContentClass::Overscan => 0,
+            bitplane::HorizontalContentClass::Neutral => self.h_shift,
+        };
+        self.h_shift
     }
 
     /// Resolve one frame's aperture classification into the crop to apply,

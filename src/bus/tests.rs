@@ -7029,6 +7029,48 @@ fn clipped_rows_land_pointer_write_between_fetch_slots_mid_row() {
 }
 
 #[test]
+fn full_overscan_keeps_a_wide_lower_band_in_place_across_copper_restarts() {
+    use crate::config::Overscan;
+    use crate::video::present_common::PresentationLatch;
+
+    // The previous list may have restarted before frame wrap. Both
+    // starting snapshots produce the same standard picture and wide
+    // lower band once the Copper reprograms the windows.
+    let mut latch = PresentationLatch::default();
+    for wide_at_wrap in [true, false] {
+        let mut bus = empty_bus();
+        bus.agnus.dmacon = DMACON_DMAEN | DMACON_BPLEN;
+        bus.denise.bplcon0 = 0x2200;
+        let standard = [0x2F81, 0x2BC1, 0x0038, 0x00D0];
+        let wide = [0x2F68, 0x2BD1, 0x0028, 0x00D8];
+        let initial = if wide_at_wrap { wide } else { standard };
+        bus.denise.diwstrt = initial[0];
+        bus.denise.diwstop = initial[1];
+        bus.denise.ddfstrt = initial[2];
+        bus.denise.ddfstop = initial[3];
+        bus.current_frame_render_base = bus.capture_render_snapshot();
+        for (line, values) in [(0, standard), (280, wide), (305, standard)] {
+            for (i, value) in values.into_iter().enumerate() {
+                write_at_beam(
+                    &mut bus,
+                    line,
+                    0x10 + i as u32 * 4,
+                    0x08E + i as u16 * 2,
+                    value,
+                );
+            }
+        }
+        advance_to_pal_beam(&mut bus, 310, 0);
+        assert!(bus
+            .frame_captured_bitplane_rows()
+            .iter()
+            .flatten()
+            .any(|row| row.words_per_row > 20));
+        assert_eq!(latch.frame_h_shift(&bus, Overscan::Full), 0);
+    }
+}
+
+#[test]
 fn clipped_rows_fetch_with_the_ddf_window_active_on_their_line() {
     // Line 27 runs DDF $58..$60, so the pointer reload at $4A lands ahead
     // of its two fetches. The rewrite to $38..$40 after that run governs

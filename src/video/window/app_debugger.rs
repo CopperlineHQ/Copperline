@@ -1201,7 +1201,7 @@ impl App {
             // Re-resolving the same frame through the latch is idempotent:
             // the same snapshot yields the same class and the same shift.
             self.presentation_latch
-                .presentation_h_shift(&self.emu.bus().frame_render_base(), self.overscan)
+                .frame_h_shift(self.emu.bus(), self.overscan)
         } else {
             0
         };
