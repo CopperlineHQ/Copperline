@@ -4263,11 +4263,16 @@ impl App {
         self.show_osd(osd);
     }
 
+    fn guest_keymap(&self) -> Option<crate::amigaos::keymap::Keymap> {
+        crate::amigaos::with_bus_memory(self.emu.bus(), crate::amigaos::keymap::Keymap::read)
+    }
+
     /// Open the Input Mapping panel on a working copy of the live map, so
     /// closing without saving changes nothing.
     fn open_input_mapping(&mut self) {
         let mut panel = ui::InputMapPanel::new(self.keymap.clone());
         panel.labels = self.input_map_labels().unwrap_or_default();
+        panel.guest = self.guest_keymap();
         self.ui.panel = Some(Panel::InputMap(Box::new(panel)));
         self.request_redraw();
     }
@@ -4279,18 +4284,22 @@ impl App {
         }
     }
 
-    // A layout can change with the panel open. winit also supplies the
-    // unshifted symbol on hosts where we cannot query the whole layout.
-    fn input_map_key_label(&mut self, code: KeyCode, event: &KeyEvent) {
+    // A panel normally takes the shortcut letter. Binding capture needs
+    // the physical key, plus its current label if the layout changed.
+    fn panel_key(&mut self, code: KeyCode, event: &KeyEvent) -> KeyCode {
         use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
+        if !self.ui.active() {
+            return code;
+        }
         let Some(panel) = self.input_map_panel_mut().filter(|panel| panel.armed()) else {
-            return;
+            return shortcut_key(event).unwrap_or(code);
         };
         if let winit::keyboard::Key::Character(symbol) = event.key_without_modifiers() {
             if let Ok(ch) = symbol.parse::<char>() {
                 panel.labels.set(code, ch);
             }
         }
+        code
     }
 
     fn input_map_select_mapping(&mut self, set: usize) {
@@ -4349,7 +4358,7 @@ impl App {
             panel.capturing_key = Some(index);
             panel.message = format!(
                 "Press the host key that should type {}... (Esc cancels)",
-                key.label
+                panel.amiga_label(key)
             );
         }
         self.request_redraw();
@@ -4375,7 +4384,7 @@ impl App {
             };
             panel.map.keyboard_mut().reset(key.rawkey);
             panel.disarm();
-            panel.message = format!("{} is back where it ships.", key.label);
+            panel.message = format!("{} is back where it ships.", panel.amiga_label(key));
         }
         self.request_redraw();
     }
@@ -5656,67 +5665,41 @@ impl ApplicationHandler for App {
                 {
                     return;
                 }
-                match (code, state) {
-                    (KeyCode::KeyQ, ElementState::Pressed)
-                        if host_shortcut_modifier_pressed(self.modifiers) =>
-                    {
-                        event_loop.exit()
-                    }
-                    (KeyCode::KeyS, ElementState::Pressed)
-                        if native_screenshot_shortcut_pressed(self.modifiers) =>
-                    {
+                let pressed = state == ElementState::Pressed;
+                let shortcut = if pressed && host_shortcut_modifier_pressed(self.modifiers) {
+                    shortcut_key(&event)
+                } else {
+                    None
+                };
+                match shortcut {
+                    Some(KeyCode::KeyQ) => event_loop.exit(),
+                    Some(KeyCode::KeyS) if native_screenshot_shortcut_pressed(self.modifiers) => {
                         self.take_native_screenshot()
                     }
-                    (KeyCode::KeyS, ElementState::Pressed)
-                        if host_shortcut_modifier_pressed(self.modifiers)
-                            && self.modifiers.shift_key() =>
-                    {
+                    Some(KeyCode::KeyS) if self.modifiers.shift_key() => {
                         if self.save_states_allowed() {
                             self.save_state_interactive()
                         }
                     }
-                    (KeyCode::KeyL, ElementState::Pressed)
-                        if host_shortcut_modifier_pressed(self.modifiers)
-                            && self.modifiers.shift_key() =>
-                    {
+                    Some(KeyCode::KeyL) if self.modifiers.shift_key() => {
                         if self.save_states_allowed() {
                             self.open_states_browser()
                         }
                     }
-                    (KeyCode::KeyS, ElementState::Pressed)
-                        if host_shortcut_modifier_pressed(self.modifiers) =>
-                    {
-                        self.take_screenshot()
-                    }
-                    (KeyCode::KeyD, ElementState::Pressed)
-                        if host_shortcut_modifier_pressed(self.modifiers) =>
-                    {
-                        self.cycle_disk()
-                    }
-                    (KeyCode::KeyG, ElementState::Pressed)
-                        if host_shortcut_modifier_pressed(self.modifiers)
-                            && self.modifiers.shift_key() =>
-                    {
-                        self.save_clip()
-                    }
-                    (KeyCode::KeyG, ElementState::Pressed)
-                        if host_shortcut_modifier_pressed(self.modifiers) =>
-                    {
+                    Some(KeyCode::KeyS) => self.take_screenshot(),
+                    Some(KeyCode::KeyD) => self.cycle_disk(),
+                    Some(KeyCode::KeyG) if self.modifiers.shift_key() => self.save_clip(),
+                    Some(KeyCode::KeyG) => {
                         // Capturing the mouse under an open menu/panel would
                         // hide the cursor the panel needs.
                         if !self.modal_ui_active() {
                             self.toggle_mouse_capture()
                         }
                     }
-                    (KeyCode::KeyE, ElementState::Pressed)
-                        if host_shortcut_modifier_pressed(self.modifiers) =>
-                    {
+                    Some(KeyCode::KeyE) => {
                         self.toggle_menu();
                     }
-                    (KeyCode::KeyB, ElementState::Pressed)
-                        if host_shortcut_modifier_pressed(self.modifiers)
-                            && self.modifiers.shift_key() =>
-                    {
+                    Some(KeyCode::KeyB) if self.modifiers.shift_key() => {
                         // The freezer cartridge's button: acts on the
                         // running machine, so not under a menu or panel,
                         // and never in a player build.
@@ -5724,63 +5707,45 @@ impl ApplicationHandler for App {
                             self.freeze_cartridge();
                         }
                     }
-                    (KeyCode::KeyB, ElementState::Pressed)
-                        if host_shortcut_modifier_pressed(self.modifiers) =>
-                    {
+                    Some(KeyCode::KeyB) => {
                         // A player build ships no debugging surface.
                         if !crate::video::player_profile() {
                             self.toggle_debugger();
                             self.ensure_tool_windows_for_open_panels(event_loop);
                         }
                     }
-                    (KeyCode::KeyK, ElementState::Pressed)
-                        if host_shortcut_modifier_pressed(self.modifiers) =>
-                    {
+                    Some(KeyCode::KeyK) => {
                         if !crate::video::player_profile() {
                             self.toggle_console();
                             self.ensure_tool_windows_for_open_panels(event_loop);
                         }
                     }
-                    (KeyCode::KeyJ, ElementState::Pressed)
-                        if host_shortcut_modifier_pressed(self.modifiers) =>
-                    {
+                    Some(KeyCode::KeyJ) => {
                         self.cycle_joystick_input_mode();
                         self.persist_settings();
                     }
-                    (KeyCode::KeyM, ElementState::Pressed)
-                        if host_shortcut_modifier_pressed(self.modifiers) =>
-                    {
+                    Some(KeyCode::KeyM) => {
                         self.toggle_bezel();
                         self.persist_settings();
                     }
-                    (KeyCode::KeyP, ElementState::Pressed)
-                        if host_shortcut_modifier_pressed(self.modifiers) =>
-                    {
+                    Some(KeyCode::KeyP) => {
                         if !crate::video::player_profile() {
                             self.toggle_perf_overlay();
                             self.persist_settings();
                         }
                     }
-                    (KeyCode::KeyF, ElementState::Pressed)
-                        if host_shortcut_modifier_pressed(self.modifiers)
-                            && self.modifiers.shift_key() =>
-                    {
+                    Some(KeyCode::KeyF) if self.modifiers.shift_key() => {
                         // The player has no status bar to bring back.
                         if !crate::video::player_profile() {
                             self.toggle_status_bar();
                             self.persist_settings();
                         }
                     }
-                    (KeyCode::KeyF, ElementState::Pressed)
-                        if host_shortcut_modifier_pressed(self.modifiers) =>
-                    {
+                    Some(KeyCode::KeyF) => {
                         self.toggle_fullscreen();
                         self.persist_settings();
                     }
-                    (KeyCode::KeyR, ElementState::Pressed)
-                        if host_shortcut_modifier_pressed(self.modifiers)
-                            && self.modifiers.shift_key() =>
-                    {
+                    Some(KeyCode::KeyR) if self.modifiers.shift_key() => {
                         // Input recordings are replay scripts, and the
                         // player has no way to play one back: a diagnostic
                         // surface, so off in shipped games. Screenshots
@@ -5790,42 +5755,21 @@ impl ApplicationHandler for App {
                             self.toggle_input_recording()
                         }
                     }
-                    (KeyCode::KeyR, ElementState::Pressed)
-                        if host_shortcut_modifier_pressed(self.modifiers) =>
-                    {
-                        self.toggle_recording()
-                    }
-                    (KeyCode::KeyV, ElementState::Pressed)
-                        if host_shortcut_modifier_pressed(self.modifiers)
-                            && self.modifiers.shift_key() =>
-                    {
-                        self.paste_as_keystrokes()
-                    }
-                    (KeyCode::KeyW, ElementState::Pressed)
-                        if host_shortcut_modifier_pressed(self.modifiers)
-                            && self.modifiers.shift_key() =>
-                    {
+                    Some(KeyCode::KeyR) => self.toggle_recording(),
+                    Some(KeyCode::KeyV) if self.modifiers.shift_key() => self.paste_as_keystrokes(),
+                    Some(KeyCode::KeyW) if self.modifiers.shift_key() => {
                         self.cycle_warp_speed();
                         self.persist_settings();
                     }
-                    (KeyCode::KeyZ, ElementState::Pressed)
-                        if host_shortcut_modifier_pressed(self.modifiers) =>
-                    {
+                    Some(KeyCode::KeyZ) => {
                         // Rewind acts on the running machine, so ignore it
                         // while a menu or panel has the foreground.
                         if !self.modal_ui_active() {
                             self.rewind_one_step()
                         }
                     }
-                    (KeyCode::KeyW, ElementState::Pressed)
-                        if host_shortcut_modifier_pressed(self.modifiers) =>
-                    {
-                        self.toggle_warp()
-                    }
-                    (KeyCode::KeyA, ElementState::Pressed)
-                        if host_shortcut_modifier_pressed(self.modifiers)
-                            && self.modifiers.shift_key() =>
-                    {
+                    Some(KeyCode::KeyW) => self.toggle_warp(),
+                    Some(KeyCode::KeyA) if self.modifiers.shift_key() => {
                         // Cycle the live audio output (Default -> devices ->
                         // Disabled), same as the menu's Audio Out item. Ignored
                         // while a menu/panel is open, so it acts only on the
@@ -5835,9 +5779,7 @@ impl ApplicationHandler for App {
                             self.persist_settings();
                         }
                     }
-                    (KeyCode::KeyA, ElementState::Pressed)
-                        if host_shortcut_modifier_pressed(self.modifiers) =>
-                    {
+                    Some(KeyCode::KeyA) => {
                         // Cycle Paula's analogue filter (auto -> on -> off),
                         // the counterpart to Cmd/Alt+Shift+A. Ignored while a
                         // menu or panel is open.
@@ -5850,11 +5792,7 @@ impl ApplicationHandler for App {
                     // alone saves, adding Shift loads. Matched on the
                     // physical key so the mapping holds on non-QWERTY
                     // layouts, and `0` is the tenth slot as it sits.
-                    (code, ElementState::Pressed)
-                        if host_shortcut_modifier_pressed(self.modifiers)
-                            && save_slot_for_key(code).is_some()
-                            && !self.modal_ui_active() =>
-                    {
+                    Some(code) if save_slot_for_key(code).is_some() && !self.modal_ui_active() => {
                         let slot = save_slot_for_key(code).expect("guarded above");
                         if self.save_states_allowed() {
                             if self.modifiers.shift_key() {
@@ -5864,50 +5802,38 @@ impl ApplicationHandler for App {
                             }
                         }
                     }
-                    (KeyCode::Equal, ElementState::Pressed)
-                        if host_shortcut_modifier_pressed(self.modifiers)
-                            && self.modifiers.shift_key() =>
-                    {
+                    Some(KeyCode::Equal) if self.modifiers.shift_key() => {
                         // Raise the sampler input gain (Shift+= is "+"). A no-op
                         // unless a sampler is attached; ignored under a menu/panel.
                         if !self.modal_ui_active() {
                             self.step_sampler_gain(true)
                         }
                     }
-                    (KeyCode::Minus, ElementState::Pressed)
-                        if host_shortcut_modifier_pressed(self.modifiers)
-                            && self.modifiers.shift_key() =>
-                    {
+                    Some(KeyCode::Minus) if self.modifiers.shift_key() => {
                         // Lower the sampler input gain (Shift+- is "_").
                         if !self.modal_ui_active() {
                             self.step_sampler_gain(false)
                         }
                     }
-                    (KeyCode::Period, ElementState::Pressed)
-                        if host_shortcut_modifier_pressed(self.modifiers)
-                            && self.modifiers.shift_key() =>
-                    {
+                    Some(KeyCode::Period) if self.modifiers.shift_key() => {
                         // Raise the host mouse sensitivity (Shift+. is ">").
                         if !self.modal_ui_active() {
                             self.step_mouse_sensitivity(true);
                             self.persist_settings();
                         }
                     }
-                    (KeyCode::Comma, ElementState::Pressed)
-                        if host_shortcut_modifier_pressed(self.modifiers)
-                            && self.modifiers.shift_key() =>
-                    {
+                    Some(KeyCode::Comma) if self.modifiers.shift_key() => {
                         // Lower the host mouse sensitivity (Shift+, is "<").
                         if !self.modal_ui_active() {
                             self.step_mouse_sensitivity(false);
                             self.persist_settings();
                         }
                     }
-                    (other, state) => {
-                        let pressed = state == ElementState::Pressed;
+                    _ => {
                         if pressed {
-                            self.input_map_key_label(other, &event);
-                            if self.ui_handle_key(other, event.text.as_deref(), Some(event_loop)) {
+                            let ui_code = self.panel_key(code, &event);
+                            if self.ui_handle_key(ui_code, event.text.as_deref(), Some(event_loop))
+                            {
                                 return;
                             }
                         }
@@ -5917,10 +5843,10 @@ impl ApplicationHandler for App {
                         if pressed && self.modal_ui_active() {
                             return;
                         }
-                        if self.handle_keyboard_joystick_key(other, pressed) {
+                        if self.handle_keyboard_joystick_key(code, pressed) {
                             return;
                         }
-                        self.handle_host_amiga_key(other, pressed);
+                        self.handle_host_amiga_key(code, pressed);
                     }
                 }
             }

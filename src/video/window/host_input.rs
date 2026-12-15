@@ -7,7 +7,58 @@
 
 use super::*;
 
-/// Hex digit for a key, for the debugger's address entry box.
+/// The key a host shortcut names. Use the unshifted letter even with
+/// Shift, Ctrl or Alt held. The guest and binding capture still need the
+/// original physical code for both press and release.
+pub(super) fn shortcut_key(event: &KeyEvent) -> Option<KeyCode> {
+    use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
+    let PhysicalKey::Code(code) = event.physical_key else {
+        return None;
+    };
+    let winit::keyboard::Key::Character(text) = event.key_without_modifiers() else {
+        return Some(code);
+    };
+    shortcut_code(code, &text)
+}
+
+fn shortcut_code(code: KeyCode, text: &str) -> Option<KeyCode> {
+    // The ten numbered slots and the Shift+punctuation pairs are physical.
+    // A letter can also be on a punctuation key (French M on Semicolon).
+    if save_slot_for_key(code).is_some() {
+        return Some(code);
+    }
+    let Ok(ch) = text.parse::<char>() else {
+        return Some(code);
+    };
+    if ch.is_ascii_alphabetic() {
+        let upper = ch.to_ascii_uppercase();
+        return keymap::remappable_keys().find(|&key| entry_char_for_key(key) == Some(upper));
+    }
+    // Do not dispatch Alt+M for the French comma key. Keep positional
+    // shortcuts available for layouts without Latin letters.
+    if ch.is_ascii_punctuation()
+        && entry_char_for_key(code).is_some_and(|c| c.is_ascii_alphabetic())
+    {
+        return None;
+    }
+    Some(code)
+}
+
+#[test]
+fn shortcut_letters_follow_the_layout_but_number_slots_stay_physical() {
+    use KeyCode::*;
+    assert_eq!(shortcut_code(KeyQ, "a"), Some(KeyA));
+    assert_eq!(shortcut_code(KeyA, "q"), Some(KeyQ));
+    assert_eq!(shortcut_code(KeyW, "z"), Some(KeyZ));
+    assert_eq!(shortcut_code(KeyZ, "W"), Some(KeyW));
+    assert_eq!(shortcut_code(Semicolon, "m"), Some(KeyM));
+    assert_eq!(shortcut_code(KeyM, ","), None);
+    assert_eq!(shortcut_code(Digit1, "&"), Some(Digit1));
+    assert_eq!(shortcut_code(Digit2, "\u{e9}"), Some(Digit2));
+    assert_eq!(shortcut_code(KeyQ, "q"), Some(KeyQ));
+    assert_eq!(shortcut_code(KeyQ, "\u{439}"), Some(KeyQ));
+}
+
 /// Map a key to the character it types into the debugger entry box: digits, all
 /// letters (for register names and the EQ/NE/.../AND/IGN condition mnemonics and
 /// M<hex> memory operands), and Space. `push_entry_char` filters and uppercases.

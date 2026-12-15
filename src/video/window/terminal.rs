@@ -364,7 +364,7 @@ impl App {
                     s.notify(format!("pasted {queued} keys; the paste was cut short"));
                 } else if !skipped.is_empty() {
                     s.notify(format!(
-                        "pasted {queued} keys; {} characters have no US Amiga key",
+                        "pasted {queued} keys; {} characters have no Amiga key",
                         skipped.len()
                     ));
                 }

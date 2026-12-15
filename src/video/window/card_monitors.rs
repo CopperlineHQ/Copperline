@@ -40,7 +40,7 @@ use winit::{
     dpi::{LogicalPosition, LogicalSize, PhysicalPosition},
     event::{ElementState, MouseButton, WindowEvent},
     event_loop::ActiveEventLoop,
-    keyboard::{KeyCode, PhysicalKey},
+    keyboard::KeyCode,
     window::{Window, WindowId},
 };
 
@@ -1624,7 +1624,7 @@ impl CardMonitors {
             WindowEvent::KeyboardInput { event, .. }
                 if event.state == ElementState::Pressed
                     && !event.repeat
-                    && event.physical_key == PhysicalKey::Code(KeyCode::KeyR)
+                    && super::shortcut_key(event) == Some(KeyCode::KeyR)
                     && w.is_program() =>
             {
                 return Some(toggle_recording(w));

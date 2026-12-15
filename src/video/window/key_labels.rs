@@ -46,10 +46,16 @@ impl App {
 fn xkb_labels(mut keysym: impl FnMut(u32) -> Option<u32>) -> HostKeyLabels {
     let mut labels = HostKeyLabels::default();
     for code in crate::keymap::remappable_keys() {
-        // XKB keycodes start at 8. Printable ASCII keysyms have their
+        // XKB keycodes start at 8. Printable Latin-1 keysyms have their
         // character's value; named keys keep their physical labels.
         let sym = code.to_scancode().and_then(|scan| keysym(scan + 8));
-        if let Some(ch) = sym.and_then(char::from_u32) {
+        let ch = match sym {
+            Some(xkb::keysyms::dead_circumflex) => Some('^'),
+            Some(xkb::keysyms::dead_grave) => Some('`'),
+            Some(xkb::keysyms::dead_tilde) => Some('~'),
+            _ => sym.and_then(char::from_u32),
+        };
+        if let Some(ch) = ch {
             labels.set(code, ch);
         }
     }
@@ -113,6 +119,7 @@ mod tests {
     fn xkb_labels_use_the_host_position_and_keep_non_printing_names() {
         let labels = xkb_labels(|key| {
             Some(match key {
+                34 => return Some(xkb::keysyms::dead_circumflex),
                 24 => 'a',
                 25 => 'z',
                 38 => 'q',
@@ -129,9 +136,10 @@ mod tests {
             "A / Z / Q / W"
         );
         assert_eq!(labels.binding_text(&[Semicolon, KeyM]), "M / ,");
+        assert_eq!(labels.label(BracketLeft), "^");
         assert_eq!(
             labels.binding_text(&[Digit2, Numpad1, ShiftLeft]),
-            "2 / KP1 / LShift"
+            "e acute / KP1 / LShift"
         );
     }
 }

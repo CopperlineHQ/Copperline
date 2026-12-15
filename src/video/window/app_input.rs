@@ -930,9 +930,12 @@ impl App {
     /// from now, through the same scheduled-key queue `--type-after` and
     /// `--press-after` use (so it is recorded, journaled, and paced on
     /// emulated time like any scripted key). Returns how many keys were
-    /// queued and the characters the US keymap could not type.
+    /// queued and the characters the guest keymap could not type.
     pub(super) fn type_text(&mut self, text: &str, delay_ms: u32) -> (usize, Vec<char>) {
-        let (keys, untypable) = crate::typing::keystrokes_for_text(text);
+        let (keys, untypable) = match self.guest_keymap() {
+            Some(map) => crate::typing::keystrokes_with(text, |ch| map.stroke(ch)),
+            None => crate::typing::keystrokes_for_text(text),
+        };
         let base = self.emu.bus().emulated_seconds() + f64::from(delay_ms) / 1000.0;
         for key in &keys {
             let press_at = base + f64::from(key.offset_ms) / 1000.0;

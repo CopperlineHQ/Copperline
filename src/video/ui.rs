@@ -592,8 +592,9 @@ pub struct InputMapPanel {
     /// Working copy of the map. Edits here do not reach the live machine
     /// until Save.
     pub map: crate::keymap::KeyMap,
-    /// The names on the host keyboard. Amiga targets keep their rawkey names.
+    /// Names on the host keyboard and the guest's current AmigaOS keymap.
     pub(crate) labels: crate::keymap::HostKeyLabels,
+    pub(crate) guest: Option<crate::amigaos::keymap::Keymap>,
     /// Feedback line under the table.
     pub message: String,
 }
@@ -613,7 +614,28 @@ impl InputMapPanel {
             capturing_key: None,
             map,
             labels: Default::default(),
+            guest: None,
             message: INPUT_MAP_CONTROLLER_HINT.to_string(),
+        }
+    }
+
+    pub(crate) fn amiga_label(&self, key: &crate::keymap::AmigaKey) -> String {
+        let Some(map) = &self.guest else {
+            return key.label.to_string();
+        };
+        if map.is_dead(key.rawkey) {
+            return "Dead key".into();
+        }
+        let label = |shift| {
+            map.symbol(key.rawkey, shift)
+                .and_then(crate::keymap::printable_label)
+        };
+        let Some(plain) = label(false) else {
+            return key.label.to_string();
+        };
+        match label(true) {
+            Some(shifted) if plain != shifted => format!("{plain} {shifted}"),
+            _ => plain,
         }
     }
 
@@ -651,7 +673,11 @@ impl InputMapPanel {
             }
             self.map.keyboard_mut().set(code, Some(key.rawkey));
             self.capturing_key = None;
-            self.message = format!("{} now types {}.", self.labels.label(code), key.label);
+            self.message = format!(
+                "{} now types {}.",
+                self.labels.label(code),
+                self.amiga_label(key)
+            );
             return true;
         }
         let Some(control) = self.capturing else {
@@ -3527,13 +3553,13 @@ fn draw_input_map(
     }
 
     // One (label, binding text, armed) triple per row of the tab on screen.
-    let rows: Vec<(&str, String, bool)> = if panel.amiga_keys {
+    let rows: Vec<(String, String, bool)> = if panel.amiga_keys {
         panel
             .page_keys()
             .map(|index| {
                 let key = &crate::keymap::AMIGA_KEYS[index];
                 (
-                    key.label,
+                    panel.amiga_label(key),
                     panel
                         .labels
                         .binding_text(&panel.map.keyboard().host_keys_for(key.rawkey)),
@@ -3546,7 +3572,7 @@ fn draw_input_map(
             .iter()
             .map(|control| {
                 (
-                    control.label(),
+                    control.label().to_string(),
                     panel.labels.binding_text(mapping.keys(*control)),
                     panel.capturing == Some(*control),
                 )

@@ -398,7 +398,7 @@ impl App {
         match event {
             WindowEvent::KeyboardInput {
                 event:
-                    KeyEvent {
+                    key @ KeyEvent {
                         physical_key: PhysicalKey::Code(code),
                         state,
                         repeat,
@@ -411,11 +411,11 @@ impl App {
                 }
                 let pressed = *state == ElementState::Pressed;
                 if host_shortcut_modifier_pressed(self.modifiers) && pressed {
-                    match code {
-                        KeyCode::KeyQ => event_loop.exit(),
-                        KeyCode::KeyF => self.toggle_fullscreen(),
-                        KeyCode::KeyD if role == Role::Host => self.cycle_disk(),
-                        KeyCode::KeyG if self.mouse_port().is_some() => {
+                    match shortcut_key(key) {
+                        Some(KeyCode::KeyQ) => event_loop.exit(),
+                        Some(KeyCode::KeyF) => self.toggle_fullscreen(),
+                        Some(KeyCode::KeyD) if role == Role::Host => self.cycle_disk(),
+                        Some(KeyCode::KeyG) if self.mouse_port().is_some() => {
                             self.set_mouse_captured(!self.mouse_captured)
                         }
                         _ => {}
