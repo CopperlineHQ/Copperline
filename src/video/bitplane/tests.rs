@@ -9596,6 +9596,48 @@ fn pre_hblank_color_write_updates_previous_row_tail_and_next_row_base() {
 }
 
 #[test]
+fn denise_plane_reduction_masks_the_next_serialized_word() {
+    // With a $38 lores fetch start the first word is at x=62. A sweep of
+    // five-to-one Copper writes steps by whole words on a COLOR31/COLOR01
+    // ruler. The recorded $7E write hides the ninth word's upper planes,
+    // including data Agnus already fetched for it.
+    for (hpos, words) in [(0x78, 7), (0x7C, 8), (0x7E, 8), (0x80, 8), (0x84, 9)] {
+        let mut state = blank_state();
+        state.bplcon0 = 0x5200;
+        state.ddfstrt = 0x38;
+        state.ddfstop = 0xD0;
+        let mut base_palettes = [state.palette; 2];
+        let mut base_controls = [ControlState::from_render_state(&state); 2];
+        let mut segments = vec![Vec::new(); 2];
+        let y = PAL_VISIBLE_LINE0 as u32;
+        let events = [
+            beam_event(y, hpos - 4, 0x104, 0x24),
+            beam_event(y, hpos, 0x100, 0x1200),
+        ];
+        apply_render_events(
+            &mut state,
+            &events,
+            &mut base_palettes,
+            &mut [Vec::new(), Vec::new()],
+            &mut base_controls,
+            &mut segments,
+            &mut Vec::new(),
+        );
+        let at = |x| control_at_x(base_controls[0], &segments[0], x);
+        let edge = 62 + words * 32;
+        assert_eq!(at(edge - 1).nplanes(), 5);
+        assert_eq!(at(edge).nplanes(), 1);
+        // A write on the normal control timeline between the reload and
+        // the original BPLCON0 segment keeps its own position and the new BPU.
+        let priority_x = beam_to_framebuffer_x_unclamped(hpos - 4) as usize;
+        assert_eq!(at(priority_x - 1).bplcon2, 0);
+        assert_eq!(at(priority_x).bplcon2, 0x24);
+        assert_eq!(at(priority_x.max(edge)).nplanes(), 1);
+        assert_eq!(base_controls[1].bplcon0, 0x1200);
+    }
+}
+
+#[test]
 fn render_events_sample_bplcon_control_at_beam_positions() {
     let mut state = blank_state();
     let mut base_palettes = [state.palette; FB_HEIGHT];

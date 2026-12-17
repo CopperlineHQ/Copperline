@@ -3305,12 +3305,42 @@ fn apply_render_events_and_collect_display_plan_events_with_visible_line0(
                 // its position and takes the new blanking bit.
                 let blank_x = color_write_framebuffer_x(event.hpos, false);
                 if blank_x < beam_x {
-                    set_border_blank_from_x(
+                    update_control_from_x(
                         control_segments,
                         line,
                         blank_x,
                         base_controls[line],
-                        next_control.bplcon3 & BPLCON3_BRDRBLNK != 0,
+                        |mut c| {
+                            c.bplcon3 = (c.bplcon3 & !BPLCON3_BRDRBLNK)
+                                | (next_control.bplcon3 & BPLCON3_BRDRBLNK);
+                            c
+                        },
+                    );
+                }
+            }
+            if off == 0x100
+                && !before_visible_lines
+                && !previous_control.aga()
+                && previous_control.fetch_cck_per_word() == next_control.fetch_cck_per_word()
+                && next_control.nplanes() != 0
+                && next_control.nplanes() < previous_control.nplanes()
+            {
+                // Agnus can still fetch upper planes in the group under way.
+                // Denise loads only the enabled planes at the next shifter
+                // reload. Waiting until beam_x exposes a prefix of the old
+                // planes in that word. Move only BPU, leaving HAM, resolution
+                // and other control bits on their own timelines.
+                let load_x = bpl_serializer_load_x(event.hpos, &next_control).max(0) as usize;
+                if load_x < beam_x {
+                    update_control_from_x(
+                        control_segments,
+                        line,
+                        load_x,
+                        base_controls[line],
+                        |mut c| {
+                            c.bplcon0 = (c.bplcon0 & !0x7000) | (next_control.bplcon0 & 0x7000);
+                            c
+                        },
                     );
                 }
             }
@@ -3348,7 +3378,7 @@ fn apply_render_events_and_collect_display_plan_events_with_visible_line0(
                         x: if before_visible_lines {
                             0
                         } else {
-                            manual_bpl_serializer_load_x(event.hpos, &control)
+                            bpl_serializer_load_x(event.hpos, &control)
                         },
                         plane: ((off - 0x110) / 2) as usize,
                         value: event.value,
@@ -3361,7 +3391,7 @@ fn apply_render_events_and_collect_display_plan_events_with_visible_line0(
             manual_bpl_segments.push(ManualBplSegment {
                 line,
                 hpos: event.hpos,
-                x: manual_bpl_serializer_load_x(event.hpos, &control),
+                x: bpl_serializer_load_x(event.hpos, &control),
                 planes: state.bpldat,
                 palette,
             });
@@ -3402,11 +3432,10 @@ fn beam_to_framebuffer_x_unclamped(hpos: u32) -> i32 {
     (hpos as i32 - copper_wait_hpos_fb0()) * 4
 }
 
-/// Framebuffer x where a manual BPLxDAT write's 16-pixel batch starts: the
-/// serialiser's next word-grid load slot at or after the write's bus landing
-/// (see [`MANUAL_BPL_LOAD_LOOKBACK_FB`] for the model and its calibration).
+/// Framebuffer x of the next serialiser load at or after the write's bus
+/// landing (see [`MANUAL_BPL_LOAD_LOOKBACK_FB`] for the calibration).
 /// The slot cadence follows the resolution in force at the write.
-fn manual_bpl_serializer_load_x(hpos: u32, control: &ControlState) -> i32 {
+fn bpl_serializer_load_x(hpos: u32, control: &ControlState) -> i32 {
     let landing_x = hpos as i32 * 4 - diw_hstart_fb0() * 2 - MANUAL_BPL_LOAD_LOOKBACK_FB;
     let word_px: i32 = if control.shres() {
         8
@@ -3523,31 +3552,24 @@ fn push_control_segment(
     control_segments[line].push(ControlSegment { x, control });
 }
 
-/// Switch BRDRBLNK from framebuffer column `x` to the end of the line,
-/// leaving every other control bit where the segments already recorded put
-/// it. BRDRBLNK acts at the colour-output stage, ahead of the generic
-/// register timeline, so `x` can lie left of segments an earlier write on
-/// the line has recorded: those keep their columns and carry the new bit.
-fn set_border_blank_from_x(
+/// Apply control bits that reach Denise ahead of the generic register
+/// timeline. Earlier writes can already have recorded segments to the
+/// right of `x`. Keep their positions and carry the changed bits through.
+fn update_control_from_x(
     control_segments: &mut [Vec<ControlSegment>],
     line: usize,
     x: usize,
     base_control: ControlState,
-    blank: bool,
+    update: impl Fn(ControlState) -> ControlState,
 ) {
     let Some(segments) = control_segments.get_mut(line) else {
         return;
     };
     let x = x.min(FB_WIDTH);
-    let with_blank = |mut control: ControlState| {
-        control.bplcon3 =
-            (control.bplcon3 & !BPLCON3_BRDRBLNK) | if blank { BPLCON3_BRDRBLNK } else { 0 };
-        control
-    };
     // Segments are recorded in ascending column order.
     let at = segments.partition_point(|segment| segment.x < x);
     for segment in &mut segments[at..] {
-        segment.control = with_blank(segment.control);
+        segment.control = update(segment.control);
     }
     if segments.get(at).is_some_and(|segment| segment.x == x) {
         return;
@@ -3555,14 +3577,9 @@ fn set_border_blank_from_x(
     let in_force = at
         .checked_sub(1)
         .map_or(base_control, |before| segments[before].control);
-    if with_blank(in_force) != in_force {
-        segments.insert(
-            at,
-            ControlSegment {
-                x,
-                control: with_blank(in_force),
-            },
-        );
+    let control = update(in_force);
+    if control != in_force {
+        segments.insert(at, ControlSegment { x, control });
     }
 }
 
@@ -7173,8 +7190,8 @@ fn render_planned_playfield_line_impl(
         sample_control.bplcon1 = scroll_bplcon1;
         // Everything Denise resolves at colour-selection time (HAM, and with
         // it the EHB fallback the same bit selects) reads the HAM-domain
-        // BPLCON0; the plane count and resolution stay in the register domain,
-        // where they gate the fetch/serialiser side.
+        // BPLCON0. The control segments already place the plane count and
+        // resolution at their respective fetch/serialiser positions.
         let mut output_control = pixel_control;
         output_control.bplcon0 =
             (pixel_control.bplcon0 & !BPLCON0_HAM) | (ham_bplcon0 & BPLCON0_HAM);
