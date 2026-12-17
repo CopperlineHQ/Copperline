@@ -309,6 +309,59 @@ pub(crate) fn horizontal_content_class(
     snapshot: &RenderRegisterSnapshot,
 ) -> HorizontalContentClass {
     let control = ControlState::from_render_state(&RenderState::from_snapshot(*snapshot));
+    horizontal_window_class(control, None)
+}
+
+/// A field can contain several playfields. The registers at frame wrap
+/// may describe the previous field's last band, or the next Copper list
+/// may already have restored the top band. Neither describes the whole
+/// field. Check the windows in force on rows that actually fetched data.
+pub(crate) fn field_horizontal_content_class(
+    snapshot: &RenderRegisterSnapshot,
+    events: &[BeamRegisterWrite],
+    rows: &[Option<CapturedBitplaneRow>],
+    visible_line0: u32,
+) -> HorizontalContentClass {
+    let mut state = RenderState::from_snapshot(*snapshot);
+    let mut events = events.iter().peekable();
+    let mut class = None;
+    for (y, row) in rows.iter().enumerate() {
+        let Some(row) = row else { continue };
+        let hpos = match row.first_bpl1dat {
+            Bpl1DatCapture::Pending => continue,
+            Bpl1DatCapture::Loaded { hpos, .. } => u32::from(hpos),
+            // Wide fetches have no load timestamp. Sample at the left
+            // edge of the canvas, after the horizontal blanking writes.
+            Bpl1DatCapture::Untracked => COPPER_WAIT_HPOS_FB0 as u32,
+        };
+        let vpos = visible_line0 + y as u32;
+        while let Some(event) = events.next_if(|e| beam_event_at_or_before_beam(e, vpos, hpos)) {
+            let off = event.offset & 0x01FE;
+            if matches!(off, 0x08E | 0x090 | 0x092 | 0x100 | 0x1E4 | 0x1FC) {
+                apply_move(&mut state, off, event.value);
+            }
+        }
+        let mut control = ControlState::from_render_state(&state);
+        if let Some(origin) = row.fetch_origin_cck {
+            control.ddfstrt = origin;
+        }
+        match horizontal_window_class(control, Some(row.words_per_row)) {
+            HorizontalContentClass::Overscan => return HorizontalContentClass::Overscan,
+            standard @ HorizontalContentClass::Standard { .. } => class = Some(standard),
+            HorizontalContentClass::Neutral => {
+                class.get_or_insert(HorizontalContentClass::Neutral);
+            }
+        }
+    }
+    // No DMA rows (including the live-RAM renderer): retain the snapshot
+    // classification and its border-only latch behaviour.
+    class.unwrap_or_else(|| horizontal_content_class(snapshot))
+}
+
+fn horizontal_window_class(
+    control: ControlState,
+    captured_words: Option<usize>,
+) -> HorizontalContentClass {
     let diw_start = control.diw_h_start() as i32;
     let mut diw_stop = control.diw_h_stop() as i32;
     if diw_stop <= diw_start {
@@ -325,7 +378,8 @@ pub(crate) fn horizontal_content_class(
     // DIW reaches into the overscan: judge by the fetched content clamped
     // to the window. No fetch, or a fetch the window never shows, is a
     // border-only frame with nothing to judge.
-    let Some((content_start, content_stop)) = control.bitplane_content_window_h() else {
+    let words = captured_words.unwrap_or_else(|| control.words_per_row(0));
+    let Some((content_start, content_stop)) = control.fetched_content_window_h(words) else {
         return HorizontalContentClass::Neutral;
     };
     let eff_start = diw_start.max(content_start);
@@ -1969,11 +2023,13 @@ impl ControlState {
     /// Returns `None` when no valid DDF window is programmed, so the caller
     /// falls back to the raw DIW window.
     fn bitplane_content_window_h(&self) -> Option<(i32, i32)> {
+        self.fetched_content_window_h(self.words_per_row(0))
+    }
+
+    // Captured rows already include the sequencer's actual stop. Use
+    // their width even if DDFSTOP changed after the first load.
+    fn fetched_content_window_h(&self, words: usize) -> Option<(i32, i32)> {
         let hires_like = self.hires() || self.shres();
-        // Reuse `words_per_row`'s own validity check (same arguments): a
-        // valid window guarantees a non-fallback word count below.
-        self.ddf_window()?;
-        let words = self.words_per_row(0) as i32;
         if words == 0 {
             return None;
         }
@@ -2008,7 +2064,7 @@ impl ControlState {
         } else {
             16
         };
-        Some((start_h, start_h + words * h_units_per_word))
+        Some((start_h, start_h + words as i32 * h_units_per_word))
     }
 
     fn fetch_start_native_x(&self, diw_h_start: u16, pixel_repeat: usize) -> usize {

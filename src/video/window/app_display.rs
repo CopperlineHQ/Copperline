@@ -1312,7 +1312,7 @@ impl App {
         };
         let h_shift = if self.hcenter {
             self.presentation_latch
-                .presentation_h_shift(&input.render_base(), self.overscan)
+                .frame_h_shift(self.emu.bus(), self.overscan)
         } else {
             0
         };
@@ -1451,7 +1451,7 @@ impl App {
         let visible_start_vpos = self.emu.bus().frame_visible_start_vpos();
         let h_shift = if self.hcenter {
             self.presentation_latch
-                .presentation_h_shift(&self.emu.bus().frame_render_base(), self.overscan)
+                .frame_h_shift(self.emu.bus(), self.overscan)
         } else {
             0
         };

@@ -23,6 +23,10 @@ for the earlier release notes.
 
 ### Fixed
 
+- Full overscan keeps the picture steady when a Copper list switches
+  between a standard-width playfield and a wider scroller. This fixes
+  the sideways jump in Shadows' *Gambling House*
+  ([#1157](https://github.com/CopperlineHQ/Copperline/issues/1157)).
 - Letter shortcuts and Linux **Input Mapping** follow the host layout.
   On French AZERTY, Alt+Q quits and pressing A to bind a control shows A.
   **Paste as Keystrokes** and the Amiga Keys column use the AmigaOS

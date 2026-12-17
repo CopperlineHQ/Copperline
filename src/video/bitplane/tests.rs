@@ -931,6 +931,43 @@ fn horizontal_class_calls_true_overscan_fetch_overscan() {
 }
 
 #[test]
+fn horizontal_class_uses_the_captured_width_inside_the_live_window() {
+    let snapshot = ocs_snapshot(0x2C81, 0x2CC1, 0x38, 0xD0);
+    let events = [
+        beam_event(45, 0x10, 0x090, 0x2CD1),
+        beam_event(45, 0x14, 0x094, 0x00D8),
+        beam_event(45, 0xE0, 0x090, 0x2CC1),
+    ];
+    let row = |words| CapturedBitplaneRow {
+        nplanes: 1,
+        words_per_row: words,
+        planes: Default::default(),
+        fetch_origin_cck: None,
+        first_bpl1dat: Bpl1DatCapture::Loaded {
+            hpos: 0x3F,
+            word_idx: 0,
+        },
+    };
+    let classify =
+        |second| field_horizontal_content_class(&snapshot, &events, &[Some(row(20)), second], 44);
+    let standard = HorizontalContentClass::Standard { shift: 24 };
+    // An unfetched row, an incomplete load, or just opening DIW wider
+    // than the fetched picture must not displace a standard display.
+    assert_eq!(classify(None), standard);
+    assert_eq!(
+        classify(Some(CapturedBitplaneRow {
+            first_bpl1dat: Bpl1DatCapture::Pending,
+            ..row(21)
+        })),
+        standard
+    );
+    assert_eq!(classify(Some(row(20))), standard);
+    // The last word reaches the right border. Restoring DIW after the
+    // run cannot retroactively hide it.
+    assert_eq!(classify(Some(row(21))), HorizontalContentClass::Overscan);
+}
+
+#[test]
 fn horizontal_class_keeps_narrow_late_fetch_in_beam_position() {
     // A normal DIW can be used around a tiny one-word late-DDF object. The
     // display window stays within standard bounds and uses the standard
