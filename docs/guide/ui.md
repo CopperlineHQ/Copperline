@@ -47,6 +47,10 @@ so explicit selections still apply. The startup log records any switch.
 ## Keyboard shortcuts
 
 The app shortcut modifier is `Cmd` on macOS and `Alt` on Linux/Windows.
+Letter shortcuts follow the host layout. On French AZERTY, press the
+key marked **Q** with **Alt** to quit. The ten quick-save and quick-load
+slots keep their number-row positions, even on keyboards where typing
+a digit requires Shift.
 
 | macOS | Linux/Windows | Action |
 |---|---|---|
@@ -703,10 +707,14 @@ the guest. Overlay panels remain modal: their keys and clicks stay in the UI.
 - **On-Screen Keyboard** (also the status-bar keyboard icon): draws an
   Amiga keyboard under the display; see [](#on-screen-keyboard).
 - **Paste as Keystrokes** (also `Cmd+Shift+V` / `Alt+Shift+V`): types the
-  host clipboard's text on the emulated keyboard, key by key, the way
-  `--type-after` does from the command line: US keymap, Shift held for upper
-  case and shifted symbols, a newline as Return, a tab as Tab, one key every
-  100 ms of emulated time. Characters the Amiga keyboard has no key for are
+  host clipboard's text using the default keyboard selected in AmigaOS.
+  Copperline reads that layout at paste time. Before AmigaOS starts or
+  when the layout is unavailable, it uses the US Amiga keyboard. Programs
+  with their own keyboard tables can interpret the keys differently.
+  Each character gets one key with Shift or Alt as needed, a newline
+  becomes Return and a tab becomes Tab. Keys are spaced 100 ms apart in
+  emulated time. Characters requiring several keys, such as a dead-key
+  accent followed by a letter, and characters missing from the layout are
   skipped (the on-screen confirmation says so). Typing starts a moment after
   the shortcut so its own Shift is up before the first typed Shift goes
   down. The typed keys go through the scheduled-input queue, so an input
@@ -2030,6 +2038,14 @@ closing the panel). **Clear** unbinds a control entirely, **Defaults**
 restores the built-in layouts, and **Save** writes the map and applies it to
 the running machine, letting go of any key held at that moment. Closing the
 panel without saving discards the edits.
+
+On Linux the panel reads your keyboard layout when it opens. The binding
+column and the confirmation after **Set** show the host key. For example,
+pressing **A** on a French AZERTY keyboard shows **A**, even though
+`keymap.toml` calls that position `KeyQ`. The left column on **Amiga Keys**
+shows the AmigaOS default layout when available. Unsupported symbols keep
+their physical names. For AZERTY typing in Workbench, select the French
+keyboard in **Prefs -> Input** on the Amiga, then reopen the panel.
 
 A control may hold several keys, and they OR together: fire ships bound to
 Right Ctrl, Right Alt, Left Ctrl and `C`, so compact keyboards without the

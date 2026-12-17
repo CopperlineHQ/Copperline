@@ -1703,6 +1703,24 @@ an imaginary clock, and then an imaginary date.
 
 ## Input (`gamepad.rs`, window input paths)
 
+Input Mapping stores physical winit key codes. When the panel opens on
+Linux, `video/window/key_labels.rs` looks up unshifted symbols in the
+active XKB group. X11 supplies the symbols directly. On Wayland the
+existing data-device worker keeps the compositor's keymap file and group
+for the panel to read. Each capture can update the displayed name from
+winit's unmodified key. Letter shortcuts use the unmodified letter at
+the time of the event. The guest and controller paths keep the physical
+key for both press and release.
+
+Interactive paste and the Amiga Keys column take a read-only snapshot
+of the default guest keymap (`amigaos/keymap.rs`). Copperline checks the
+pointer following the library header against the registered keymaps in
+`keymap.resource`. It reads the low key table for plain, Shift, Alt and
+Shift+Alt, including the plain characters in dead-key tables. Paste
+prefers the fewest modifiers and queues ordinary raw key events. If the
+default cannot be identified, the US table is used. No guest code is
+called and input recordings still contain only the resulting keys.
+
 Host keyboard events translate to Amiga raw codes and feed a 6500/1
 keyboard-MCU model (`chipset/keyboard.rs`) that clocks each event into
 CIA-A bit by bit over the emulated KCLK/KDAT lines: 60 us bit cells,

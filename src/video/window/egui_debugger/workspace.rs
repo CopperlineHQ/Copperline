@@ -7,7 +7,6 @@ use crate::video::window::{host_shortcut_modifier_pressed, HOST_SHORTCUT_MODIFIE
 use winit::{
     dpi::{LogicalSize, PhysicalSize},
     event::ElementState,
-    keyboard::PhysicalKey,
 };
 
 pub(in crate::video::window) struct PlayGeometry {
@@ -252,19 +251,17 @@ impl App {
         }
         if let WindowEvent::KeyboardInput { event: key, .. } = event {
             if host_shortcut_modifier_pressed(self.modifiers) {
-                if matches!(key.physical_key, PhysicalKey::Code(code)
-                    if toggles_guest_input(code, self.modifiers))
-                {
-                    if key.state == ElementState::Pressed && !key.repeat {
-                        if self.debug_guest_input {
-                            self.release_debug_guest_input();
-                        } else {
-                            self.capture_debug_guest_input();
+                if let Some(code) = super::super::shortcut_key(key) {
+                    if toggles_guest_input(code, self.modifiers) {
+                        if key.state == ElementState::Pressed && !key.repeat {
+                            if self.debug_guest_input {
+                                self.release_debug_guest_input();
+                            } else {
+                                self.capture_debug_guest_input();
+                            }
                         }
+                        return true;
                     }
-                    return true;
-                }
-                if let PhysicalKey::Code(code) = key.physical_key {
                     let editing = self
                         .debugger_ui
                         .as_ref()

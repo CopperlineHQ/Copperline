@@ -308,7 +308,8 @@ keeps its absolute timestamps under `--load-state`, and is available in
 [script files](#input-recording-and-script-files) as `type SECS TEXT`. The
 same typing queue serves the control protocol's `input.type` and the
 window's *Paste as Keystrokes* action (`Cmd+Shift+V` / `Alt+Shift+V`, see
-[](ui.md)).
+[](ui.md)). Interactive paste can use the guest's default keymap.
+Scripted typing and `input.type` always use the US layout.
 
 (pointing-at-the-screen)=
 ### Pointing at the screen

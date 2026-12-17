@@ -1186,11 +1186,6 @@ fn autofire_does_not_gate_scripted_joystick_input() {
 
 #[test]
 fn input_mapping_panel_rebinds_only_on_save() {
-    // Save writes the per-user keymap.toml, which on a developer's machine is
-    // a real file they may have customised; put it back afterwards.
-    let path = crate::keymap::keymap_path_for_test();
-    let saved = path.as_ref().and_then(|p| std::fs::read(p).ok());
-
     let mut app = test_app();
     app.open_input_mapping();
 
@@ -1230,8 +1225,7 @@ fn input_mapping_panel_rebinds_only_on_save() {
     app.handle_keyboard_joystick_key(KeyCode::KeyQ, false);
 
     // The Amiga Keys tab edits the keyboard remap the same way: in the
-    // working copy until Save. (Kept in this test, the one that writes
-    // keymap.toml, so two tests never race on the developer's file.)
+    // working copy until Save.
     let ctrl = crate::keymap::AMIGA_KEYS
         .iter()
         .position(|key| key.rawkey == 0x63)
@@ -1265,20 +1259,15 @@ fn input_mapping_panel_rebinds_only_on_save() {
     app.activate_ui_control(UiControl::RemapSave);
     assert!(app.keymap.keyboard().is_empty());
 
-    // Restore the defaults so the edited map does not leak into the rest of
-    // the suite, then put the developer's own file back byte for byte.
+    // Resetting the controller too restores the complete default map.
     app.open_input_mapping();
     app.activate_ui_control(UiControl::RemapDefaults);
     app.activate_ui_control(UiControl::RemapSave);
     assert_eq!(app.keymap, crate::keymap::KeyMap::default());
-    if let Some(path) = path {
-        match saved {
-            Some(bytes) => std::fs::write(&path, bytes).unwrap(),
-            None => {
-                let _ = std::fs::remove_file(&path);
-            }
-        }
-    }
+    assert_eq!(
+        crate::keymap::KeyMap::load(),
+        crate::keymap::KeyMap::default()
+    );
 }
 
 #[test]

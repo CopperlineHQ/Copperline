@@ -2352,7 +2352,10 @@ F11 = "none"            # F11 (Help by default) types nothing
 ```
 
 Host keys are named as the [winit `KeyCode`](https://docs.rs/winit/0.30/winit/keyboard/enum.KeyCode.html)
-spells them (`CapsLock`, `ControlLeft`, `IntlBackslash`, `Numpad7`). The
+spells them (`CapsLock`, `ControlLeft`, `IntlBackslash`, `Numpad7`). These
+names follow US keyboard positions even when the [Input Mapping
+panel](ui.md#input-mapping) shows a local label. On French AZERTY, for
+example, the host **A** key is `KeyQ` and **Z** is `KeyW`. The
 Amiga key is any name or raw key code `--press-after` takes (see
 [Scripted input events](headless.md#scripted-input-events)), or `none`.
 Host keys with no entry keep their own place. Entries a build does not recognise are skipped

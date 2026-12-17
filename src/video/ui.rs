@@ -592,6 +592,9 @@ pub struct InputMapPanel {
     /// Working copy of the map. Edits here do not reach the live machine
     /// until Save.
     pub map: crate::keymap::KeyMap,
+    /// Names on the host keyboard and the guest's current AmigaOS keymap.
+    pub(crate) labels: crate::keymap::HostKeyLabels,
+    pub(crate) guest: Option<crate::amigaos::keymap::Keymap>,
     /// Feedback line under the table.
     pub message: String,
 }
@@ -610,7 +613,29 @@ impl InputMapPanel {
             capturing: None,
             capturing_key: None,
             map,
+            labels: Default::default(),
+            guest: None,
             message: INPUT_MAP_CONTROLLER_HINT.to_string(),
+        }
+    }
+
+    pub(crate) fn amiga_label(&self, key: &crate::keymap::AmigaKey) -> String {
+        let Some(map) = &self.guest else {
+            return key.label.to_string();
+        };
+        if map.is_dead(key.rawkey) {
+            return "Dead key".into();
+        }
+        let label = |shift| {
+            map.symbol(key.rawkey, shift)
+                .and_then(crate::keymap::printable_label)
+        };
+        let Some(plain) = label(false) else {
+            return key.label.to_string();
+        };
+        match label(true) {
+            Some(shifted) if plain != shifted => format!("{plain} {shifted}"),
+            _ => plain,
         }
     }
 
@@ -650,8 +675,8 @@ impl InputMapPanel {
             self.capturing_key = None;
             self.message = format!(
                 "{} now types {}.",
-                crate::keymap::short_key_label(code),
-                key.label
+                self.labels.label(code),
+                self.amiga_label(key)
             );
             return true;
         }
@@ -664,11 +689,7 @@ impl InputMapPanel {
         }
         self.map.bind(self.mapping, control, code);
         self.capturing = None;
-        self.message = format!(
-            "{} bound to {}.",
-            control.label(),
-            crate::keymap::short_key_label(code)
-        );
+        self.message = format!("{} bound to {}.", control.label(), self.labels.label(code));
         true
     }
 }
@@ -3532,14 +3553,16 @@ fn draw_input_map(
     }
 
     // One (label, binding text, armed) triple per row of the tab on screen.
-    let rows: Vec<(&str, String, bool)> = if panel.amiga_keys {
+    let rows: Vec<(String, String, bool)> = if panel.amiga_keys {
         panel
             .page_keys()
             .map(|index| {
                 let key = &crate::keymap::AMIGA_KEYS[index];
                 (
-                    key.label,
-                    panel.map.keyboard().binding_text(key.rawkey),
+                    panel.amiga_label(key),
+                    panel
+                        .labels
+                        .binding_text(&panel.map.keyboard().host_keys_for(key.rawkey)),
                     panel.capturing_key == Some(index),
                 )
             })
@@ -3549,8 +3572,8 @@ fn draw_input_map(
             .iter()
             .map(|control| {
                 (
-                    control.label(),
-                    mapping.binding_text(*control),
+                    control.label().to_string(),
+                    panel.labels.binding_text(mapping.keys(*control)),
                     panel.capturing == Some(*control),
                 )
             })

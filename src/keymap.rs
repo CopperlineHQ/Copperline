@@ -380,15 +380,78 @@ impl KeyboardMapping {
 
     /// Human-readable summary of a control's bindings for the remap UI.
     pub fn binding_text(&self, control: JoyControl) -> String {
-        let keys = self.keys(control);
+        HostKeyLabels::default().binding_text(self.keys(control))
+    }
+}
+
+/// Display names for the host side of Input Mapping. Keep these out of
+/// KeyMap: the same physical binding can have a different name next time
+/// the panel opens, or on another keyboard.
+#[derive(Default)]
+pub(crate) struct HostKeyLabels(BTreeMap<KeyCode, String>);
+
+/// A short name where the panel's ASCII font would otherwise turn a
+/// different key into a bare letter. Shared by the host and guest columns.
+pub(crate) fn printable_label(ch: char) -> Option<String> {
+    Some(
+        match ch {
+            '\u{e9}' => "e acute",
+            '\u{e8}' => "e grave",
+            '\u{e0}' => "a grave",
+            '\u{f9}' => "u grave",
+            '\u{e7}' => "c cedilla",
+            '\u{a7}' => "Section",
+            '\u{b0}' => "Degree",
+            '\u{b5}' => "Mu",
+            _ if ch.is_ascii_graphic() => return Some(ch.to_ascii_uppercase().to_string()),
+            _ => return None,
+        }
+        .to_string(),
+    )
+}
+
+impl HostKeyLabels {
+    pub(crate) fn set(&mut self, code: KeyCode, ch: char) {
+        // Only the main typing block. Keep KP1 distinct from 1, Space
+        // visible and the left/right qualifiers identifiable. The panel
+        // font would fold an accented key onto a different letter.
+        if !positional_rawkey(code).is_some_and(is_typing_key) {
+            return;
+        }
+        let label = match ch {
+            // These are also the unbound marker and the list separator.
+            '-' => Some("Minus".into()),
+            '/' => Some("Slash".into()),
+            _ => printable_label(ch),
+        };
+        if let Some(label) = label {
+            self.0.insert(code, label);
+        } else {
+            self.0.remove(&code);
+        }
+    }
+
+    pub(crate) fn label(&self, code: KeyCode) -> String {
+        self.0
+            .get(&code)
+            .cloned()
+            .unwrap_or_else(|| short_key_label(code))
+    }
+
+    pub(crate) fn binding_text(&self, keys: &[KeyCode]) -> String {
         if keys.is_empty() {
             return "-".to_string();
         }
         keys.iter()
-            .map(|k| short_key_label(*k))
+            .map(|k| self.label(*k))
             .collect::<Vec<_>>()
             .join(" / ")
     }
+}
+
+/// The main Amiga typing block, including the two ISO positions.
+pub(crate) fn is_typing_key(raw: u8) -> bool {
+    matches!(raw, 0x00..=0x0d | 0x10..=0x1b | 0x20..=0x2b | 0x30..=0x3a)
 }
 
 /// Compact display name for a key, so a row of aliases fits the panel.
@@ -570,7 +633,7 @@ const REMAP_ONLY_KEYS: &[KeyCode] = &[
 
 /// Every host key a keyboard remap may move, in the order the Input Mapping
 /// panel lists them.
-fn remappable_keys() -> impl Iterator<Item = KeyCode> {
+pub(crate) fn remappable_keys() -> impl Iterator<Item = KeyCode> {
     BINDABLE_KEYS.iter().chain(REMAP_ONLY_KEYS.iter()).copied()
 }
 
@@ -800,14 +863,7 @@ impl KeyboardRemap {
 
     /// Human-readable list of the host keys typing `rawkey`, for the panel.
     pub fn binding_text(&self, rawkey: u8) -> String {
-        let keys = self.host_keys_for(rawkey);
-        if keys.is_empty() {
-            return "-".to_string();
-        }
-        keys.iter()
-            .map(|k| short_key_label(*k))
-            .collect::<Vec<_>>()
-            .join(" / ")
+        HostKeyLabels::default().binding_text(&self.host_keys_for(rawkey))
     }
 }
 
@@ -945,15 +1001,19 @@ impl KeyMap {
     }
 }
 
+#[cfg(not(test))]
 fn keymap_path() -> Option<std::path::PathBuf> {
     crate::paths::config_file("keymap.toml")
 }
 
-/// The persisted map's path, for tests that exercise Save and must put the
-/// developer's own file back afterwards.
+/// Save and reload must share a map without changing the developer's
+/// bindings or the defaults seen by another window test running in parallel.
 #[cfg(test)]
-pub fn keymap_path_for_test() -> Option<std::path::PathBuf> {
-    keymap_path()
+fn keymap_path() -> Option<std::path::PathBuf> {
+    thread_local! {
+        static DIR: tempfile::TempDir = tempfile::tempdir().unwrap();
+    }
+    Some(DIR.with(|dir| dir.path().join("keymap.toml")))
 }
 
 /// Serde shape of `keymap.toml`: one table per mapping, control name to the

@@ -157,6 +157,7 @@ frontend = [
     "dep:smithay-client-toolkit",
     "dep:wayland-backend",
     "dep:x11-dl",
+    "dep:xkbcommon-dl",
 ]
 # The wasmtime host for functional Zorro boards (src/wasmboard.rs). Separate
 # from `frontend` because it is a core-machine feature, but Cranelift cannot
@@ -466,16 +467,17 @@ windows-sys = { version = "0.101", features = [
 # device (Hyprland routes everything to a client's first). It opens its own
 # event queue on winit's wl_display, as smithay-clipboard does. These are the
 # releases and features smithay-clipboard already builds on the same
-# platforms, so they add no crate to the graph. Remove them with that module
-# once winit 0.31's drag-and-drop events arrive through egui-winit.
+# platforms, so they add no crate to the graph. Input Mapping also uses this
+# worker to track the compositor's keyboard layout.
 [target.'cfg(any(target_os = "linux", target_os = "dragonfly", target_os = "freebsd", target_os = "netbsd", target_os = "openbsd"))'.dependencies]
 smithay-client-toolkit = { version = "0.20", default-features = false, features = ["calloop"], optional = true }
 wayland-backend = { version = "0.3.5", default-features = false, features = ["client_system"], optional = true }
 # XQueryPointer for the drop overlay (src/video/window/drag_pointer.rs): winit
-# 0.30 reports X11 file drops with no position. The release winit itself
-# loads libX11 with, so it adds no crate to the graph. Remove it with that
-# module once winit 0.31's positional drag events arrive through egui-winit.
+# 0.30 reports X11 file drops with no position. Input Mapping uses XKB on
+# the same display. This is the release winit itself loads libX11 with.
 x11-dl = { version = "2.21", optional = true }
+# Read the compositor's keyboard layout for Input Mapping. Already loaded by winit.
+xkbcommon-dl = { version = "0.4", optional = true }
 
 # Optional realtime-priority feature: cross-platform thread scheduling control.
 # Only used off macOS -- the macOS path uses the libc pthread QoS API directly

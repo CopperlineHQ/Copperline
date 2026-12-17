@@ -61,8 +61,9 @@ Amiga keyboard lacks -- Insert, Home, End, Page Up and Page Down, Num Lock,
 Scroll Lock, Print Screen, Pause, Menu, F13-F15 and keypad `=` -- are passed
 on too, so a remap or a controller binding can use them as in the window;
 with no remap they type nothing. Pasted text is
-typed on the Amiga keyboard, as with Paste as Keystrokes in the window: the
-typing starts about a third of a second after the paste, once the paste
+typed with the AmigaOS default keymap when available and the US Amiga
+layout otherwise, like Paste as Keystrokes in the window. Typing
+starts about a third of a second after the paste, once the paste
 shortcut's own modifier keys are up again, and a single paste is limited to
 64 KiB (the status line says when one was cut short).
 

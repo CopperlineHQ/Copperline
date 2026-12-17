@@ -5,16 +5,16 @@
 //! `--type-after SECS TEXT`, the `type` script directive, the control
 //! protocol's `input.type`, and the window's Paste as Keystrokes action all
 //! turn a host string into the raw-keycode press/release sequence a person
-//! would produce on a US Amiga keyboard, spaced in emulated time so the
+//! would produce on an Amiga keyboard, spaced in emulated time so the
 //! keyboard MCU (src/chipset/keyboard.rs) and the guest's keyboard driver
 //! see one clean keystroke after another.
 //!
-//! The mapping is the US Amiga keymap: letters, digits, the punctuation on
+//! Scripted input uses the US Amiga keymap: letters, digits, the punctuation on
 //! the printed caps, with Shift held for the upper-case and shifted
 //! symbols. A newline is Return, a tab is Tab, escape is Esc, backspace is
 //! Backspace. Text from the command line may carry the C-style escapes
 //! `\n`, `\t`, `\e`, `\b`, and `\\` (see [`unescape`]); text pasted from
-//! the clipboard is taken as is.
+//! the clipboard is taken as is and uses the guest's default keymap when available.
 //!
 //! Timing: a keystroke is one press byte and one release byte on the
 //! keyboard wire, each ~0.5 ms plus the guest's handshake; the MCU buffers
@@ -203,6 +203,18 @@ pub fn unescape(text: &str) -> String {
 /// characters the keymap could not type, in order of first appearance. A
 /// carriage return is dropped so CRLF line ends type one Return.
 pub fn keystrokes_for_text(text: &str) -> (Vec<TypedKey>, Vec<char>) {
+    keystrokes_with(text, |ch| {
+        keystroke(ch).map(|(key, shift)| (key, shift, false))
+    })
+}
+
+/// Map a character to a raw key, Shift and Alt. Both qualifiers have
+/// the same timing and are queued before the matrix key.
+pub(crate) fn keystrokes_with(
+    text: &str,
+    stroke: impl Fn(char) -> Option<(u8, bool, bool)>,
+) -> (Vec<TypedKey>, Vec<char>) {
+    const RAWKEY_LALT: u8 = 0x64;
     let mut keys = Vec::new();
     let mut untypable = Vec::new();
     let mut offset_ms = 0;
@@ -210,23 +222,24 @@ pub fn keystrokes_for_text(text: &str) -> (Vec<TypedKey>, Vec<char>) {
         if c == '\r' {
             continue;
         }
-        let Some((rawkey, shift)) = keystroke(c) else {
+        let Some((rawkey, shift, alt)) = stroke(c) else {
             if !untypable.contains(&c) {
                 untypable.push(c);
             }
             continue;
         };
-        if shift {
-            // Pushed first and timed earlier: Shift reaches the keyboard
-            // before the key it qualifies whichever frame each lands in.
+        for (held, modifier) in [(shift, RAWKEY_LSHIFT), (alt, RAWKEY_LALT)] {
+            if !held {
+                continue;
+            }
             keys.push(TypedKey {
                 offset_ms,
-                rawkey: RAWKEY_LSHIFT,
+                rawkey: modifier,
                 hold_ms: TYPE_SHIFT_HOLD_MS,
             });
         }
         keys.push(TypedKey {
-            offset_ms: if shift {
+            offset_ms: if shift || alt {
                 offset_ms + TYPE_SHIFT_LEAD_MS
             } else {
                 offset_ms

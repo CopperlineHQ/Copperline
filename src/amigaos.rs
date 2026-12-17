@@ -11,6 +11,8 @@
 
 pub mod dos;
 pub mod dump;
+#[cfg(feature = "frontend")]
+pub(crate) mod keymap;
 pub mod symbols;
 
 use std::collections::HashMap;
@@ -1154,6 +1156,70 @@ mod tests {
 
     fn os<'a>(peek8: &'a dyn Fn(u32) -> u8, peek32: &'a dyn Fn(u32) -> u32) -> OsMemory<'a> {
         OsMemory { peek8, peek32 }
+    }
+
+    #[cfg(feature = "frontend")]
+    #[test]
+    fn paste_and_mapping_follow_the_registered_default_keymap() {
+        use keymap::Keymap;
+        let mut mem = build_exec_world();
+        let read = |m: &FakeMem| Keymap::read(&os(&|a| m.peek8(a), &|a| m.peek32(a)));
+        assert!(read(&mem).is_none());
+        let base = mem.peek32(4);
+        let lib = mem.peek32(base + LIB_LIST);
+        mem.put_str(mem.peek32(lib + LN_NAME), "keymap.library");
+        mem.put16(lib + 18, 38);
+        let resource = 0x31000;
+        mem.put32(base + RESOURCE_LIST, resource);
+        mem.put32(resource, base + RESOURCE_LIST + 4);
+        mem.put32(resource + LN_NAME, 0x32000);
+        mem.put_str(0x32000, "keymap.resource");
+        let node = 0x33000;
+        mem.put32(resource + 14, node);
+        mem.put32(node, resource + 18);
+        let map = node + 14;
+        mem.put32(lib + 34, map);
+        let types = 0x34000;
+        let keys = 0x35000;
+        mem.put32(map, types);
+        mem.put32(map + 4, keys);
+        // A dead-key-aware letter: no previous dead key selects the
+        // first byte of each accent table, giving a or A.
+        mem.put8(types + 0x10, 0x27);
+        mem.put32(keys + 4 * 0x10, 0x36000);
+        mem.put32(0x36000, 0x0110_0116);
+        mem.put8(0x36010, b'a');
+        mem.put8(0x36016, b'A');
+        mem.put8(types + 0x20, 7);
+        mem.put32(keys + 4 * 0x20, 0x0000_5171);
+        mem.put8(types + 2, 3);
+        mem.put32(keys + 4 * 2, 0x40b2_32e9);
+        mem.put8(types + 0x1a, 0x27);
+        mem.put32(keys + 4 * 0x1a, 0x37000);
+        mem.put32(0x37000, 0x0803_0805);
+        mem.put32(0x37004, 0x005b_007b);
+
+        let guest = read(&mem).unwrap();
+        assert_eq!(guest.symbol(0x10, false), Some('a'));
+        assert_eq!(guest.symbol(0x1a, false), None);
+        assert!(guest.is_dead(0x1a));
+        assert!(!guest.is_dead(0x10));
+        assert_eq!(guest.stroke('q'), Some((0x20, false, false)));
+        assert_eq!(guest.stroke('A'), Some((0x10, true, false)));
+        assert_eq!(guest.stroke('['), Some((0x1a, false, true)));
+        assert_eq!(guest.stroke('\u{e9}'), Some((2, false, false)));
+        assert_eq!(guest.stroke('2'), Some((2, true, false)));
+        let (paste, skipped) = crate::typing::keystrokes_with("a@!\n", |c| guest.stroke(c));
+        assert_eq!(skipped, ['!']);
+        let presses: Vec<_> = paste.iter().map(|k| (k.rawkey, k.offset_ms)).collect();
+        assert_eq!(
+            presses,
+            [(0x10, 0), (0x60, 100), (0x64, 100), (2, 120), (0x44, 200)]
+        );
+
+        // Reject a stale pointer even if the key data still looks valid.
+        mem.put32(resource + 14, resource + 18);
+        assert!(read(&mem).is_none());
     }
 
     #[test]
