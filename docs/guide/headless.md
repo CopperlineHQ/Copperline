@@ -12,7 +12,8 @@ run headless by itself: add a capture flag to end the run.
 capture run is already unthrottled from the start.
 
 To watch and drive an interactive session where there is no window server,
-for example over SSH, see [Terminal display](terminal.md).
+for example over SSH, see [Terminal display](terminal.md). To play remotely
+with sound and gamepads, see [Streaming to Moonlight](moonlight.md).
 
 Physical floppy drives attached through [FluxBridge](fluxbridge.md) require
 wall-clock pacing. For repeatable captures, use image-backed media, a fixed

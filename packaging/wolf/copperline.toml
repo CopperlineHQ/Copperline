@@ -1,0 +1,15 @@
+# The default A500 boots AROS with an empty DF0.
+[display]
+full_screen = true
+status_bar = false
+
+[audio]
+live_lead_ms = 50
+
+[input]
+mouse_capture = "auto"
+joystick = "gamepad"
+
+# [floppy.df0]
+# path = "/media/amiga/game.adf"
+# write_protected = true
