@@ -8828,6 +8828,28 @@ mod tests {
     }
 
     #[test]
+    fn a_68040_wait_skip_requires_a_settled_pipeline() -> Result<()> {
+        let mut machine = M68kMachine::new(test_bus_with_pc(0x100), CpuModel::M68040, true)?;
+        // FADD.S (A0),FP0 leaves the FPU busy. Give it time to finish,
+        // then take a DBRA whose next iteration has a four-clock minimum.
+        let mut program = vec![0xf210, 0x4422];
+        program.extend([0x4e71; 16]);
+        program.extend([0x51c8, 0xfffe]);
+        write_program(machine.bus_mut(), 0x100, &program);
+        machine.cpu.set_a(0, 0x300);
+        machine.cpu.set_d(0, 1);
+        machine.step_slice(1)?;
+        assert_eq!(machine.pc(), 0x104);
+        assert!(machine.wait_fingerprint()?.is_none());
+        machine.step_slice(16)?;
+        assert!(machine.wait_fingerprint()?.is_some());
+        machine.step_slice(1)?;
+        assert_eq!(machine.pc(), 0x124);
+        assert!(machine.wait_fingerprint()?.is_none());
+        Ok(())
+    }
+
+    #[test]
     fn a_68040_takes_the_fpsp_traps_only_under_the_trap_policy() -> Result<()> {
         use crate::config::UnimplementedPolicy::{Native, Trap};
         // $100: FSIN.X FP0,FP1 - an instruction the 68040 FPU leaves to

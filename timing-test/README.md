@@ -118,14 +118,12 @@ memory bank.
 The probe header compares predicted timings for A4000 models
 (`tt-a4000-060/-040/-030.toml`) with real-hardware measurements from an A4000
 (equipped with BFG9060 68060/50, A3640 68040/25, and a 25 MHz 68030 board).
-Key findings: basic 68040 execution was over-penalized ~2-2.5x by the old
-scaled-68000 approximation and the 68030 rows land on the 68020 tables (both
-addressed upstream in m68k 0.12: the 030 now runs the MC68020UM tables and
-the 040 its own single-issue pipeline model, see `docs/internals/cpu.md`),
-CPU-slot bridge reads to chip RAM introduce 2.5-3.4 us latency, and fast RAM
-exhibits distinct speed classes on real hardware (both still open on the
-Copperline side). The probe detects
-the CPU model automatically and initializes cache state; on a standard 68000
+The old scaled-68000 approximation overcharged basic 68040 execution by
+~2-2.5x. As of m68k 0.19.0 each CPU has its own timing tables (see
+`docs/internals/cpu.md`). Two effects remain open in Copperline. On real
+hardware, CPU-slot bridge reads to chip RAM introduce 2.5-3.4 us latency,
+and fast RAM banks differ in speed. The probe detects the CPU model
+automatically and initializes cache state. On a standard 68000
 it displays only its header signature. Boot the probe from cold and power-cycle
 afterwards, as write benchmarking overwrites memory in each enumerated region.
 
@@ -230,9 +228,9 @@ where real hardware and FS-UAE disagree, real hardware wins:
 
 - A cached taken `dbra` is **7 clocks** (rows 7, 14, 30 agree within two
   E-ticks), one less than FS-UAE bills, and the `move`, shift, `mulu`,
-  paired-op and DIV rows all land once that clock is accounted for. The m68k
-  core's `TAKEN_BRANCH_REFILL` is calibrated to this (one clock, not the
-  FS-UAE-derived two).
+  paired-op and DIV rows all land once that clock is accounted for. The
+  core adds one clock for the longword-aligned branch opcodes in these
+  rows. A `dbra` at `pc % 4 == 2` takes six clocks.
 - Row 31 (beam advance across a DIVU loop inside a 6-bitplane display): real
   `0378`, Copperline `0376`, FS-UAE `04D2` -- FS-UAE over-bills that phase by
   ~39%; Copperline is within 2 colour clocks of the silicon.
@@ -626,6 +624,19 @@ inherited timer-B bit and one beam sample. The timing table changed in
 11 of 32 rows, including one-tick shifts in the slow-RAM loops and a
 change from $22 to $16 in the first VERTB poll (row 22). The committed
 images use the normal boot block throughout.
+
+The move to m68k 0.19.0 changes the instruction timings of the 68020
+and 68030. The probes still use the same boot block and binaries.
+
+- On the A1200, `bltprobe-final-d` counts one more or one fewer poll
+  at 10 of the 32 widths. The final write still wins the contested slot
+  in `alice_final_d_precedes_a_waiting_cpu_on_gayle_and_fat_gary_boards`.
+- In `bltprobe-post`, the count with BLTPRI clear rises from 1227 to
+  1271. With BLTPRI set it stays at one. Both bar lengths are unchanged.
+- On the A3000, the four `fatgary-romcycle-a3000` bands change from
+  21/26/25/44 to 18/25/25/43 raster lines. Aligned ROM word and longword
+  reads now give equal heights. The extra cost of misaligned longword
+  reads stays at 18 lines over 1800 passes.
 
 The OneROM A500 CIA/interrupt timing corrections refresh these two references:
 the timing table changes with the corrected CIA transfer, START/STOP,

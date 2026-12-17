@@ -17,6 +17,11 @@ for the earlier release notes.
 
 ### Changed
 
+- With JIT off, the 68030 now uses its own instruction timings, and
+  the 68040 and 68060 account for overlap between integer and
+  floating-point operations. The update to
+  [m68k 0.19.0](https://github.com/benletchford/m68k-rs/releases/tag/m68k-v0.19.0)
+  also lets the JIT compile more indexed memory accesses.
 - Windows ARM64 release packages now use profile-guided optimisation,
   matching Windows x64, Linux and macOS
   ([#1123](https://github.com/CopperlineHQ/Copperline/issues/1123)).

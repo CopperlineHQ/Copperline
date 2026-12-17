@@ -3,8 +3,10 @@
 ## The wrapper and the bus adapter
 
 `M68kMachine` (`src/cpu.rs`) uses the pure-Rust m68k core. Copperline and the
-conformance runner pin the same revision of the CopperlineHQ fork, based on
-release 0.18.3 with native support for polling loops.
+conformance runner use the same crates.io release,
+[`m68k` 0.19.0](https://github.com/benletchford/m68k-rs/releases/tag/m68k-v0.19.0).
+It includes the native polling-loop support previously carried in the
+CopperlineHQ fork.
 
 The core sees
 the machine through an adapter implementing its `AddressBus` trait, so
@@ -788,36 +790,31 @@ walker and TC[15] enable; PTEST is gone (undefined F-line) and PLPAR/PLPAW trans
 an address into An, faulting with the format $4 frame.
 
 **Timing.**
-[`timing_060.rs`](https://github.com/benletchford/m68k-rs/blob/m68k-v0.17.1/src/core/timing_060.rs)
-replaces the 020+ scaling formula for the 060: every opcode word
-classifies (a build-once 64K table over a pure function) into the
-MC68060UM Chapter 10 dispatch classes with a pOEP cycle cost -- most
-ALU/move instructions one clock, data-dependent costs derived from the
-68000-reference count as `(raw/4).max(1)`. Costs are pOEP occupancy at
-zero-wait: memory latency stays billed by the host bus per access, so
-bus-bound code shows no pairing benefit, which matches silicon.
-Superscalar dual issue is modelled retrospectively: an instruction that
-satisfies the UM Table 10-1 dispatch test against the previous
-instruction's open sOEP slot (pOEP|sOEP class, simple EA, no RAW/WAW
-against the head's defs, CCR rule, one memory operand per pair, both
-fetches icache hits, PCR.ESS enabled) refunds to zero additional cycles.
-The 256-entry branch cache (CACR.EBC; CABC/CUBC clears) folds correctly
-predicted taken branches onto the preceding instruction's cycle -- a lone
-predicted branch still issues for one clock, which both matches the
-canonical one-clock subq/bne loop and guarantees a bare `bra self` idle
-loop advances emulated time. Both structures are serialized: prediction state changes
-cycle counts, and cycle counts change chipset interleaving. timing-test
-rows 28-30 measure the pair/RAW/loop cases end to end (a 50 MHz 060
-runs row 30 at exactly one clock per iteration).
+[`timing_060.rs`](https://github.com/benletchford/m68k-rs/blob/m68k-v0.19.0/src/core/timing_060.rs)
+uses the MC68060UM Chapter 10 dispatch classes and clock counts. The
+opcode selects the base cost. Extension words supply details such as the
+index format, the register count for MOVEM and the FPU operation.
+Copperline bills memory latency at each bus access.
 
-Residuals, all deliberately pessimistic (they under-pair, never
-over-pair): the sOEP EA subset and dual-memory rule are coarser than UM
-Table 10-1; the 96-byte IFU FIFO and AGU change/use stalls are not
-modelled; the store buffer is stored (CACR.ESB) but writes bill at bus
-rate; pairing across a folded branch is not modelled, and a branch
-folds only when a pairing window is open. With the 68060 software package
-in the guest, a denormalized or unnormalized operand takes the
-unsupported-data-type exception and FSAVE records it in an EXCP frame.
+With PCR.ESS enabled, two cached instructions can share a cycle when
+the second fits the secondary pipeline, its words are available in time,
+and the pair passes the register and addressing-mode checks. At most one
+of the pair can access a memory operand. The model tracks the 96-byte
+instruction buffer, stalls on recently written address inputs and loads
+that overlap pending stores, and lets integer work overlap an FPU operation.
+
+The 256-entry branch cache (CACR.EBC) predicts that a branch will go
+the same way as last time. A correct prediction can fold a branch into
+the preceding cycle.
+Two consecutive branches cannot both fold, so a bare `bra self` loop
+still advances emulated time. Save states include the pipeline and branch
+cache because they affect when the CPU next reaches the chipset.
+`timing-test` rows 28-30 exercise pairing, register dependencies and
+branch folding.
+
+With the 68060 software package in the guest, a denormalized or
+unnormalized operand takes the unsupported-data-type exception and FSAVE
+records it in an EXCP frame.
 
 (the-68040-fpu)=
 ## The 68040 FPU and 68040.library
@@ -899,38 +896,32 @@ instruction cache, a three-stage pipeline, execution overlap, dynamic bus
 sizing, and alignment-dependent transfers, so an opcode does not have one
 context-free cycle count.
 
-[`timing_020.rs`](https://github.com/benletchford/m68k-rs/blob/m68k-v0.17.1/src/core/timing_020.rs)
+[`timing_020.rs`](https://github.com/benletchford/m68k-rs/blob/m68k-v0.19.0/src/core/timing_020.rs)
 transcribes the integer timing tables from section 8.2 of the
 [MC68020 User's Manual](https://www.nxp.com/docs/en/data-sheet/MC68020UM.pdf).
 The manual publishes Best Case (cached with maximum execution overlap),
 Cache Case (cached without overlap), and Worst Case (uncached without
-overlap). Copperline does not yet model execution-stage overlap, so an
-instruction selects Cache Case only when all of its opcode, extension, and
-immediate fetches hit the instruction cache; any instruction-stream miss
+overlap). The 68020 model uses Cache Case when all opcode, extension and
+immediate fetches hit the instruction cache. Any instruction-stream miss
 selects Worst Case. This covers the standard effective-address tables, the
 complete MOVE matrix, arithmetic and logical instructions, multiply/divide,
 shifts, bit/bitfield operations, branches, control flow, and save/restore
 paths. The 68000 and 68010 keep their own timing paths.
 
-The 68030 runs the same MC68020UM tables (m68k 0.12): its integer core is
-the 020's, and the real-hardware columns in `timing-test/accelprobe.asm`
-(a 25 MHz 68030 CPU-slot board in an A4000) measure the same anchor
-figures the real A1200's 020 did -- taken `dbra` 6 clocks, `mulu.w` ~29.
-Re-running the probe on `timing-test/tt-a4000-030.toml` with the 020
-tables lands the `move.w`, `mulu.w`, and fast-stack `trap` rows within 1%
-of the board (the scaled-68000 approximation used before had the `move.w`
-loop 1.26x over and the fast-stack `trap` 1.13x under; `mulu.w` was
-already exact) and pulls the bare taken `dbra` from 1.35x to 1.18x over.
-The call, `movem`, and chip-stack `trap` rows are bus-bound and unchanged
-at 1.2-1.7x over.
+The 68030 uses its own MC68030UM section 11.6 tables. For cached
+instructions, the core overlaps the start of address calculation with
+the end of the preceding instruction, and the start of the operation
+with the end of address calculation (section 11.3.4). A fetch miss
+selects the average no-cache time without overlap. A cached, taken
+`dbra` costs six clocks on a 68030 even at a longword boundary.
 
-The manual's totals assume aligned operands and stack, a 32-bit bus, and
-three-clock no-wait reads and writes. They include those ideal transfers.
-Copperline bills every actual operand and instruction access while the
-instruction executes, then advances only the unconsumed part of the table
-total. An A1200 chip-RAM access can therefore extend an instruction through
-Alice arbitration; selecting a smaller CPU total cannot erase a bus wait
-that already happened.
+Both sets of tables include aligned 32-bit transfers without wait states,
+three clocks per transfer on the 68020 and two on the 68030. Copperline
+bills each actual access as it happens and advances only the unconsumed
+part of the instruction total. It leaves the core's extra fetch and data
+stall callbacks at zero to avoid charging bus waits twice. An A1200
+chip-RAM access can therefore extend an instruction through Alice
+arbitration even when the table gives a smaller total.
 
 Because the billing follows the accesses, an operand has to reach the bus at
 the width the processor actually transfers it. The 68020/030 size an operand
@@ -963,41 +954,19 @@ Sizing the access to the span also keeps it off the byte beyond the field,
 which on a memory-mapped register or at the end of a mapped region would be
 observable rather than merely mistimed.
 
-A taken branch pays a pipeline-refill charge on top of its table entry. The
-section-8.2 entries are written for an instruction whose successor is already
-in the three-stage pipeline; a taken branch invalidates the decode and execute
-stages, so the target cannot begin until the pipe refills. The manual charges
-that to the *following* instruction's head, which a per-instruction model with
-no overlap stage has nowhere to put, so the m68k core charges it where the
-flush happens (`TAKEN_BRANCH_REFILL`). Without it a `dbra` loop runs at the
-isolated cache-case 6 clocks per iteration, which makes every tight loop --
-depackers, MFM decoders, chase-the-beam poll loops -- too fast; it showed up
-across seven independent `timing-test` rows (4, 5, 7, 14, 28, 29, 30). The
-charge was first calibrated to two clocks against the FS-UAE A1200 reference;
-a real A1200 (stock 68EC020 at 14.19 MHz, 2026-08) measures a cached taken
-`dbra` at 7 clocks -- cache-case 6 plus one -- in three independent loop rows,
-with the `move`, shift, `mulu`, paired-op and DIV-under-display rows agreeing
-once that one clock is accounted for. FS-UAE itself over-bills every taken
-branch by one; see `timing-test/README.md`.
+On a real A1200 (stock 68EC020 at 14.19 MHz), a cached taken `dbra`
+costs seven clocks when its opcode is longword-aligned and six at
+`pc % 4 == 2`. The first probe disk placed every measured `dbra` on
+a longword boundary. A second disk exposed the alignment dependency
+(see "Real A1200 column" in `timing-test/README.md`). The core applies
+the same alignment rule to taken `Bcc` and `BSR` on the 68020.
 
-A second probe disk then showed the charge is *conditional*: every one of
-those rows happens to place its `dbra` at a longword-aligned address, and a
-`dbra` at `pc % 4 == 2` costs the bare cache-case 6 instead. The refill is
-therefore one clock when the branch opcode is longword-aligned and none
-otherwise (see "Real A1200 column" in `timing-test/README.md`).
-
-This is intentionally a datasheet model, not a claim of cycle exactness.
-The opcode word does not retain a consumed extension word, so full-format
-indexed modes use the brief-index table row, `MOVES` uses the slower of its
-two direction bases, and long divide uses the conservative signed base.
-Coprocessor operations and unclassified encodings retain the old scaled
-fallback. Misalignment, detailed cache-refill sequencing, and instruction
-overlap remain to be added. Motorola explicitly demonstrates in section 8.1
-that the timing of an instruction stream cannot be obtained by simply
-summing isolated table entries; hardware measurements remain the final
-reference. `timing-test/` remains the end-to-end regression
-for checking the combined CPU, cache, and chip-bus model rather than the
-source of the per-opcode constants.
+The core records extension words to time full-format indexed addressing.
+Floating-point instructions use MC68881 timings on the 68020 and MC68882
+timings on the 68030. The model charges the full coprocessor time without
+overlap with integer work or a second MC68882 instruction. Unlisted
+encodings retain a scaled fallback. The probes in `timing-test/` check the
+combined CPU, cache and chip-bus timing against hardware.
 
 ### The chip-access phase
 
@@ -1069,40 +1038,24 @@ claim that the full 020 pipeline is cycle-exact.
 
 ## 68040 timing
 
-[`timing_040.rs`](https://github.com/benletchford/m68k-rs/blob/m68k-v0.17.1/src/core/timing_040.rs)
-(m68k 0.12) gives the 68040 a single-issue pipeline model in place of the
-scaled approximation, which the same accelprobe columns (a 25 MHz A3640,
-two byte-identical serial captures) measured as ~2-2.5x pessimistic on
-plain execution: a taken-`dbra` loop runs 4.06 clocks per iteration where
-the approximation billed ~8, a `move.w`+`dbra` loop 4.08 (the one-clock
-body hides entirely in the branch resolution), and `mulu.w #imm`+`dbra`
-14.0 against ~35. The model reuses the 68060 opcode classifier: most
-ALU/move instructions cost their one-clock occupancy, data-dependent and
-unclassified costs derive from the corrected 68000 reference count as
-`(raw/4).max(1)`, an indexed EA adds a clock, and branches pay small static
-costs (taken Bcc/BRA 3, not-taken 2, DBcc 3 either way, computed flow
-changes a 4-clock refill floor) -- the 040 has no branch cache, so there is
-nothing to predict or fold. CINV/CPUSH cost a dozen clocks even on a clean
-line (the A3640 measures ~12 per `CPUSHL DC,(An)`, accelprobe row 15).
-Memory latency stays billed by the host bus per access, as on the 020 and
-060 paths, and exception entries keep the legacy scaled costs so the
-exception timing calibration is unchanged.
+[`timing_040.rs`](https://github.com/benletchford/m68k-rs/blob/m68k-v0.19.0/src/core/timing_040.rs)
+uses the MC68040UM section 10 tables for the integer and floating-point
+pipelines. Address calculation and the lead time of an operation can
+overlap the preceding instruction. The core tracks when each stage
+becomes free and charges only the clocks the instruction adds to the
+end of execution. The tables assume aligned cache hits. Copperline bills
+memory latency at the bus.
 
-DBcc-taken at 3 clocks lands the ubiquitous one-clock-body loop on the
-measured 4 per iteration; the empty `dbra` loop then reads 3 against the
-measured 4.06, the deliberate compromise of a model with no
-overlap/absorption stage. Residuals are not uniformly conservative: there
-is no execute-stage overlap (pessimistic), shifts and bit operations take
-the 060 class costs (optimistic where real 040 silicon runs those forms a
-clock or two slower), and the write-back stage and store buffer are not
-modelled (writes bill at bus rate).
+On a 25 MHz A3640, `timing-test/accelprobe.asm` measures 4.06 clocks per
+iteration for a bare taken `dbra` and 4.08 with a one-clock `move.w`
+body. The model now allows the body to overlap the branch and charges
+four clocks in both cases. It charges ten clocks for `CPUSHL` where the
+manual gives six plus idle time.
 
-Re-running the probe on `timing-test/tt-a4000-040.toml` against the A3640
-captures: the `move.w`+`dbra` row is tick-exact, `mulu.w` and `cpushl` are
-within 7%, and the bare `dbra` reads the documented 3.0 against 4.06
-clocks. The `trap` rows stay 1.4-1.7x under (exception entries keep the
-legacy scaled costs) and `movem` 1.4x over; everything else that still
-differs is the bridge and fast-RAM region billing below, not the core.
+The multiply loop still runs slowly. With the bundled AROS ROM and the
+memory layout in `tt-a4000-040.toml`, row 8 (`mulu.w #$5555,d5` and
+`dbra` over 4096 iterations) takes 1992 E-clock ticks in 0.19.0. The
+A3640 measured 1630 ticks and the previous core took 1524.
 
 The same accelprobe columns quantify two effects no CPU timing table
 covers, both still open on the Copperline side:
@@ -1357,6 +1310,12 @@ A loop is proven at run time, never recognised by its opcodes:
   cheap key finds the period and the full state confirms it. A turn that
   changes a register after the first is not a wait loop (a counting or
   searching loop), and the candidate is dropped until the CPU leaves it.
+- The 68040 records absolute clocks for address calculation, fetch and
+  execution. Copperline compares their spacing and requires all three
+  to advance by exactly the period's CPU clock count. It reads the named
+  fields of the core's save format. If an FPU result or the minimum
+  interval between taken DBcc instructions can still delay execution,
+  the loop runs normally. All other pipeline state must match exactly.
 - A pure period that starts and ends in the same state, reading the same
   bytes, repeats exactly from that state: the same instructions, cycle
   charges and reads, until something outside the CPU acts.
@@ -1369,8 +1328,9 @@ reads are still those it proved from, and that no interrupt the CPU would
 take is already asserted. The chipset and the timed devices then advance
 through the periods' colour clocks in one span, and the instruction count,
 the reverse-debugging position and the pacing budget advance by what the
-periods would have added; the CPU is left as it was, which is where those
-periods leave it.
+periods would have added. On the 68040 the skip also advances the three
+stage clocks by the skipped CPU clocks. This keeps a snapshot identical
+to one taken after executing every turn.
 
 Stopping at the quantum's end is what keeps the run identical: the
 quantum's boundaries are where the `STOP` fast-forward partitions its naps,
@@ -1408,11 +1368,9 @@ each turn is a chip-bus access whose cost depends on DMA contention.
 that polls a fast-RAM flag set from VBL, blitter and CIA timer interrupts,
 on a 68000, 68020, 68030 and 68040, with the skip on and off, and requires
 the same machine state after every quantum and after every single skip.
-On that guest, five emulated seconds take a fifth of the host time on a
-14 MHz 68020 polling fast RAM, and a seventeenth on a 25 MHz 68040 polling
-from its caches (`wait_skip_host_cost`, an ignored test). Software that
-waits less, like a demo that polls between its effects, gains little and
-pays nothing measurable for the proofs.
+The ignored `wait_skip_host_cost` benchmark compares the host time for
+five emulated seconds with and without skipping on a 14 MHz 68020
+polling fast RAM and a 25 MHz 68040 polling from its caches.
 
 ## Exceptions
 

@@ -324,16 +324,25 @@ impl Emulator {
                     .chain(recorder.ends.iter().map(|end| &end.key))
                     .position(|k| *k == key);
                 if let Some(at) = earlier {
+                    let Some(start) = self.machine.wait_fingerprint()? else {
+                        self.reject_wait_loop(lo, hi);
+                        return Ok(());
+                    };
                     recorder.period = Some(Period {
                         at: done,
                         len: done - at,
-                        start: self.machine.wait_fingerprint()?,
+                        start,
                     });
                 }
             }
             Some(period) if done == period.at + period.len => {
                 let at = period.at;
-                let periodic = self.machine.wait_fingerprint()?.same_as(&period.start);
+                let (first, _) = recorder.boundary(at);
+                let cycles = recorder.steps[first..].iter().map(|s| s.cpu_cycles).sum();
+                let periodic = self
+                    .machine
+                    .wait_fingerprint()?
+                    .is_some_and(|end| end.repeats_after(&period.start, cycles));
                 let recorder = &mut *self.wait_skip.recorder;
                 recorder.ends.push(TurnEnd {
                     steps: recorder.steps.len(),
@@ -435,8 +444,14 @@ impl Emulator {
             return Ok(None);
         }
         // Still the proven loop: the same CPU-side state and bytes.
-        let current = self.machine.wait_fingerprint()?;
-        if !current.same_as(&proven.start) || !self.machine.wait_reads_unchanged(&proven.reads) {
+        let cycles = turns * u64::from(proven.cpu_cycles);
+        if !self
+            .machine
+            .wait_fingerprint()?
+            .is_some_and(|current| current.same_as(&proven.start))
+            || !self.machine.wait_reads_unchanged(&proven.reads)
+            || !self.machine.advance_wait_pipeline(cycles)
+        {
             self.end_wait_loop();
             return Ok(None);
         }
@@ -444,8 +459,7 @@ impl Emulator {
         let instructions = turns * proven.instructions;
         let run = ExecutedSlice {
             actual_instructions: instructions as usize,
-            actual_cpu_cycles: (turns * u64::from(proven.cpu_cycles)).min(u64::from(u32::MAX))
-                as u32,
+            actual_cpu_cycles: cycles.min(u64::from(u32::MAX)) as u32,
             actual_cpu_cck: (turns * u64::from(proven.cpu_cck)).min(u64::from(u32::MAX)) as u32,
             bus_advanced_cck: 0,
             cpu_stopped: false,
