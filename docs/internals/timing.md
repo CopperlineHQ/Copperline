@@ -133,6 +133,14 @@ cannot retroactively start that run. This lets a Copper list repoint
 bitplanes for a lower display band without consuming part of its first
 row before the band's first complete fetch.
 
+On ECS Agnus and Alice a DDFSTOP beyond the end of the line can leave
+BPHSTART set. The hard window at $18 samples that latch on the next
+line, but a restart also requires the vertical display gate and bitplane
+DMA enable. With hires DDFSTRT $2C and DDFSTOP $F0, an ungated restart
+would advance each pointer by five words between $18 and $2C on every
+closed line. The latch survives those lines and starts the full fetch at
+$18 when both gates open.
+
 The $D8 stop holds on Alice exactly as on an ECS Agnus. Either relaxes it
 to $E0 (the canvas edge) while BEAMCON0 selects HARDDIS or VARBEAMEN, or
 BPLCON0 selects SHRES or UHRES (WinUAE's `check_harddis` rule); OCS has no

@@ -262,7 +262,12 @@ The capture also keeps the highest display plane count seen during the
 row's fetches. When a Copper write lowers BPLCON0's plane count, Agnus can
 still deliver a word from the old fetch sequence. Resizing the row for a
 shorter run must preserve the earlier words from every plane. Denise uses
-the beam-timed BPLCON0 value to select the planes visible at each pixel.
+the plane count at the shifter reload to select which of those words to
+display. On OCS/ECS, a reduction to a smaller nonzero count at unchanged
+resolution takes effect on the next 16-sample boundary, using the same
+reload grid as manual BPLxDAT writes. A lores five-to-one change recorded
+at $7E thus leaves the first eight words of a $38 fetch intact and hides
+planes 2-5 for the entire ninth word.
 
 When ECS starts DMA on an odd colour clock, the first fetch unit can
 already be past counter zero. Transfers from that partial unit occupy the
@@ -381,13 +386,13 @@ open sample. That covers rows the border repaint skips, outside the
 vertical window, where a manual BPL1DAT write still opens the sprite
 gate.
 
-BPLCON0 is itself split across two of those timelines. The plane count and
-the resolution bits gate the fetch/serializer side and stay in the generic
-register domain, but the HAM select does not reach the shifter at all: it
+BPLCON0 has separate timings for the shifter and colour selection. The
+resolution bits use the generic register timing. Plane-count reductions
+follow the reload rule above. The HAM select bypasses the shifter and
 picks how the already-serialized index becomes a colour, in the same
 colour-selection phase a COLORxx write feeds. Replay therefore samples the
-HAM bit `DENISE_HAM_SELECT_PIPELINE_FB` framebuffer pixels left of the rest
-of the control state, so a HAM change and a COLORxx write carried by the same
+HAM bit `DENISE_HAM_SELECT_PIPELINE_FB` framebuffer pixels left of the generic
+register position, so a HAM change and a COLORxx write carried by the same
 chip-bus slot land on the same pixel (see `docs/internals/timing.md`; vAmiga
 records the same relation in `Denise::setBPLCON0`). A game that paints a HAM
 picture and an ordinary indexed panel on the same scanlines -- Hollywood

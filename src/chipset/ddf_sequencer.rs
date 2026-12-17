@@ -240,7 +240,9 @@ fn process_signal_ecs(bits: u32, state: &mut DdfState) {
     match bits & (sig::SHW | sig::RHW) {
         x if x == sig::SHW => {
             state.shw = true;
-            state.bprun |= state.bphstart && bits & sig::BPHSTOP == 0;
+            // A missed DDFSTOP leaves BPHSTART latched across lines, but
+            // restarting at the hard window still requires both DMA gates.
+            state.bprun |= state.bphstart && state.bpv && state.bmapen && bits & sig::BPHSTOP == 0;
         }
         x if x == sig::RHW => {
             state.rhw = true;
@@ -605,6 +607,28 @@ mod tests {
         );
         // The $A0 stop still matches and drains the run.
         assert!(fetches.last().map(|f| f.cck).unwrap() < 0xB0);
+    }
+
+    #[test]
+    fn ecs_latched_start_waits_for_vertical_window_and_dma_enable() {
+        // In hires the gap between SHW ($18) and DDFSTRT ($2C) would
+        // otherwise consume five words per plane on every closed line.
+        for (bpv, bmapen) in [(false, true), (true, false)] {
+            let mut state = ready_state(0xA200);
+            state.bpv = bpv;
+            state.bmapen = bmapen;
+            for _ in 0..3 {
+                assert!(walk_static(true, 0x2C, 0xF0, &mut state).is_empty());
+                assert!(state.bphstart);
+                assert!(!state.bprun);
+            }
+            state.bpv = true;
+            state.bmapen = true;
+            let fetches = walk_static(true, 0x2C, 0xF0, &mut state);
+            assert_eq!(fetches[0].origin_cck, DDF_HARD_START_CCK);
+            assert_eq!(words_for_plane(&fetches, 0), 50);
+            assert_eq!(words_for_plane(&fetches, 1), 50);
+        }
     }
 
     #[test]
