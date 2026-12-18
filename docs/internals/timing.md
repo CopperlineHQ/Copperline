@@ -190,6 +190,17 @@ unchanged line. Wide-FMODE lo-res slots are packed into the first eight
 CCKs of each 16/32-CCK fetch unit; the rest of the unit remains available
 to later arbitration priorities.
 
+The wide-fetch plan uses the sequencer's carried BPHSTART latch. When
+the latch survives to SHW and the programmed start and stop describe
+one run, the plan and DMA capture use `$18` as the start. For example,
+with lo-res BPL64 and DDFSTRT `$30`, a PAL DDFSTOP of `$F0` never matches.
+After the latch sets, Alice fetches seven groups from `$18` through `$D8`.
+Each plane advances 56 bytes plus its modulo (64 bytes with BPLxMOD
+set to 8, as in issue #1169). Using `$30` again would schedule the last
+group past the line end, losing both the transfer and the modulo.
+A stop at `$E0` still clears the latch before the next line even though
+the same hard stop at `$D8` ends the fetch.
+
 The value-window model still honours the DDF start comparator's single-cycle
 match. A DDFSTRT write that moves the match position to the current colour
 clock or behind the beam, before the position it replaces has fired, leaves

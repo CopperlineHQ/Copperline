@@ -6273,6 +6273,71 @@ fn wide_fmode_seven_plane_bus(hpos: u32) -> Bus {
 }
 
 #[test]
+fn wide_fmode_missed_stop_restarts_at_the_hard_window() {
+    // $F0 never matches on a PAL line. The preceding border line sets
+    // BPHSTART without fetching, so Alice starts at $18 when DIW opens.
+    // Seven 64-bit transfers fit from $18 through $D8. Starting at $30
+    // would put the last transfer and the modulo beyond the line end.
+    let mut bus = wide_fmode_seven_plane_bus(0);
+    bus.agnus.vpos = 0x2B;
+    bus.denise.ddfstrt = 0x0030;
+    bus.denise.ddfstop = 0x00F0;
+    bus.denise.diwstop = 0x2EC1;
+    bus.denise.bpl1mod = 8;
+    bus.denise.bpl2mod = 8;
+    let ptrs = bus.display_dma_bplpt;
+    for (plane, &ptr) in ptrs[..7].iter().enumerate() {
+        write_chip_word(&mut bus, ptr as usize + 54, 0xA000 + plane as u16);
+        write_chip_word(&mut bus, ptr as usize + 64, 0xB000 + plane as u16);
+    }
+    let line = bus.agnus.current_line_cck();
+    bus.advance_chipset(line);
+    assert_eq!(bus.display_dma_bplpt, ptrs);
+    for hpos in 0..line {
+        let slot = (0x18..0xE0).contains(&hpos) && (1..8).contains(&((hpos - 0x18) % 32));
+        assert_eq!(
+            bus.bitplane_slot_active_at(0x2C, hpos),
+            slot,
+            "cached {hpos:#x}"
+        );
+        assert_eq!(
+            bus.dynamic_bitplane_slot_active_at(0x2C, hpos),
+            slot,
+            "dynamic {hpos:#x}"
+        );
+    }
+    bus.advance_chipset(2 * line);
+    let rows = bus.frame_captured_bitplane_rows();
+    let first = rows[0].as_ref().unwrap();
+    let second = rows[1].as_ref().unwrap();
+    assert_eq!(first.fetch_origin_cck, Some(0x18));
+    assert_eq!(first.words_per_row, 28);
+    for (plane, &ptr) in ptrs[..7].iter().enumerate() {
+        assert_eq!(first.planes[plane][27], 0xA000 + plane as u16);
+        assert_eq!(second.planes[plane][0], 0xB000 + plane as u16);
+        assert_eq!(bus.display_dma_bplpt[plane], ptr + 128);
+    }
+}
+
+#[test]
+fn wide_fmode_reachable_stop_clears_the_latch_after_the_hard_stop() {
+    // $E0 is past RHW but still inside a PAL line. Both stops clamp to
+    // $D8 for the fetch count, but only $E0 clears BPHSTART for next time.
+    let mut bus = wide_fmode_seven_plane_bus(0);
+    bus.denise.diwstop = 0x30C1;
+    bus.denise.ddfstrt = 0x0038;
+    bus.denise.ddfstop = 0x00F0;
+    let line = bus.agnus.current_line_cck();
+    assert!(!bus.bitplane_slot_active_at(0x2C, 0x1F));
+    bus.advance_chipset(line);
+    bus.denise.ddfstop = 0x00E0;
+    assert!(bus.bitplane_slot_active_at(0x2D, 0x1F));
+    bus.advance_chipset(line);
+    assert!(!bus.bitplane_slot_active_at(0x2E, 0x1F));
+    assert!(bus.bitplane_slot_active_at(0x2E, 0x3F));
+}
+
+#[test]
 fn wide_fmode_ddfstrt_write_behind_beam_skips_the_line_for_every_plane() {
     // The DDF flop sets on the single colour clock where the horizontal
     // counter equals DDFSTRT. Moving DDFSTRT behind the beam before the old

@@ -363,7 +363,7 @@ pub struct CapturedBitplaneRow {
     /// Colour clock of the row's first fetch-unit boundary when the DDF
     /// sequencer's run diverges from the register-derived window (missed
     /// stops draining to the hardware stop, late starts). None when the
-    /// register-derived geometry already matches (and for wide-FMODE rows).
+    /// register-derived geometry already matches.
     pub fetch_origin_cck: Option<u16>,
     /// First narrow DMA load of BPL1DAT, if the row has reached it.
     #[serde(default)]

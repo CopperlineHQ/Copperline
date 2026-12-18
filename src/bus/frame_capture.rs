@@ -777,7 +777,7 @@ impl Bus {
                         self.effective_bitplane_bplcon0(),
                         self.agnus.fmode(),
                         self.effective_bitplane_dmacon(),
-                        self.denise.ddfstrt,
+                        self.bitplane_ddfstrt_on_line(self.denise.ddfstop),
                         self.denise.ddfstop,
                         self.harddis_active(),
                     );
@@ -947,7 +947,7 @@ impl Bus {
                     bitplane_bplcon0,
                     self.agnus.fmode(),
                     bitplane_dmacon,
-                    self.denise.ddfstrt,
+                    self.bitplane_ddfstrt_on_line(self.denise.ddfstop),
                     self.denise.ddfstop,
                     self.harddis_for(bitplane_bplcon0),
                 );
@@ -1370,10 +1370,11 @@ impl Bus {
             return;
         }
         let line_ddfstop = self.bitplane_ddfstop_on_line(vpos);
+        let line_ddfstrt = self.bitplane_ddfstrt_on_line(line_ddfstop);
         let Some((effective_ddfstart, effective_ddfstop)) = effective_ddf_window(
             self.agnus.revision(),
             display_bplcon0,
-            self.denise.ddfstrt,
+            line_ddfstrt,
             line_ddfstop,
             self.harddis_for(display_bplcon0),
         ) else {
@@ -1393,8 +1394,8 @@ impl Bus {
             || bitplane_fetch_quantum(fmode) as usize,
             |plan| plan.quantum as usize,
         );
-        // Wide-FMODE units lengthen the gap between groups of fetched words,
-        // but the sequencer is still armed by the DDFSTRT comparator itself.
+        // Wide-FMODE units lengthen the gap between groups of fetched words
+        // from the run start (DDFSTRT or SHW with BPHSTART still set).
         // Lores plane-order slots are packed into the first eight cycles of
         // that unit; the remaining cycles are free for the blitter/CPU.
         let ddfstart = effective_ddfstart;
@@ -1436,7 +1437,7 @@ impl Bus {
                     self.agnus.revision(),
                     anchor_bplcon0,
                     self.agnus.fmode(),
-                    self.denise.ddfstrt,
+                    line_ddfstrt,
                     line_ddfstop,
                     self.harddis_for(anchor_bplcon0),
                 )
@@ -1677,6 +1678,13 @@ impl Bus {
 
         if slots == 0 {
             return;
+        }
+        if rows_started != 0 && line_ddfstrt != self.denise.ddfstrt {
+            // Lisa's scroll phase and horizontal placement follow the
+            // actual fetch origin, even when the word count is unchanged.
+            if let Some(row) = &mut self.current_frame_bitplane_rows[fb_y] {
+                row.fetch_origin_cck = Some(line_ddfstrt);
+            }
         }
         if line_complete {
             self.advance_display_dma_modulos_for_mask(line_complete_plane_mask, self.agnus.vpos);

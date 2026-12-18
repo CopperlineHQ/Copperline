@@ -7402,6 +7402,27 @@ fn wide_fmode_fold_boundary_wraps_past_the_gulp() {
 }
 
 #[test]
+fn captured_wide_restart_uses_the_hard_window_for_scroll_and_width() {
+    let mut control = ControlState {
+        agnus_revision: AgnusRevision::AgaAlice,
+        bplcon0: 0x7201,
+        fmode: 3,
+        ddfstrt: 0x0030,
+        ddfstop: 0x00F0,
+        bplcon1: 0xCC11,
+        ..ControlState::default()
+    };
+    // Both starts predict 28 words, but only the programmed $30 start
+    // folds scroll tap 49. A restart at $18 has no fold.
+    assert_eq!(control.words_per_row(320), 28);
+    assert_eq!(control.row_reload_advance(), 64);
+    apply_captured_fetch_geometry(&mut control, 0x18, 28);
+    assert_eq!(control.ddf_window(), Some((0x18, 0xD8)));
+    assert_eq!(control.words_per_row(320), 28);
+    assert_eq!(control.row_reload_advance(), 0);
+}
+
+#[test]
 fn wide_fmode_fold_phase_below_hard_start_is_the_run_start() {
     // Skeleton Krew CD32 (issue #836): lo-res 7 planes, FMODE=$000F (BPL64,
     // 32-cck unit, 64-px gulps), DDFSTRT $10 / DDFSTOP $A0, scrolling with
