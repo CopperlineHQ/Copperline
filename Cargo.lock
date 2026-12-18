@@ -846,7 +846,7 @@ dependencies = [
  "getrandom 0.4.4",
  "gif",
  "gilrs",
- "gimli 0.34.0",
+ "gimli 0.34.1",
  "hound",
  "image",
  "iroh",
@@ -2407,9 +2407,9 @@ dependencies = [
 
 [[package]]
 name = "gimli"
-version = "0.34.0"
+version = "0.34.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1033caf0b349c518623b5396bfb2cf0bddf44f0306d543a250e5743297aafd10"
+checksum = "2b83c778dfa203a4d6e56e6669997027f9ff599f84068cb77b1384f4f2a6628b"
 dependencies = [
  "stable_deref_trait",
 ]
