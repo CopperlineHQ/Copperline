@@ -74,8 +74,16 @@ counts/render checksums fails the case. A median absolute deviation above
 of claiming success. This measures noise in the value used for the verdict;
 host drift shared by both sides of each pair cancels instead of failing a
 comparison with identical ratios. No outlier is removed and no fast retry
-is selected. Each binary must still repeat the same workload across its
-own warmup and measured trials.
+is selected. Each binary must repeat its exact emulated stopping time,
+frame counts and render checksum across its own warmup and measured trials.
+
+The benchmark checks the target time after each `step_frame` call, which
+ends when the CPU exhausts its cycle budget. An instruction timing change
+can move that boundary within a PAL frame. Across builds, the gate accepts
+a difference of less than 20 ms in the reported emulated time if the
+completed and presented frame counts and the render checksum match.
+Both builds must still reach the requested duration. A difference of
+20 ms or more counts as a changed workload.
 
 The benchmark's existing checksum is a coarse presentation check, not an
 image comparison: keep the golden-render and functional suites required
@@ -83,7 +91,8 @@ alongside this check. The benchmark's frame-time sample count can exceed
 the emulated frame count because a core step may stop at an internal
 boundary; throughput uses elapsed wall time and retired emulated frames.
 
-The job summary lists each median, paired percentage change and result.
+The job summary lists each median, paired percentage change, difference
+in emulated time (candidate minus baseline) and result.
 When the two internally repeatable workloads differ, the case fails with
 **workload changed, baseline refresh needed**. Its medians, paired ratios
 and noise measurement are retained in `report.json`, and the summary

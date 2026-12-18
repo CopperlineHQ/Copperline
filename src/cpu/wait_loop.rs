@@ -15,6 +15,53 @@
 //! reads -- until an interrupt arrives or something changes the bytes.
 
 use super::*;
+use rmpv::Value;
+
+/// m68k 0.19 stores absolute stage clocks in the 040's private pipeline.
+/// Use its named save format so no Rust layout or bincode offsets are
+/// assumed. Only the three integer stages may move together. The last
+/// DBcc and any FPU work must be behind them and stay byte-identical.
+/// With no advance, set the execute clock to zero for comparison.
+/// If the core changes the representation, leave the loop to the CPU.
+fn shift_pipeline_040(cpu: &CpuCore, advance: Option<i64>) -> Option<(Vec<u8>, i64)> {
+    fn field<'a>(value: &'a mut Value, name: &str) -> Option<&'a mut Value> {
+        let Value::Map(fields) = value else {
+            return None;
+        };
+        fields
+            .iter_mut()
+            .find(|(k, _)| k.as_str() == Some(name))
+            .map(|(_, v)| v)
+    }
+
+    let mut bytes = rmp_serde::to_vec_named(cpu).ok()?;
+    let mut state = rmpv::decode::read_value(&mut &bytes[..]).ok()?;
+    let pipeline = field(field(&mut state, "timing_ext")?, "pipeline_040")?;
+    let registers = pipeline["fpu_registers"].as_array()?;
+    if pipeline.as_map()?.len() != 8 || registers.len() != 8 {
+        return None;
+    }
+    let execute = pipeline["execute"].as_i64()?;
+    let ready = pipeline["calculate"].as_i64()?.min(execute);
+    // Taken DBcc instructions are at least four clocks apart on the 040.
+    if pipeline["looped"].as_i64()?.checked_add(4)? > execute
+        || !["conversion", "fpu_execute", "normalization"]
+            .into_iter()
+            .map(|name| &pipeline[name])
+            .chain(registers)
+            .all(|v| v.as_i64().is_some_and(|t| t <= ready))
+    {
+        return None;
+    }
+    let delta = advance.unwrap_or(execute.checked_neg()?);
+    for name in ["calculate", "fetch", "execute"] {
+        let stage = field(pipeline, name)?;
+        *stage = stage.as_i64()?.checked_add(delta)?.into();
+    }
+    bytes.clear();
+    rmpv::encode::write_value(&mut bytes, &state).ok()?;
+    Some((bytes, execute))
+}
 
 /// The CPU-side state at a loop's head: everything a pure turn reads or
 /// leaves behind. Equal fingerprints at two heads, with no bytes read
@@ -22,6 +69,7 @@ use super::*;
 pub(crate) struct LoopFingerprint {
     /// The core and the machine's runtime state, as their save-state bytes.
     core: Vec<u8>,
+    clock_040: Option<i64>,
     icache: Option<Box<crate::cache::CpuCache>>,
     dcache: Option<Box<crate::cache::CpuCache>>,
     /// The `CpuBus` latches the next instruction's accesses start from.
@@ -30,6 +78,15 @@ pub(crate) struct LoopFingerprint {
 }
 
 impl LoopFingerprint {
+    pub(crate) fn repeats_after(&self, start: &Self, cycles: u32) -> bool {
+        self.same_as(start)
+            && match (self.clock_040, start.clock_040) {
+                (Some(end), Some(begin)) => end.checked_sub(begin) == Some(i64::from(cycles)),
+                (None, None) => true,
+                _ => false,
+            }
+    }
+
     pub(crate) fn same_as(&self, other: &Self) -> bool {
         self.latches == other.latches
             && self.bus == other.bus
@@ -147,12 +204,22 @@ impl M68kMachine {
 
     /// The CPU-side state at this instruction boundary (see
     /// [`LoopFingerprint`]).
-    pub(crate) fn wait_fingerprint(&self) -> Result<LoopFingerprint> {
-        let mut core = Vec::with_capacity(4096);
-        serialize_component(&mut core, &self.cpu, "CPU core")?;
+    pub(crate) fn wait_fingerprint(&self) -> Result<Option<LoopFingerprint>> {
+        let (mut core, clock_040) = if self.is_040() {
+            let Some((bytes, clock)) = shift_pipeline_040(&self.cpu, None) else {
+                // An unsettled pipeline cannot prove a period.
+                return Ok(None);
+            };
+            (bytes, Some(clock))
+        } else {
+            let mut bytes = Vec::with_capacity(4096);
+            serialize_component(&mut bytes, &self.cpu, "CPU core")?;
+            (bytes, None)
+        };
         serialize_component(&mut core, &self.runtime_state(), "machine runtime")?;
-        Ok(LoopFingerprint {
+        Ok(Some(LoopFingerprint {
             core,
+            clock_040,
             icache: self.bus.icache.clone(),
             dcache: self.bus.dcache.clone(),
             latches: (
@@ -163,7 +230,34 @@ impl M68kMachine {
                 self.bus.sampled_irq_level,
             ),
             bus: self.bus.bus.cpu_side_state(),
-        })
+        }))
+    }
+
+    fn is_040(&self) -> bool {
+        matches!(
+            self.cpu.cpu_type,
+            CpuType::M68040 | CpuType::M68LC040 | CpuType::M68EC040
+        )
+    }
+
+    /// Restore the absolute stage clocks that executing the periods would
+    /// have left in a snapshot. Only called on the precise path.
+    pub(crate) fn advance_wait_pipeline(&mut self, cycles: u64) -> bool {
+        if !self.is_040() {
+            return true;
+        }
+        let Ok(delta) = i64::try_from(cycles) else {
+            return false;
+        };
+        let Some((bytes, _)) = shift_pipeline_040(&self.cpu, Some(delta)) else {
+            return false;
+        };
+        let Ok(mut next) = rmp_serde::from_slice::<CpuCore>(&bytes) else {
+            return false;
+        };
+        next.last_exception_vector = self.cpu.last_exception_vector;
+        self.cpu = next;
+        true
     }
 
     /// Whether an interrupt the CPU would take is asserted at its pins now:
@@ -185,10 +279,9 @@ impl M68kMachine {
         }
     }
 
-    /// Advance the machine through `cck` colour clocks of skipped loop
-    /// turns, as one CPU slice: the chipset and the timed devices advance
-    /// exactly as the turns' instructions would have advanced them, and
-    /// the CPU, which those turns leave as they found it, is untouched.
+    /// Advance the chipset and timed devices through `cck` colour clocks of
+    /// skipped turns as one CPU slice. The caller has already advanced any
+    /// absolute pipeline clocks.
     /// Returns the colour clocks the slice advanced.
     pub(crate) fn skip_wait_turns(&mut self, cck: u32) -> u32 {
         self.bus.bus.begin_cpu_slice();
