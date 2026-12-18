@@ -638,6 +638,24 @@ and 68030. The probes still use the same boot block and binaries.
   reads now give equal heights. The extra cost of misaligned longword
   reads stays at 18 lines over 1800 passes.
 
+The 2026-12-18 refresh to `8a2d531c06` enters the probe at $30000 on line
+157 instead of 265 on the OCS and ECS machines, about 0.36 s earlier in the
+boot, and on line 85 instead of 67 on the AGA machine. Seven of the ten
+renders changed: `timing-test`, `a500-cia-request`, `jit-bus-boundary`,
+`posprobe-v8`, `a500-display-boundaries`, `irqprobe-window` and
+`memprobe-chipmirror-ecs`. The other 97 matched pixel for pixel.
+
+The old ROM reproduced six of the seven exactly, using a temporary boot
+block that disables interrupts and DMA after the disk read, waits for a
+chosen beam line and runs a few NOPs before the jump. Line 40 was enough
+for `posprobe-v8`, `a500-display-boundaries` and
+`memprobe-chipmirror-ecs`. `irqprobe-window` matched on line 40 with three
+NOPs, `jit-bus-boundary` on line 120 with seven and `a500-cia-request` on
+line 157 with none.
+
+In the timing table, rows 0, 8, 9, 15 and 17 moved by one tick and row 23
+by ten. Row 22, the first VERTB poll, went from $16 back to $22.
+
 The OneROM A500 CIA/interrupt timing corrections refresh these two references:
 the timing table changes with the corrected CIA transfer, START/STOP,
 running FORCE LOAD hold, interrupt timing and fixed-DMA starvation counting;

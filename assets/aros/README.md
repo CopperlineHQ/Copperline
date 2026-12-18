@@ -17,6 +17,59 @@ The two halves are consumed exactly as WinUAE and FS-UAE take them.
 
 ## Provenance
 
+Copperline ROM 46.12 was built on 2026-12-18 from
+[`CopperlineHQ/AROS_ROM` at `8a2d531c06`](https://github.com/CopperlineHQ/AROS_ROM/commit/8a2d531c062aa985ba9d92c482a34836b8bd54fb)
+on `main`, without local patches. The fork starts from
+[upstream AROS `06b625d7f2`](https://github.com/aros-development-team/AROS/commit/06b625d7f2a965aed05efcedad02493273697243).
+
+Changes since the 2026-12-12 build (`cce29f497e`):
+
+- Boot and runtime memory use is lower. The boot process becomes the
+  shell, the console is set up when first needed, resident modules and
+  workers start on demand, and HIDD dispatch data stays in ROM
+  (`aee0c37270`).
+- More low Chip RAM is free when a boot block runs, for trackloaders that
+  load to fixed addresses without allocating them. Task stacks come from
+  the top of RAM (`977134f3b9`), trackdisk.device takes its buffers when
+  it starts and creates its track cache only for filesystems
+  (`12fda96001`), and the no-media screen stays clear of low Chip RAM
+  (`5783d61c2d`). The track cache is freed when memory runs low
+  (`cdc95b1185`).
+- Boot blocks are entered with the registers and condition codes that
+  Kickstart passes (`917e031af0`).
+- The ROM banks are no longer listed as memory in Exec's MemList
+  (`2aabf91317`).
+- ata.device no longer frees a controller twice when it is expunged
+  (`9d73130c4c`).
+- `ChangeScreenBuffer()` and `ChangeVPBitMap()` report a flip the display
+  cannot show instead of replying as if it had happened (`a143f0dfce`).
+  Masked blits the blitter cannot do go to the generic code
+  (`b424e02fa5`).
+- The console handler accepts closes and lock releases while a read is
+  waiting (`56d53c10e6`).
+- The no-media screen is redrawn in hires, with a night skyline behind
+  the drive (`7a8cc10381`).
+
+Built with GCC 6.5.0 and binutils 2.32, the main bank uses 519,012 bytes
+(5,276 spare) and the extended bank uses 494,636 bytes (29,652 spare).
+They hold 76 resident modules: the 75 of the previous build and
+amigainput.resource in the extended bank.
+
+Free memory at `--run` entry, from a bare assembler probe calling
+`AvailMem(0)` on Copperline `557d4ab6` with `--factory` and no Fast RAM.
+Both columns use the same probe:
+
+| Machine                       | `cce29f497e` | `8a2d531c06` |  Change |
+|-------------------------------|-------------:|-------------:|--------:|
+| A500, 512K chip + 512K slow   |      785,408 |      882,664 | +97,256 |
+| A500, 1 MB chip only          |      788,656 |      882,840 | +94,184 |
+| A1200, 2 MB chip only         |    1,823,928 |    1,878,704 | +54,776 |
+
+On the 512K chip + 512K slow A500, free chip RAM rises from 509,112 to
+522,744 bytes.
+
+## Earlier builds
+
 Copperline ROM 46.12 was built on 2026-12-12 from
 [`CopperlineHQ/AROS_ROM` at `cce29f497e`](https://github.com/CopperlineHQ/AROS_ROM/commit/cce29f497e8c976f3bf55f43db3e43ec137c879f)
 on `main`, without local patches. The fork starts from
@@ -45,8 +98,6 @@ in size from the one used in November.
 | A1200, 2 MB chip only         |    1,824,008 |      1,823,928 |
 
 On the 512K chip + 512K slow A500, free chip RAM stays at 509,112 bytes.
-
-## Earlier builds
 
 The 2026-11-20 refresh used upstream AROS master `b6dcaeeaa2` with no
 local patch or unmerged pull request.
@@ -774,7 +825,7 @@ build cleanly on macOS. To use the source revision shipped here, run
 
     git clone https://github.com/CopperlineHQ/AROS_ROM.git
     cd AROS_ROM
-    git checkout --detach cce29f497e8c976f3bf55f43db3e43ec137c879f
+    git checkout --detach 8a2d531c062aa985ba9d92c482a34836b8bd54fb
     git submodule update --init --recursive
     mkdir ../build && cd ../build
     ../AROS_ROM/configure --target=amiga-m68k    # needs python3-mako and python3-yaml
