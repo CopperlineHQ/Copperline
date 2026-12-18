@@ -10,6 +10,9 @@ for the earlier release notes.
 
 ### Added
 
+- An experimental Wolf container recipe and a PAL test program for
+  streaming Copperline to Moonlight on Linux
+  ([#1163](https://github.com/CopperlineHQ/Copperline/issues/1163)).
 - The launcher's **Load...** lists up to six recent configurations.
   **Keep current DF0** lets you boot another configuration with the
   mounted floppy and its swap playlist

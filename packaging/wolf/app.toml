@@ -1,0 +1,26 @@
+# Insert inside Wolf's moonlight-profile-id, before the next [[profiles]].
+[[profiles.apps]]
+title = "Copperline"
+start_virtual_compositor = true
+start_audio_server = true
+
+[profiles.apps.runner]
+type = "docker"
+name = "WolfCopperline"
+image = "localhost/copperline-wolf:local"
+mounts = []
+devices = []
+ports = []
+env = ["GOW_REQUIRED_DEVICES=/dev/input/event* /dev/dri/*"]
+# Wolf's hotplug helper creates device nodes and sends udev events in the
+# app's own namespace. Only Wolf needs a network connection to Moonlight.
+base_create_json = '''
+{
+  "HostConfig": {
+    "NetworkMode": "none",
+    "Privileged": false,
+    "CapAdd": ["MKNOD", "NET_RAW", "NET_ADMIN"],
+    "DeviceCgroupRules": ["c 13:* rmw"]
+  }
+}
+'''

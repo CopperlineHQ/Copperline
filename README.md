@@ -179,6 +179,7 @@ The manual is published at [copperline.dev/docs](https://copperline.dev/docs/) a
 - [Troubleshooting](docs/guide/troubleshooting.md) - Version matching, compatibility, and known limits
 - [User Interface](docs/guide/ui.md) - Windows, menus, recordings, shortcuts, and gamepad calibration
 - [Terminal Display](docs/guide/terminal.md) - Running interactively inside Kitty-protocol terminals
+- [Streaming to Moonlight](docs/guide/moonlight.md) - Experimental Wolf container for Linux hosts without a desktop
 - [WHDLoad Support](docs/guide/whdload.md) - Direct WHDLoad package loading and library management
 - [Direct Executable Launching](docs/guide/run.md) - Running cross-compiled Amiga binaries
 - [Floppy Hardware Bridge](docs/guide/fluxbridge.md) - Real floppy drives via Greaseweazle

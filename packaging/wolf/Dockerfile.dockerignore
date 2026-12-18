@@ -1,0 +1,13 @@
+# Keep local media, configs, and all other build products out of the context.
+**
+!LICENSE
+!assets/aros/ACKNOWLEDGEMENTS
+!assets/aros/LICENSE
+!assets/aros/README.md
+!assets/aros/aros-amiga-m68k-ext.bin
+!assets/aros/aros-amiga-m68k-rom.bin
+!assets/egui/THIRD_PARTY_FONTS.txt
+!packaging/wolf/asound.conf
+!packaging/wolf/copperline.toml
+!packaging/wolf/startup-app.sh
+!target/release/copperline
