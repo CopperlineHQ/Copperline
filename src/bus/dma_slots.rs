@@ -1609,7 +1609,7 @@ impl Bus {
         let Some((start, stop)) = effective_ddf_window(
             self.agnus.revision(),
             bplcon0,
-            self.denise.ddfstrt,
+            self.bitplane_ddfstrt_on_line(previous),
             previous,
             self.harddis_for(bplcon0),
         ) else {
@@ -1637,6 +1637,24 @@ impl Bus {
             Some(held) if held.vpos == vpos => held.ddfstop,
             _ => self.denise.ddfstop,
         }
+    }
+
+    /// Alice's start latch survives a line with no DDFSTOP match. SHW
+    /// then starts the next wide fetch at $18, before the new DDFSTRT
+    /// match. The sequencer tracks this latch even in wide fetch modes.
+    /// Keep the programmed start for inverted windows: a stop at or
+    /// before SHW clears the latch, and a stop between SHW and DDFSTRT
+    /// needs two runs (see effective_bitplane_ddf_window).
+    pub(super) fn bitplane_ddfstrt_on_line(&self, ddfstop: u16) -> u16 {
+        let ddfstrt = self.denise.ddfstrt;
+        if !self.ddf_seq_active() && self.ddf_seq_line_initial.get().bphstart {
+            let mask = crate::chipset::agnus::ddf_register_mask(self.agnus.revision());
+            let start = ddfstrt & mask;
+            if start > BITPLANE_DDF_HARD_START && start <= (ddfstop & mask) {
+                return BITPLANE_DDF_HARD_START;
+            }
+        }
+        ddfstrt
     }
 
     pub(super) fn bitplane_slot_active_at(&self, vpos: u32, hpos: u32) -> bool {
@@ -1756,11 +1774,12 @@ impl Bus {
 
     pub(super) fn bitplane_slot_plan_for_bplcon0(&self, bplcon0: u16) -> Option<BitplaneSlotPlan> {
         let dmacon = self.effective_bitplane_dmacon();
+        let ddfstop = self.bitplane_ddfstop_on_line(self.agnus.vpos);
         let key = BitplaneSlotKey {
             bplen: dmacon & (DMACON_DMAEN | DMACON_BPLEN) == (DMACON_DMAEN | DMACON_BPLEN),
             bplcon0: bitplane_slot_plan_bplcon0_key(bplcon0, self.aga_enabled()),
-            ddfstrt: self.denise.ddfstrt,
-            ddfstop: self.bitplane_ddfstop_on_line(self.agnus.vpos),
+            ddfstrt: self.bitplane_ddfstrt_on_line(ddfstop),
+            ddfstop,
             fmode: self.agnus.fmode(),
             harddis: self.harddis_for(bplcon0),
         };

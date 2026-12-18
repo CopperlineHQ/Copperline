@@ -165,12 +165,11 @@ An off-grid DDFSTRT interacts with the scroll in both fetch regimes. An
 FMODE=0 fetch placed off the shifter reload grid rounds UP (the data is
 late for its own slot), and a scroll that covers the lateness catches the
 floor slot one gulp earlier (vAmiga-verified, `ddfprobe-phase`). On a wide
-FMODE fetch, Agnus masks DDFSTRT DOWN to the fetch-unit grid, so the data
-arrives `earliness` px early relative to the programmed start, and
-Denise's reload comparator runs on the absolute hpos gulp grid (it never
-sees where the fetch started), so the fold boundary is the data-arrival
-distance past the grid point: `earliness + pipeline`, with an 8-cck
-fetch-to-comparator pipeline. Scroll taps at or past the boundary see the
+FMODE fetch, the shifter uses the grid point at or before the DMA run
+start as its reference. The distance from that point to the run start
+in pixels is `earliness`. Denise's reload comparator runs on the absolute
+hpos gulp grid, so the fold boundary is `earliness + pipeline`, with an
+8-cck fetch-to-comparator pipeline. Scroll taps at or past the boundary see the
 next gulp's data and sit one full gulp left of taps below it, and an
 exactly on-grid start folds from the pipeline alone (taps at or past 16
 lo-res px). The boundary wraps at the gulp: a tap reloads on the first
@@ -525,11 +524,14 @@ A standard lo-res `$81`/`$38` picture is flush with that edge; a standard
 hi-res `$81`/`$3C` picture starts its 640 fetched pixels one lo-res pixel
 inside the window (matching vAmiga), with no wider leading border.
 
-Wide-FMODE DMA fetches start from the revision-masked DDFSTRT comparator
-value and complete whole units, but the displayed shifter origin is still
-quantized by the FMODE fetch gulp; the renderer keeps those two effects
-separate. That absolute gulp grid remains linear below the standard fetch
-slots rather than clamping at the `$18` hard start. In lo-res BPL64,
+Wide-FMODE DMA fetches normally start at the revision-masked DDFSTRT
+match and complete whole units. When a latched BPHSTART restarts DMA
+at the hard window, the captured row supplies the `$18` origin for
+both shifter placement and the BPLCON1 scroll phase, even if the
+programmed start predicts the same word count. The displayed shifter
+origin is quantized by the FMODE fetch gulp. That absolute gulp grid
+remains linear below the standard fetch slots, even below the `$18`
+hard start. In lo-res BPL64,
 DDFSTRT `$18` / DDFSTOP `$B8` therefore puts the whole first 64-pixel gulp
 left of a standard `$81` DIW and fills the window with the remaining five
 gulps; `ddfprobe-agaorigin` pins the hidden first gulp and the flush right

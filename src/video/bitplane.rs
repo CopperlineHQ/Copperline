@@ -3679,18 +3679,19 @@ fn line_control_at_x(
 
 /// Rewrite a row's DDFSTRT/DDFSTOP so the register-derived fetch geometry
 /// matches the captured sequencer run (origin colour clock + word count).
-/// FMODE=0 only. A run origin below the hardware start window ($18) is kept
+/// A run origin below the hardware start window ($18) is kept
 /// as-is: a DDFSTRT comparator match below $18 starts the run at its raw
 /// position when the sequencer's SHW latch survived from the previous line,
 /// and the fetched picture sits linearly left of the standard grid
 /// (hardware-verified by the vAmigaTS Agnus/DDF oldhwstop3/4 A500 photos).
 fn apply_captured_fetch_geometry(control: &mut ControlState, origin: u16, words: usize) {
-    if control.fetch_quantum() != 1 || words == 0 {
+    if words == 0 {
         return;
     }
-    let words_per_unit = (8 / control.fetch_cck_per_word() as usize).max(1);
+    let unit = control.fetch_unit();
+    let words_per_unit = (unit / control.fetch_cck_per_word()) as usize;
     let units = words.div_ceil(words_per_unit);
-    let synth_stop = origin + ((units.saturating_sub(1)) as u16) * 8;
+    let synth_stop = origin + (units.saturating_sub(1) as u16) * unit as u16;
     // Capture is positive evidence of a run even at CCK 0. Keep that fact
     // separate from the register value so fetch plans and content bounds
     // do not mistake it for an unprogrammed window.
@@ -6036,7 +6037,7 @@ fn render_from_input_with_scratch(
             // never ran (the oldhwstop band-entry rows), and the register-
             // derived maximum would otherwise disagree with the captured
             // planes and push the row onto the fallback re-fetch path. A
-            // wide-FMODE row has no run origin, but its capture is sized to
+            // wide-FMODE row may have no run origin, but its capture is sized to
             // the run the bus fetched (a DDFSTOP rewritten after the run
             // stopped describes a window that never ran), so it is the
             // authority too.
