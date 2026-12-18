@@ -528,13 +528,14 @@ impl App {
                 {
                     if let Some(pos) = self.cursor_pos {
                         let layout = bar_layout(&self.media_bar());
-                        if let Some(
-                            control @ (BarControl::DriveLoad(_)
-                            | BarControl::DriveSwap(_)
-                            | BarControl::DriveEject(_)),
-                        ) = control_at(pos, &layout)
-                        {
-                            self.activate_bar_control(control);
+                        match control_at(pos, &layout) {
+                            Some(
+                                control @ (BarControl::DriveLoad(_)
+                                | BarControl::DriveSwap(_)
+                                | BarControl::DriveEject(_)),
+                            ) => self.activate_bar_control(control),
+                            None => self.christmas.click(pos),
+                            _ => {}
                         }
                     }
                     return true;

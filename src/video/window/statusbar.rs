@@ -219,11 +219,14 @@ pub(super) fn draw_status_bar(canvas: &mut dyn Canvas, view: &StatusBarView) {
         // machine that pauses or steps "by itself" is explicable.
         bar_text(
             canvas,
-            (KBD_TOGGLE_X.saturating_sub(44)) * texture_scale,
+            CCP_X * texture_scale,
             (status_bar_top() + STATUS_CONTROL_Y + 2) * texture_scale,
             "CCP",
             STATUS_TEXT,
         );
+    }
+    if let Some(elf) = view.elf {
+        elf.draw(canvas, &layout, view.control_connected);
     }
     draw_volume_control(
         canvas,
@@ -302,7 +305,10 @@ pub(super) struct StatusBarView {
     pub(super) hover: Option<BarControl>,
     /// A control-protocol client is attached (--control-gui).
     pub(super) control_connected: bool,
+    pub(super) elf: Option<christmas::Frame>,
 }
+
+pub(super) const CCP_X: usize = KBD_TOGGLE_X.saturating_sub(44);
 
 /// A clickable status-bar control, used for hit-testing and hover.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

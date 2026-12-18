@@ -1637,6 +1637,7 @@ pub struct App {
     /// COPPERLINE_DIAG_CURSOR click trace logs it alongside the mapped
     /// pixel.
     last_cursor_phys: Option<winit::dpi::PhysicalPosition<f64>>,
+    christmas: christmas::Elf,
     volume_dragging: bool,
     /// The volume the speaker glyph muted from; clicking it at 0% restores
     /// this, or full volume when there is nothing to restore. Slider and
@@ -3510,6 +3511,7 @@ impl App {
             cursor_pos: None,
             last_display_cursor_pos: None,
             last_cursor_phys: None,
+            christmas: christmas::Elf::new(),
             volume_dragging: false,
             volume_before_mute: None,
             scroll_hold: None,
@@ -6179,7 +6181,7 @@ impl ApplicationHandler for App {
                                         .follow_pointer(crate::video::nav::NavTarget::Bar(control));
                                     self.activate_bar_control(control)
                                 }
-                                None => {}
+                                None => self.christmas.click(pos),
                             }
                         }
                     }
@@ -6350,6 +6352,7 @@ impl ApplicationHandler for App {
                     keyboard_panel_shown: super::keyboard_panel_shown(),
                     hover,
                     control_connected,
+                    elf: self.christmas.frame,
                 };
                 let mut osd = self.active_osd_text();
                 let mut osd_wrap = self.osd.as_ref().is_some_and(|osd| osd.wrap);
@@ -7445,9 +7448,16 @@ impl ApplicationHandler for App {
         // instead of uploading/presenting it again at the field rate.
         if !headless_capture {
             let redraw_state = self.main_redraw_state();
+            let elf_changed = self.christmas.update(
+                host_poll_started,
+                running && !super::status_bar_hidden(),
+                &redraw_state.media,
+                redraw_state.control_connected,
+            );
             let chrome_changed = self.last_main_redraw_state != Some(redraw_state);
             if self.main_presentation_dirty
                 || chrome_changed
+                || elf_changed
                 // Opening a static menu/panel is not itself a reason to
                 // upload and present the whole framebuffer every scheduler
                 // pass. New emulated pictures and UI interactions already
@@ -8887,6 +8897,7 @@ mod app_panels;
 mod app_session;
 mod bezel;
 mod card_monitors;
+mod christmas;
 mod console;
 #[cfg(feature = "control")]
 mod control;
