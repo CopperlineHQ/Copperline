@@ -1379,6 +1379,7 @@ mod tests {
                         keyboard_panel_shown: paused,
                         hover: None,
                         control_connected: !powered_on,
+                        elf: None,
                     },
                     None,
                 ));
@@ -1414,6 +1415,7 @@ mod tests {
                         keyboard_panel_shown: false,
                         hover,
                         control_connected: false,
+                        elf: None,
                     },
                     focus,
                 ));

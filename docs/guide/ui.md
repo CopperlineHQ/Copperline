@@ -238,6 +238,14 @@ left to right it holds:
   Power-on fill policy) or powers off back to the test screen; reboot is a
   warm reset.
 
+From 1 December through 1 January, keep an eye on the space between the
+drive buttons and the keyboard. If there's room, a visitor drops by while
+the Amiga is running. Try clicking him. The dates follow the host's local
+calendar, even with a frozen Amiga clock.
+
+Set `COPPERLINE_XMAS=0` before launch to switch off the animation, or
+`COPPERLINE_XMAS=1` to preview it any time of year with shorter waits.
+
 (on-screen-keyboard)=
 ## On-screen keyboard
 

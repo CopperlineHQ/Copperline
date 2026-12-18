@@ -58,7 +58,7 @@ fn single_drive_media() -> MediaBar {
     MediaBar { drives, cd: None }
 }
 
-fn media(connected: usize, cd: Option<bool>) -> MediaBar {
+pub(super) fn media(connected: usize, cd: Option<bool>) -> MediaBar {
     let mut drives = [DriveBar::default(); 4];
     for drive in drives.iter_mut().take(connected) {
         *drive = DriveBar {
@@ -71,7 +71,7 @@ fn media(connected: usize, cd: Option<bool>) -> MediaBar {
     MediaBar { drives, cd }
 }
 
-fn view(status: FrontPanelStatus, powered_on: bool, paused: bool) -> StatusBarView {
+pub(super) fn view(status: FrontPanelStatus, powered_on: bool, paused: bool) -> StatusBarView {
     StatusBarView {
         status,
         powered_on,
@@ -81,6 +81,7 @@ fn view(status: FrontPanelStatus, powered_on: bool, paused: bool) -> StatusBarVi
         keyboard_panel_shown: false,
         hover: None,
         control_connected: false,
+        elf: None,
     }
 }
 
@@ -4983,6 +4984,7 @@ fn status_bar_draws_cd_buttons_only_on_cd_machines() {
         keyboard_panel_shown: false,
         hover: None,
         control_connected: false,
+        elf: None,
     };
     draw_status_bar_into(&mut frame, &v, scale);
     // The disc body below the hub.
