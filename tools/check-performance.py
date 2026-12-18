@@ -23,6 +23,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 POLICY = ROOT / "tools/performance/baseline.json"
 ROM_NAMES = ("aros-amiga-m68k-rom.bin", "aros-amiga-m68k-ext.bin")
+PAL_FRAME_MS = 20
 NUMBER = r"([0-9]+(?:\.[0-9]+)?)"
 SUMMARY = re.compile(
     rf"^bench: {NUMBER}s emulated in {NUMBER}s wall, ([0-9]+) frames .*?$",
@@ -82,8 +83,13 @@ class Sample:
         return self.wall_seconds / self.frames
 
     @property
+    def frame_signature(self):
+        return (self.frames, self.presented, self.checksum)
+
+    @property
     def signature(self):
-        return (self.emulated_seconds, self.frames, self.presented, self.checksum)
+        # A single binary must also repeat its exact stopping time.
+        return (self.emulated_seconds, self.frame_signature)
 
 
 def parse_sample(output, seconds, render):
@@ -160,13 +166,20 @@ def evaluate(pairs, max_regression_percent):
     median = statistics.median(ratios)
     mad_fraction = statistics.median(abs(ratio - median) for ratio in ratios) / median
     regression = (median - 1) * 100
-    changed = pairs[0][0].signature != pairs[0][1].signature
+    # step_frame stops on a CPU budget boundary. Two builds can retire the
+    # same frames and stop at different points in the next one. Use the
+    # benchmark's printed millisecond precision for the cutoff.
+    baseline, candidate = pairs[0]
+    emulated_delta_ms = round((candidate.emulated_seconds - baseline.emulated_seconds) * 1000)
+    changed = (baseline.frame_signature != candidate.frame_signature
+               or abs(emulated_delta_ms) >= PAL_FRAME_MS)
     result = {
         "baseline_median_ms_per_frame": statistics.median(pair[0].cost for pair in pairs) * 1000,
         "candidate_median_ms_per_frame": statistics.median(pair[1].cost for pair in pairs) * 1000,
         "paired_ratios": ratios,
         "paired_ratio_mad_percent": mad_fraction * 100,
         "regression_percent": regression,
+        "emulated_delta_ms": emulated_delta_ms,
         "workload_changed": changed,
         "passed": not changed and mad_fraction <= 0.05 and regression <= max_regression_percent,
     }
@@ -233,15 +246,17 @@ def compare(args, policy):
     summary = ["# AROS performance gate", "",
                f"Baseline: `{policy['baseline_revision']}`. "
                f"Limit: {policy['max_regression_percent']}% slower, median of {policy['pairs']} alternating pairs.",
-               "", "| Workload | Baseline ms/frame | Candidate ms/frame | Median paired change | Result |",
-               "| --- | ---: | ---: | ---: | --- |"]
+               "", "| Workload | Baseline ms/frame | Candidate ms/frame | Median paired change "
+               "| Emulated time change | Result |",
+               "| --- | ---: | ---: | ---: | ---: | --- |"]
     for case in report["cases"]:
         if "regression_percent" not in case:
-            summary.append(f"| {case['name']} | - | - | - | FAIL: {case['error']} |")
+            summary.append(f"| {case['name']} | - | - | - | - | FAIL: {case['error']} |")
         else:
             summary.append(f"| {case['name']} | {case['baseline_median_ms_per_frame']:.3f} | "
                            f"{case['candidate_median_ms_per_frame']:.3f} | "
                            f"{case['regression_percent']:+.2f}% | "
+                           f"{case['emulated_delta_ms']:+d} ms | "
                            f"{'PASS' if case['passed'] else 'FAIL'}"
                            + (f": {case['error']}" if "error" in case else "") + " |")
     (output / "summary.md").write_text("\n".join(summary) + "\n")

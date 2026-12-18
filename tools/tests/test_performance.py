@@ -23,10 +23,10 @@ sys.modules[spec.name] = performance
 spec.loader.exec_module(performance)
 
 
-def log(wall=5, render=False, frames=1498):
+def log(wall=5, render=False, frames=1498, emulated=30.006):
     rendered = f", {frames} presented (1300 unchanged, 371 renders skipped)" if render else ""
     return (
-        f"bench: 30.006s emulated in {wall:.3f}s wall, {frames} frames (300.0/s), realtime x6.00{rendered}\n"
+        f"bench: {emulated:.3f}s emulated in {wall:.3f}s wall, {frames} frames (300.0/s), realtime x6.00{rendered}\n"
         "bench frame ms: mean=2.33 p50=2.47 p90=2.87 p95=3.09 p99=3.50 max=5.18\n"
         "bench budget: 0 of 1841 frames over the 20ms PAL budget\n"
         + ("bench render checksum: 0x2c934000000\n" if render else "")
@@ -45,7 +45,7 @@ class SampleTests(unittest.TestCase):
     def test_missing_duplicate_nonfinite_incomplete_and_wrong_modes_fail(self):
         for output, render in (
             ("", False), (log() * 2, False), (log().replace("5.000", "nan"), False),
-            (log().replace("30.006", "0.000"), False), (log(frames=0), False),
+            (log(emulated=29.999), False), (log(emulated=30.051), False), (log(frames=0), False),
             (log().replace("1841", "1000"), False), (log(render=True), False),
             (log(), True), (log(render=True).replace("1498 presented", "0 presented"), True),
             (log(render=True).replace("bench render checksum", "missing"), True),
@@ -91,13 +91,36 @@ class SampleTests(unittest.TestCase):
         pairs = [(sample(), sample())] * 5
         for broken in (
             [], pairs[:4], pairs[:4] + [(sample(), replace(sample(), frames=1499))],
+            pairs[:4] + [(replace(sample(), emulated_seconds=30.007), sample())],
         ):
             with self.subTest(pairs=broken), self.assertRaises(ValueError):
                 performance.evaluate(broken, 10)
 
+    def test_same_frames_can_end_at_different_cpu_steps_across_builds(self):
+        for render in (False, True):
+            with self.subTest(render=render):
+                # The A1200 cold boot with the old and new 68020 timings.
+                baseline = performance.parse_sample(log(render=render, frames=1497, emulated=30.013), 30, render)
+                candidate = replace(baseline, emulated_seconds=30.001)
+                result = performance.evaluate([(baseline, candidate)] * 5, 10)
+                self.assertTrue(result["passed"])
+                self.assertFalse(result["workload_changed"])
+                self.assertEqual(result["emulated_delta_ms"], -12)
+                slow = replace(candidate, wall_seconds=6)
+                self.assertFalse(performance.evaluate([(baseline, slow)] * 5, 10)["passed"])
+
+    def test_emulated_time_difference_must_be_less_than_one_pal_frame(self):
+        for delta_ms in (-21, -20, -19, 19, 20, 21):
+            with self.subTest(delta_ms=delta_ms):
+                baseline = replace(sample(), emulated_seconds=30.025)
+                candidate = replace(sample(), emulated_seconds=30.025 + delta_ms / 1000)
+                result = performance.evaluate([(baseline, candidate)] * 5, 10)
+                self.assertEqual(result["passed"], abs(delta_ms) < 20)
+                self.assertEqual(result["workload_changed"], abs(delta_ms) >= 20)
+
     def test_cross_binary_workload_changes_fail_but_retain_diagnostic_ratios(self):
         for changed in (
-            replace(sample(), emulated_seconds=30.012), replace(sample(), frames=1499),
+            replace(sample(), emulated_seconds=30.026), replace(sample(), frames=1499),
             replace(sample(render=True), presented=1497), replace(sample(render=True), checksum="0x0"),
         ):
             baseline = sample(render=changed.presented is not None)
@@ -172,8 +195,10 @@ class ProcessTests(unittest.TestCase):
             with self.subTest(candidate_wall=wall):
                 baseline = self.binary("baseline", "import sys\n"
                                        f"print({log()!r} if '--render' not in sys.argv else {log(render=True)!r})\n")
+                core = log(wall, emulated=30.001)
+                render = log(wall, True, emulated=30.001)
                 candidate = self.binary("candidate", "import sys\n"
-                                        f"print({log(wall)!r} if '--render' not in sys.argv else {log(wall, True)!r})\n")
+                                        f"print({core!r} if '--render' not in sys.argv else {render!r})\n")
                 output = self.root / f"results-{wall}"
                 args = SimpleNamespace(baseline_binary=baseline, candidate_binary=candidate,
                                        policy=performance.POLICY, output=output)
@@ -183,8 +208,27 @@ class ProcessTests(unittest.TestCase):
                 self.assertEqual(report["passed"], expected == 0)
                 self.assertEqual(len(report["cases"]), 4)
                 self.assertTrue(all(len(case["pairs"]) == 5 for case in report["cases"]))
-                self.assertIn("AROS performance gate", (output / "summary.md").read_text())
+                summary = (output / "summary.md").read_text()
+                self.assertIn("AROS performance gate", summary)
+                self.assertEqual(summary.count("-5 ms"), 4)
                 self.assertEqual(len(list(output.glob("*.log"))), 48)
+
+    def test_warmup_must_match_the_same_binary_to_the_millisecond(self):
+        args = SimpleNamespace(baseline_binary=performance.POLICY, candidate_binary=performance.POLICY,
+                               policy=performance.POLICY, output=self.root)
+
+        def run(binary, config, policy, render, path):
+            seconds = 30.007 if path.name.endswith("-warmup-candidate.log") else 30.006
+            return replace(sample(render=render), emulated_seconds=seconds)
+
+        with (
+            patch.object(performance, "run_sample", run),
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            self.assertEqual(performance.compare(args, self.policy), 1)
+        summary = (self.root / "summary.md").read_text()
+        self.assertEqual(summary.count("FAIL: warmup workload differs"), 4)
 
     def test_workload_change_keeps_metrics_and_failure_in_both_reports(self):
         baseline = self.binary("baseline", "import sys\n"
