@@ -26,10 +26,14 @@ mouse first.
 From the Copperline source root, with the
 [Linux build dependencies](getting-started.md#system-requirements) installed,
 build the native binary and the image on the machine running Wolf's Docker
-daemon. Use the default Cargo target directory. The image includes the
-bundled AROS ROM. Keep your own media outside the build context.
+daemon. Use the default Cargo target directory. The image includes the same
+bundled ROMs as the release packages. `tools/fetch-whdload.sh` downloads the
+[WHDLoad support archives](whdload.md#whdload-support-archives) and is only
+needed if you plan to run WHDLoad games. Keep your own media outside the
+build context.
 
 ```sh
+tools/fetch-whdload.sh
 cargo build --release --locked --bin copperline
 docker build -f packaging/wolf/Dockerfile -t localhost/copperline-wolf:local .
 ```
@@ -47,11 +51,17 @@ docker build -f packaging/wolf/Dockerfile -t localhost/copperline-wolf:local .
    Copperline. End the session before editing its files or rebuilding.
 
 Wolf mounts a persistent home at `/home/retro`. The first launch copies the
-example `copperline.toml` there. With Wolf's default storage layout, edit
-`/etc/wolf/profile_data/moonlight-profile-id/Copperline/copperline.toml`
-on the host. Subsequent launches keep your edits. Save states and other
+example `copperline.toml` there. On the host, edit
+`/etc/wolf/<app_state_folder>/Copperline/copperline.toml`. Wolf gives each
+paired client its own folder, a long number by default. Look for
+`app_state_folder` in the client's `[[paired_clients]]` entry in
+`config.toml`. The `profile_data` path in Wolf's documentation is for apps
+started from inside Wolf UI, not directly from Moonlight.
+
+Subsequent launches keep your edits. Save states and other
 [host files](ui.md#where-files-go) live under `Documents/Copperline` in
-the same home.
+the same home. Each paired client starts with its own copy of the example
+config and does not see another client's files.
 
 ## Boot a disk
 
