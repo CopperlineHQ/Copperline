@@ -364,6 +364,11 @@ no disk at that moment logs a warning and the run carries on; naming a drive
 that is not connected is refused at startup, as for `--insert-disk-after`
 (raise `--floppy-drives` or configure the drive).
 
+If the drive still holds a disk, `--insert-disk-after` starts a swap at
+the scheduled time. The Amiga sees an empty drive for two emulated seconds,
+then the new disk. To control the interval yourself, schedule an eject
+first. Insertion into an empty drive takes effect at the specified time.
+
 Ejects share one schedule with `--insert-disk-after` and
 `--defer-disk-insert`, applied in timestamp order, so a removal followed by
 a different disk is two flags:

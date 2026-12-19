@@ -284,6 +284,8 @@ fn drive_id_poll_reports_high_density_with_an_hd_disk_inserted() -> Result<()> {
         ctrl.drives[1].image.as_ref().unwrap().density(),
         FloppyDensity::Hd
     );
+    assert_eq!(read_external_drive_id(&mut ctrl, 1), 0xFFFF_FFFF);
+    ctrl.tick(DISK_SWAP_CCK, 0, &mut []);
     assert_eq!(read_external_drive_id(&mut ctrl, 1), 0x5555_5555);
     ctrl.eject_disk_image(1)?;
     assert_eq!(read_external_drive_id(&mut ctrl, 1), 0xFFFF_FFFF);
@@ -293,6 +295,7 @@ fn drive_id_poll_reports_high_density_with_an_hd_disk_inserted() -> Result<()> {
     ctrl.insert_memory_disk_image_bytes(0, vec![0u8; ADF_SIZE], "dd0.adf".into(), true)?;
     assert_eq!(read_external_drive_id(&mut ctrl, 0), 0xFFFF_FFFF);
     ctrl.insert_memory_disk_image_bytes(0, vec![0u8; HD_ADF_SIZE], "hd0.adf".into(), true)?;
+    ctrl.tick(DISK_SWAP_CCK, 0, &mut []);
     assert_eq!(read_external_drive_id(&mut ctrl, 0), 0x5555_5555);
     Ok(())
 }
@@ -858,6 +861,7 @@ fn disk_change_line_settles_after_step_insert_and_eject() -> Result<()> {
     ctrl.tick(DISK_STATUS_SETTLE_CCK, 0, &mut []);
     assert_eq!(ctrl.cia_a_status_bits() & CIAA_DSKCHANGE, 0);
 
+    ctrl.tick(DISK_SWAP_CCK - DISK_STATUS_SETTLE_CCK, 0, &mut []);
     pulse_step(&mut ctrl, inward_high);
     ctrl.tick(DISK_STATUS_SETTLE_CCK, 0, &mut []);
     assert_ne!(ctrl.cia_a_status_bits() & CIAA_DSKCHANGE, 0);
@@ -869,6 +873,66 @@ fn disk_change_line_settles_after_step_insert_and_eject() -> Result<()> {
 
     let _ = fs::remove_file(first);
     let _ = fs::remove_file(second);
+    Ok(())
+}
+
+#[test]
+fn replacement_exposes_an_empty_drive_to_step_then_check_polling() -> Result<()> {
+    let mut ctrl = FloppyController::default();
+    let selected = drive_select_prb(0, true);
+    ctrl.insert_memory_disk_image_bytes(0, vec![0; ADF_SIZE], "a.adf".into(), true)?;
+    ctrl.write_prb(selected);
+    pulse_step(&mut ctrl, selected);
+    ctrl.tick(MOTOR_READY_CCK, 0, &mut []);
+    assert_ne!(ctrl.cia_a_status_bits() & CIAA_DSKCHANGE, 0);
+
+    // A loader that has rejected the disk can pulse /STEP before sampling
+    // /CHNG on every poll. It needs to see at least one poll with no disk.
+    ctrl.insert_memory_disk_image_bytes(0, vec![1; ADF_SIZE], "b.adf".into(), true)?;
+    ctrl.tick(PAULA_CLOCK_HZ, 0, &mut []);
+    pulse_step(&mut ctrl, selected);
+    ctrl.tick(DISK_STATUS_SETTLE_CCK, 0, &mut []);
+    assert_eq!(ctrl.cia_a_status_bits() & CIAA_DSKCHANGE, 0);
+    assert_ne!(ctrl.cia_a_status_bits() & CIAA_DSKRDY, 0);
+    assert!(ctrl.next_index_pulse_cck().is_none());
+
+    // Restoring mid-swap must preserve both the disk and the time left.
+    let bytes = rmp_serde::to_vec_named(&ctrl)?;
+    let mut ctrl: FloppyController = rmp_serde::from_slice(&bytes)?;
+    ctrl.tick(PAULA_CLOCK_HZ - DISK_STATUS_SETTLE_CCK, 0, &mut []);
+    assert_eq!(ctrl.cia_a_status_bits() & CIAA_DSKRDY, 0);
+    assert_eq!(ctrl.cia_a_status_bits() & CIAA_DSKCHANGE, 0);
+    pulse_step(&mut ctrl, selected);
+    ctrl.tick(DISK_STATUS_SETTLE_CCK, 0, &mut []);
+    assert_ne!(ctrl.cia_a_status_bits() & CIAA_DSKCHANGE, 0);
+    assert_eq!(ctrl.export_disk_image(0)?[0], 1);
+    Ok(())
+}
+
+#[test]
+fn pending_swap_ticks_while_deselected_and_eject_cancels_it() -> Result<()> {
+    let mut ctrl = FloppyController::default();
+    ctrl.insert_memory_disk_image_bytes(0, vec![0; ADF_SIZE], "a.adf".into(), true)?;
+    ctrl.insert_memory_disk_image_bytes(0, vec![1; ADF_SIZE], "b.adf".into(), true)?;
+    let due = ctrl.cck_until_idle().unwrap();
+    assert_eq!(due, DISK_SWAP_CCK + DISK_STATUS_SETTLE_CCK);
+    ctrl.tick(DISK_SWAP_CCK - 1, 0, &mut []);
+    assert_eq!(ctrl.next_insert_cck(), Some(1));
+    assert!(!ctrl.is_idle());
+    assert!(!ctrl.drive_sound_states()[0].disk);
+    ctrl.take_sound_media_changes();
+    ctrl.tick(1, 0, &mut []);
+    assert_eq!(ctrl.take_sound_media_changes(), 1);
+    assert!(ctrl.drive_sound_states()[0].disk);
+    ctrl.tick(DISK_STATUS_SETTLE_CCK, 0, &mut []);
+    assert!(ctrl.is_idle());
+
+    ctrl.insert_memory_disk_image_bytes(0, vec![2; ADF_SIZE], "c.adf".into(), true)?;
+    ctrl.eject_disk_image(0)?;
+    assert_eq!(ctrl.next_insert_cck(), None);
+    ctrl.tick(DISK_SWAP_CCK, 0, &mut []);
+    assert!(!ctrl.disk_inserted(0));
+    assert!(!ctrl.drive_sound_states()[0].disk);
     Ok(())
 }
 
@@ -943,8 +1007,10 @@ fn write_protect_line_settles_after_inserted_disk_change() -> Result<()> {
     assert_eq!(ctrl.cia_a_status_bits() & CIAA_DSKPROT, 0);
     ctrl.tick(DISK_STATUS_SETTLE_CCK, 0, &mut []);
     assert_ne!(ctrl.cia_a_status_bits() & CIAA_DSKPROT, 0);
+    ctrl.tick(DISK_SWAP_CCK - DISK_STATUS_SETTLE_CCK, 0, &mut []);
 
     ctrl.insert_disk_image(0, protected.clone(), true)?;
+    ctrl.tick(DISK_SWAP_CCK, 0, &mut []);
     assert_ne!(ctrl.cia_a_status_bits() & CIAA_DSKPROT, 0);
     ctrl.tick(DISK_STATUS_SETTLE_CCK, 0, &mut []);
     assert_eq!(ctrl.cia_a_status_bits() & CIAA_DSKPROT, 0);
@@ -2884,6 +2950,30 @@ fn read_dma_with_no_media_arms_and_pends_until_media_arrives() -> Result<()> {
     ));
     assert_eq!(read_chip_word(&chip_ram, 0), raw_words[0]);
 
+    let _ = fs::remove_file(path);
+    Ok(())
+}
+
+#[test]
+fn pending_dma_only_sees_cells_after_a_swap_even_in_one_long_tick() -> Result<()> {
+    let path = temp_ext2_raw(&[0x1234, 0x5678])?;
+    let mut ctrl = FloppyController::default();
+    ctrl.insert_memory_disk_image_bytes(0, vec![0; ADF_SIZE], "a.adf".into(), true)?;
+    ctrl.write_prb(drive_select_prb(0, true));
+    ctrl.insert_disk_image(0, path.clone(), true)?;
+    let len = DSKLEN_DMAEN | 1;
+    let dmacon = DMACON_DMAEN | DMACON_DISK;
+    assert!(!ctrl.write_dsklen(len, 0));
+    assert!(!ctrl.write_dsklen(len, 0));
+    assert_eq!(ctrl.next_completion_cck(dmacon), None);
+    assert_eq!(ctrl.next_sync_irq_cck(dmacon), None);
+
+    let mut chip_ram = vec![0; 4];
+    let word_cck = FloppyController::word_cck_for_track_words(2);
+    assert!(!ctrl.tick(DISK_SWAP_CCK + word_cck - 1, dmacon, &mut chip_ram));
+    assert_eq!(read_chip_word(&chip_ram, 0), 0);
+    assert!(ctrl.tick(1, dmacon, &mut chip_ram));
+    assert_eq!(read_chip_word(&chip_ram, 0), 0x1234);
     let _ = fs::remove_file(path);
     Ok(())
 }

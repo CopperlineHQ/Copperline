@@ -2706,6 +2706,12 @@ shortcut (`Cmd+D` on macOS, `Alt+D` on Linux/Windows) or the status-bar
 swap button cycles to the next image, wrapping around. If a bay has both
 `path` and `paths`, `path` is the first entry and `paths` follows it.
 
+When you replace a mounted floppy image, Copperline shows the new filename
+immediately. The Amiga sees an empty drive for two emulated seconds before
+the new disk goes in. This gives software that checks the drive periodically
+time to notice the removal. Eject cancels a pending swap. Inserting a disk
+into an empty drive takes effect immediately.
+
 ### A real drive on a bay
 
 A bay can be given a physical 3.5" drive instead of an image, over a

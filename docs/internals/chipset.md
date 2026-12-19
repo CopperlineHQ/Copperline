@@ -640,6 +640,16 @@ no media keep the active-low disk-change line asserted; a step pulse only
 clears that latch once media is actually present, so guest software sees a
 no-disk condition rather than unreadable track data.
 
+Replacing a mounted image in one operation models an eject followed by an
+insert two emulated seconds later. Some loaders pulse `/STEP` before sampling
+`/CHNG` about once a second. With an instantaneous swap, that pulse would
+clear the latch before the loader could observe the empty drive. During the
+interval the head can step, but the drive supplies no data or index pulses.
+The controller retains the decoded image and counts down in colour clocks
+even when deselected. Save states preserve both. An explicit eject cancels
+the countdown, so separate eject and insert operations retain their own
+timing.
+
 The window's drop handler checks ZIP member names through `package::list`
 before routing an archive. A `.slave` or `.slav` member selects WHDLoad;
 otherwise the archive goes to the floppy loader, as it does through the
