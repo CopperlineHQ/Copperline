@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
-  "baseline_revision": "c2b21d821440e7d9f60301261eabc1dfa65ef5ed",
+  "baseline_revision": "7c7b3fe091c5138623829d9dbe996915ab5a0029",
   "seconds": 30,
   "pairs": 5,
   "max_regression_percent": 10,
   "sample_timeout_seconds": 120,
   "rom_sha256": {
-    "aros-amiga-m68k-rom.bin": "988d36587b16c946d19d3730cc5cd77c476340098cdd3082c5e2ae7d92dd2b7c",
-    "aros-amiga-m68k-ext.bin": "e8ff0dcdb5239e7b4623d8c84db7a8b178abc002f3c9130b58614c7e146f5016"
+    "aros-amiga-m68k-rom.bin": "527b85cc5b94f8f09376656e10829b3d9afa80c89929b6da940948ba2225d9fa",
+    "aros-amiga-m68k-ext.bin": "54feb89c51a95cc0a0f919bab72a9b0ca37443f0c56aac78baefaf3c0d0ea2dc"
   },
   "workloads": [
     {"name": "a500-pal", "config": "a500-pal.toml"},

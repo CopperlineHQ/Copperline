@@ -25,6 +25,12 @@ for the earlier release notes.
   floating-point operations. The update to
   [m68k 0.19.0](https://github.com/benletchford/m68k-rs/releases/tag/m68k-v0.19.0)
   also lets the JIT compile more indexed memory accesses.
+- The bundled boot ROM is now [AROS_ROM `8a2d531c06`](https://github.com/CopperlineHQ/AROS_ROM/commit/8a2d531c062aa985ba9d92c482a34836b8bd54fb).
+  Programs start with 92 to 95 KB more free memory on a 1 MB A500 and
+  53 KB more on a 2 MB A1200. Boot blocks find low Chip RAM free and
+  start with the register values Kickstart gives them, so more disks
+  that load to fixed addresses now boot. The screen shown with no
+  bootable media is redrawn in hires.
 - Windows ARM64 release packages now use profile-guided optimisation,
   matching Windows x64, Linux and macOS
   ([#1123](https://github.com/CopperlineHQ/Copperline/issues/1123)).
