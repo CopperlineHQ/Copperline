@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { Miniflare } from 'miniflare';
+import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
+
+function createMiniflare(options) {
+  return new Miniflare(convertV4MiniflareOptions(options));
+}
 
 const origin = 'https://copperline.dev';
 const guest = 'g'.repeat(22);
@@ -29,7 +33,7 @@ function client(mf) {
 }
 
 test('real Worker runtime: rooms enforce roles, reserve one guest, exchange codes and expire on cancellation', async t => {
-  const mf = new Miniflare(options); t.after(() => mf.dispose());
+  const mf = createMiniflare(options); t.after(() => mf.dispose());
   const call = client(mf);
   assert.equal((await call('/rooms', 'POST', {}, null, { Origin: 'https://other.test' })).status, 403);
   const preflight = await call('/rooms', 'OPTIONS');
@@ -63,7 +67,7 @@ test('real Worker runtime: rooms enforce roles, reserve one guest, exchange code
 });
 
 test('production refuses to create a room without TURN; creation quota is separate from polling', async t => {
-  const mf = new Miniflare({ ...options, bindings: { ...options.bindings, REQUIRE_TURN: 'true' } });
+  const mf = createMiniflare({ ...options, bindings: { ...options.bindings, REQUIRE_TURN: 'true' } });
   t.after(() => mf.dispose());
   const call = client(mf);
   assert.equal((await call('/rooms', 'POST', {})).status, 503);
@@ -74,7 +78,7 @@ test('production refuses to create a room without TURN; creation quota is separa
 
 test('TURN credentials stay scoped to players and provider failures are redacted', async t => {
   let requests = 0;
-  const mf = new Miniflare({ ...options,
+  const mf = createMiniflare({ ...options,
     bindings: { ...options.bindings, REQUIRE_TURN: 'true', TURN_KEY_ID: 'private-key-id', TURN_KEY_API_TOKEN: 'private-api-token' },
     outboundService: async request => {
       requests++;
@@ -107,7 +111,7 @@ test('TURN credentials stay scoped to players and provider failures are redacted
 });
 
 test('watch rooms admit spectators by their own capability, relay offers to the owner and free places once answered', async t => {
-  const mf = new Miniflare(options); t.after(() => mf.dispose());
+  const mf = createMiniflare(options); t.after(() => mf.dispose());
   const call = client(mf);
   assert.equal((await call('/watch', 'POST', {})).status, 400);
   assert.equal((await call('/watch', 'POST', { slots: 9 })).status, 400);
@@ -191,7 +195,7 @@ test('watch rooms admit spectators by their own capability, relay offers to the 
 
 test('TURN credentials are issued once per spectator place', async t => {
   let requests = 0;
-  const mf = new Miniflare({ ...options,
+  const mf = createMiniflare({ ...options,
     bindings: { ...options.bindings, REQUIRE_TURN: 'true', TURN_KEY_ID: 'private-key-id', TURN_KEY_API_TOKEN: 'private-api-token' },
     outboundService: async () => {
       requests++;
