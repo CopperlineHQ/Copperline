@@ -8,6 +8,8 @@ for the earlier release notes.
 
 ## Unreleased
 
+## 1.5.0 - 2026-12-19
+
 ### Added
 
 - An experimental Wolf container recipe and a PAL test program for
@@ -17,6 +19,11 @@ for the earlier release notes.
   **Keep current DF0** lets you boot another configuration with the
   mounted floppy and its swap playlist
   ([#1138](https://github.com/CopperlineHQ/Copperline/issues/1138)).
+- A seasonal visitor drops by the window's status bar from 1 December
+  through 1 January. `COPPERLINE_XMAS=0` keeps him away and
+  `COPPERLINE_XMAS=1` previews him at any time of year (see
+  docs/guide/ui.md, "Status bar"). Screenshots and recordings never show
+  him.
 
 ### Changed
 
@@ -30,10 +37,12 @@ for the earlier release notes.
   53 KB more on a 2 MB A1200. Boot blocks find low Chip RAM free and
   start with the register values Kickstart gives them, so more disks
   that load to fixed addresses now boot. The screen shown with no
-  bootable media is redrawn in hires.
+  bootable media is redrawn in hires, with a city skyline at dusk.
 - Windows ARM64 release packages now use profile-guided optimisation,
   matching Windows x64, Linux and macOS
   ([#1123](https://github.com/CopperlineHQ/Copperline/issues/1123)).
+- The WebAssembly board runtime moves to Wasmtime 36.0.25, which fixes
+  RUSTSEC-2026-0691 and RUSTSEC-2026-0693.
 
 ### Fixed
 
@@ -44,11 +53,28 @@ for the earlier release notes.
 - Letter shortcuts and Linux **Input Mapping** follow the host layout.
   On French AZERTY, Alt+Q quits and pressing A to bind a control shows A.
   **Paste as Keystrokes** and the Amiga Keys column use the AmigaOS
-  default keymap when available. Existing bindings are unchanged.
+  default keymap when available. Existing bindings are unchanged
+  ([#1159](https://github.com/CopperlineHQ/Copperline/issues/1159)).
 - OCS and ECS now return all ones when the CPU reads a write-only
   custom register on an idle bus. This restores the moving stone letters
   in Magic's *The Dawn of Magic*
   ([#1152](https://github.com/CopperlineHQ/Copperline/issues/1152)).
+- AGA wide bitplane fetches that run past the end of a line restart at
+  the hardware's left limit on the next one, so the last fetch and its
+  modulo are no longer lost. This fixes the corrupted fights in *Super
+  Street Fighter II Turbo* on the CD32
+  ([#1169](https://github.com/CopperlineHQ/Copperline/issues/1169)).
+- Lowering the number of bitplanes partway along a line takes effect
+  when Denise next loads its shifters on OCS and ECS, and words already
+  fetched for the other planes are kept. This removes the vertical line
+  in Prology's *Party Time*
+  ([#1164](https://github.com/CopperlineHQ/Copperline/issues/1164)) and
+  the stray pixels at the bottom of Alarm's *Broken Dreams*
+  ([#1149](https://github.com/CopperlineHQ/Copperline/issues/1149)).
+- A bitplane fetch that ECS Agnus carries over from the previous line
+  restarts only while the display window is open and bitplane DMA is on.
+  This repairs the garbled scroll text in Upfront's *Plastic Passion*
+  ([#1165](https://github.com/CopperlineHQ/Copperline/issues/1165)).
 - Starting a blit now preserves the previous blit's pending interrupt.
   Crionics' *Total Destruction* now plays the rotating cube sequence
   and reaches the credits ([#1142](https://github.com/CopperlineHQ/Copperline/issues/1142)).
@@ -73,6 +99,36 @@ for the earlier release notes.
   diagonally into an open submenu no longer closes it immediately when
   crossing another row
   ([#1139](https://github.com/CopperlineHQ/Copperline/issues/1139)).
+
+### Compatibility
+
+- Save states keep container version 82, and no chunk changes version.
+  This release reads 1.4.0 states and 1.4.0 reads the states it writes.
+  That was checked both ways on A500, A1200 (68020, 68030, 68040 and
+  68060) and CD32 machines, and on an A1200 with the `[hostsocket]` and
+  `[zz9k]` boards.
+- A 1.4.0 state resumes under this release's corrected chipset behaviour
+  and, on a 68020 or later with the JIT off, its new instruction timings,
+  so from the load point on it can play out differently.
+- A save state carries its machine's ROM, so a state saved on 1.4.0's
+  bundled AROS ROM resumes on that ROM until the machine is started
+  afresh. The built-in board firmware that states record is unchanged.
+- Netplay still needs the same Copperline build on every peer, so a 1.5.0
+  peer cannot play with a 1.4.0 one. RetroArch core states carry the same
+  fingerprint, so the 1.5.0 core refuses states saved by the 1.4.0 core;
+  load the content afresh and save again.
+- No configuration key or command-line option is added, removed or
+  renamed, and none changes its default. Letter shortcuts move on host
+  layouts that put letters elsewhere than a US keyboard does.
+- Several fixes above move emulated events or change what DMA and the CPU
+  read: pending blitter interrupts and modulo writes during a blit, sprite
+  positions rewritten before the first DMA slot, plane counts lowered
+  partway along a line, carried-over ECS and AGA bitplane fetches, OCS and
+  ECS reads of write-only registers, the floppy drive's step direction,
+  and the 68020 and later CPUs with the JIT off. `--expect-screenshot`
+  references and recorded input scripts made with 1.4.0 may need to be
+  made again. A machine on the bundled ROM also reaches its boot block at
+  a different beam position.
 
 ## 1.4.0 - 2026-12-12
 
