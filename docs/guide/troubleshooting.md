@@ -147,6 +147,13 @@ versions. A release build and a plain `cargo build --release` of the same
 source write the same states: profile-guided optimisation changes only the
 host code.
 
+1.5.0 changes neither the container nor any chunk version. It reads 1.4.0
+states, and 1.4.0 reads 1.5.0 states. A state resumes under the corrected
+hardware models and CPU timings of the build that loads it, so it can play
+out differently from the load point on. It keeps the boot ROM it was saved
+with: one made on the older bundled AROS ROM goes on using that ROM until the
+machine is started afresh.
+
 Built-in board firmware -- the ROM `copperhf.device` runs from, and the
 bundled `[hostsocket]` and `[zz9k]` boards' plugin modules and ROM -- is
 part of Copperline, not of a state, so a state is only sound in a build
@@ -187,7 +194,7 @@ for individual programs. The linked subsystem chapters give the details.
 
 | Hardware or mode | Limit |
 |---|---|
-| 68020/030/040/060 timing | The later CPUs do not have a complete pipeline/overlap timing model. Instruction correctness and measured bus timing do not imply cycle-exact accelerator execution. [CPU timing](../internals/cpu.md#id-68020-timing). |
+| 68020/030/040/060 timing | The 68020 model has no overlap between instructions. The 68030, 68040 and 68060 models include it, but not every pipeline detail. Instruction correctness and measured bus timing do not imply cycle-exact accelerator execution. [CPU timing](../internals/cpu.md#id-68020-timing). |
 | JIT and CPU `speed = "fastest"` | JIT batches execution; `fastest` also adapts the CPU clock to spare host time. Use the default fixed clock and JIT disabled for precise timing investigations. [CPU execution modes](../internals/cpu.md#the-batch-jit-execution-mode). |
 | External 68851 MMU on a 68020 | Not modelled. The on-chip MMUs on the full 68030/040/060 are separate supported devices; EC variants omit them. [CPU configuration](configuration.md#id-cpu). |
 | A2024 / UHRES dual-scan output | Not emulated. [Chipset gaps](../internals/chipset.md#known-aga-ecs-gaps-and-non-goals). |

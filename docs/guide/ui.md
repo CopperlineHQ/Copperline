@@ -50,7 +50,8 @@ The app shortcut modifier is `Cmd` on macOS and `Alt` on Linux/Windows.
 Letter shortcuts follow the host layout. On French AZERTY, press the
 key marked **Q** with **Alt** to quit. The ten quick-save and quick-load
 slots keep their number-row positions, even on keyboards where typing
-a digit requires Shift.
+a digit requires Shift. Shortcuts on punctuation keys with Shift keep their
+US key positions too.
 
 | macOS | Linux/Windows | Action |
 |---|---|---|
@@ -1739,8 +1740,8 @@ so nothing is moved or abandoned behind your back.
 For a self-contained installation, create an empty file named `portable.txt`
 beside the Copperline executable (or beside the downloaded `.AppImage`) and
 restart Copperline. That folder then becomes the host-data directory, and all
-of the folders above -- plus gamepad calibration, keyboard mappings, the
-default WHDLoad library and other per-user host data -- live inside it, so
+of the folders above -- plus gamepad calibration, keyboard mappings, recent
+configurations, the default WHDLoad library and other per-user host data -- live inside it, so
 the whole installation moves as one folder. Delete `portable.txt` to return
 to the platform location above; Copperline does not move existing files in
 either direction. The folder must be writable by you, so on Windows use the
@@ -2054,6 +2055,8 @@ pressing **A** on a French AZERTY keyboard shows **A**, even though
 shows the AmigaOS default layout when available. Unsupported symbols keep
 their physical names. For AZERTY typing in Workbench, select the French
 keyboard in **Prefs -> Input** on the Amiga, then reopen the panel.
+On macOS and Windows the panel opens with US key names and shows a key's
+local name once you press it after **Set**.
 
 A control may hold several keys, and they OR together: fire ships bound to
 Right Ctrl, Right Alt, Left Ctrl and `C`, so compact keyboards without the

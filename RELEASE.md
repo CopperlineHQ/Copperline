@@ -474,11 +474,11 @@ builds and package smoke tests as a tag without publishing the packages.
 
 What has and has not been run: the script has run end to end on Linux
 x86-64, on Apple Silicon for both macOS targets (the x86-64 one under
-Rosetta) and on an Intel Mac. On the hosted runners the Linux and macOS
-arm64 jobs have each got through the instrumented build and the training,
-and neither has yet finished a profile-guided final build: the first
-attempts ran out of memory on Linux and out of time on macOS, which the
-link limit and the longer timeout are there for.
+Rosetta) and on an Intel Mac. For 1.4.0 the hosted Linux, macOS (both
+slices) and Windows x64 jobs shipped profile-guided builds; the macOS arm64
+slice took just over three hours. Earlier attempts ran out of memory on
+Linux and out of time on macOS, which the link limit and the longer timeout
+are there for.
 
 The [manual Windows run](https://github.com/CopperlineHQ/Copperline/actions/runs/49032728041)
 completed the profile-guided builds and passed the ZIP and installer smoke

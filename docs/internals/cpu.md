@@ -632,8 +632,8 @@ the 68010; neither is measured on 68010 silicon. The golden probe
 `regprobe-longwrite-68010` holds all three against the beam and matches
 vAmiga 4.4's 68010 pixel for pixel.
 
-From 0.18.3 the 68010 has its own timing table, as the 68020, 68040 and
-68060 do:
+From 0.18.3 the 68010 has its own timing table, as the 68020, 68030,
+68040 and 68060 do:
 [`timing_010.rs`](https://github.com/benletchford/m68k-rs/blob/m68k-v0.18.3/src/core/timing_010.rs)
 transcribes the M68000UM Section 9 times for every instruction whose
 time the opcode fixes. The core bills each internal clock where it falls

@@ -754,7 +754,8 @@ golden render); other ECS register readback is pinned by unit tests and
 the vAmigaTS sweep. The chipset gap that remains:
 
 - **Sub-unit AGA DDF stop effects** beyond whole-unit completion are not
-  modelled; the current model starts from DDFSTRT and rounds DDFSTOP
+  modelled; the current model starts from DDFSTRT, or from `$18` when
+  BPHSTART is still latched from the previous line, and rounds DDFSTOP
   through complete FMODE units.
 
 Deliberate non-goals, recorded so they are not re-investigated: A2024 /

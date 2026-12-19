@@ -58,7 +58,8 @@ src/
   cdtrace.rs        # timestamped CD drive command trace
   customregs.rs     # custom-register reference table compiled from docs/reference
   amigaos.rs        # read-only exec.library structure walking for the debugger
-                    #   (amigaos/: DOS ABI mirror, text dumps, ROM symbols)
+                    #   (amigaos/: DOS ABI mirror, text dumps, ROM symbols,
+                    #   default keymap)
   uaelib.rs         # WinUAE-compatible uaelib trap at $F0FF60 (uaelib/debug_port.rs)
   cpu.rs            # m68k core wrapper and CPU-visible bus adapter (cpu/: jit.rs, ec030_acu.rs)
   cache.rs          # 68020/030/040 on-chip instruction/data cache model
@@ -189,7 +190,8 @@ src/
                     #   egui_debugger/ (Debug workspace), console.rs, control.rs + gdb.rs
                     #   (windowed CCP/GDB drains), terminal.rs, statusbar.rs, host_input.rs,
                     #   kbdpanel.rs, mt32panel.rs, csynthpanel.rs, macos_about.rs,
-                    #   macos_documents.rs, native_dialog.rs, tests.rs
+                    #   macos_documents.rs, native_dialog.rs, key_labels.rs,
+                    #   christmas.rs, tests.rs
     ui.rs           # pop-up menu, status-bar widgets, and overlay panels
     ui/             # configuration screen rows/library/dialogs, Load State browser
     menu.rs         # the pop-up menu's shape and actions

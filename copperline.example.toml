@@ -77,7 +77,7 @@ power_on = true
 
 # When true, the launcher automatically starts this configuration upon opening.
 # Setting this in the default configuration boots straight into the machine,
-# and selecting 'Load...' in the launcher immediately runs the loaded config.
+# and choosing this file from 'Load...' in the launcher runs it at once.
 # This only affects the launcher; command-line launches are unaffected.
 auto_launch = false
 

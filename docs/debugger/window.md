@@ -27,7 +27,7 @@ including `Esc`, go to the guest.
 
 Host shortcuts also work while the debugger owns input. In a text field,
 macOS `Cmd+A` and `Cmd+Z` retain their Select All and Undo/Redo behaviour,
-and `Cmd+V` / `Alt+V` (Paste as Keystrokes) pastes into the focused field
+and `Cmd+V` / `Alt+V`, with or without Shift, pastes into the focused field
 rather than sending keystrokes to the Amiga.
 
 (shared-inspector-window)=
