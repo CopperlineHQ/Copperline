@@ -202,7 +202,10 @@ left to right it holds:
 - **Per-drive floppy controls.** Every connected drive gets a disk button
   (marked with the drive number) that opens a file dialog -- multi-select
   several images to queue a swap playlist for that drive -- plus a swap
-  button that cycles to the next queued disk and an eject button. Swap and
+  button that cycles to the next queued disk and an eject button. When
+  replacing a disk, the new name appears right away and the drive stays
+  empty for two emulated seconds so the Amiga can detect the change.
+  Eject during that interval cancels the replacement. Swap and
   eject grey out when there is nothing to swap to or eject. With the menu
   and panels closed, hover over a numbered disk button or move keyboard or
   gamepad focus to it to see the mounted filename or whether the drive is

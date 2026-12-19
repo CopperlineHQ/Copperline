@@ -744,7 +744,7 @@ an absolute emulated time; an absent or past time applies the input now.
 - `input.get_ports`: Query active controller port device assignments (`port1`-`port4`, `parallel_adapter`, and the light pen's `port`, whether it is `wired` to Agnus LP, and its position).
 
 ### Media management
-- `media.floppy.insert {"drive": 0, "path": "...", "write_protected": true}`: Insert a floppy disk image into drive 0-3 (`write_protected` defaults to false). The guest sees an ordinary disk change.
+- `media.floppy.insert {"drive": 0, "path": "...", "write_protected": true}`: Insert a floppy disk image into drive 0-3 (`write_protected` defaults to false). When replacing a disk, the guest sees an empty drive for two emulated seconds. The query already reports the new image during that interval. Insertion into an empty drive is immediate.
 - `media.floppy.eject {"drive": 0}`: Eject floppy disk.
 - `media.floppy.query`: Query the four floppy drive slots: each entry gives `drive`, `inserted`, and the inserted image's `name`.
 - `media.cd.insert {"path": "..."}`: Swap the CD image in the machine's CD drive (CDTV, CD32, or SCSI CD-ROM). `path` may also name a host CD/DVD drive (`D:`, `/dev/sr0`, `/dev/disk4`) to put the real disc from that drive into the machine; see the user guide's "Host CD and DVD drives".

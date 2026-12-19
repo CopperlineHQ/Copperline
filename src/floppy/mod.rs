@@ -132,6 +132,9 @@ const DMACON_DISK: u16 = 1 << 4;
 const DMACON_DMAEN: u16 = 1 << 9;
 
 const MOTOR_READY_CCK: u32 = PAULA_CLOCK_HZ / 4;
+// Leave time for a loader polling about once a second to step the
+// empty drive. WinUAE also allows two seconds for a disk exchange.
+const DISK_SWAP_CCK: u32 = 2 * PAULA_CLOCK_HZ;
 /// Whether `COPPERLINE_DIAG_FLUXBRIDGE` asked for the physical drive's own
 /// running commentary. Snapshotted, like every other diagnostic switch.
 #[cfg(feature = "fluxbridge")]
@@ -745,6 +748,8 @@ impl FloppyController {
         }
     }
 
+    /// The host owns the replacement immediately, so it can still name,
+    /// export or eject the disk while the mechanism presents an empty bay.
     pub fn disk_inserted(&self, drive_idx: usize) -> bool {
         self.drives
             .get(drive_idx)
@@ -1743,6 +1748,19 @@ impl FloppyController {
         self.idle_cache
     }
 
+    /// A pending insertion can start an armed DMA or produce index pulses
+    /// even if the CPU is stopped and the drive currently has no media.
+    pub(crate) fn next_insert_cck(&self) -> Option<u32> {
+        if self.idle_cache {
+            return None;
+        }
+        self.drives
+            .iter()
+            .map(|d| d.swap_cck)
+            .filter(|&t| t != 0)
+            .min()
+    }
+
     /// Whether a drive's platter is winding up to speed or coasting to a
     /// stop: its spin level, which the drive sounds follow, then changes
     /// with every colour clock.
@@ -1779,6 +1797,7 @@ impl FloppyController {
             .map(|drive| {
                 drive
                     .motor_cck
+                    .max(drive.swap_settle_cck())
                     .max(drive.seek_settle_cck)
                     .max(drive.status_settle_cck)
             })
@@ -1820,13 +1839,26 @@ impl FloppyController {
         if let Some(idx) = selected_drive {
             self.ensure_track(idx, self.track_for_drive(idx));
         }
-        for drive in self.drives.iter_mut() {
-            drive.tick_motor(cck);
-        }
 
         // The reading drive feeds Paula's read shifter and (when selected)
         // emits index pulses. Prefer the active-DMA drive, else the selected.
-        let Some(idx) = active_dma.map(|(drive, _, _)| drive).or(selected_drive) else {
+        let reading_drive = active_dma.map(|(drive, _, _)| drive).or(selected_drive);
+        let mut media_cck = cck;
+        for idx in 0..self.drives.len() {
+            let Some(after_insert) = self.drives[idx].tick_mechanics(cck) else {
+                continue;
+            };
+            self.sound_media_changes |= 1 << idx;
+            if reading_drive == Some(idx) {
+                media_cck = after_insert;
+                let track = match active_dma {
+                    Some((_, track, _)) if selected_drive != Some(idx) => track,
+                    _ => self.track_for_drive(idx),
+                };
+                self.ensure_track(idx, track);
+            }
+        }
+        let Some(idx) = reading_drive else {
             return false;
         };
         let is_selected = selected_drive == Some(idx);
@@ -1838,7 +1870,7 @@ impl FloppyController {
         // pulse width) above tick at real time regardless. A bridged bay is
         // excluded: its data rate belongs to the real disk.
         let data_scale = self.drive_speed_multiplier(idx);
-        let data_cck = cck.saturating_mul(data_scale);
+        let data_cck = media_cck.saturating_mul(data_scale);
         let mut irq = match active_dma {
             Some((dma_idx, _, true)) if dma_idx == idx => {
                 self.tick_write_dma(idx, data_cck, data_scale, is_selected, chip_ram, false)
@@ -2640,6 +2672,9 @@ impl FloppyController {
             return;
         }
 
+        if drive.swap_cck != 0 {
+            return;
+        }
         let Some(image) = drive.image.as_mut() else {
             return;
         };
@@ -2868,6 +2903,9 @@ impl FloppyController {
     }
 
     fn ensure_track(&mut self, idx: usize, track: usize) {
+        if self.drives[idx].swap_cck != 0 {
+            return;
+        }
         // A physical drive has one head, and it is where the guest's stepper
         // put it. `tick` asks for the DMA's track as well as the head's, and
         // when a transfer outlives a step those two disagree -- so asking for
@@ -3211,6 +3249,10 @@ impl FloppyController {
 #[derive(serde::Serialize, serde::Deserialize)]
 struct FloppyDrive {
     image: Option<FloppyImage>,
+    // Remaining time with no disk under the head on a one-step swap.
+    // The decoded replacement is already in image, including in snapshots.
+    #[serde(default)]
+    swap_cck: u32,
     /// A real drive standing in for the image through whichever FluxBridge
     /// driver this build enables (Greaseweazle in the standard build).
     /// Mutually exclusive with `image`: whichever is present supplies the
@@ -3372,6 +3414,7 @@ impl Default for FloppyDrive {
             #[cfg(feature = "fluxbridge")]
             bridge_speed_percent: 100,
             image: None,
+            swap_cck: 0,
             #[cfg(feature = "fluxbridge")]
             bridge: None,
             #[cfg(feature = "fluxbridge")]
@@ -3444,6 +3487,7 @@ impl FloppyDrive {
     fn density(&self) -> FloppyDensity {
         self.image
             .as_ref()
+            .filter(|_| self.swap_cck == 0)
             .map(FloppyImage::density)
             .unwrap_or_default()
     }
@@ -3484,11 +3528,29 @@ impl FloppyDrive {
     }
 
     fn insert_image(&mut self, image: FloppyImage) {
-        let write_protected = image.write_protected;
+        // A direct replacement needs a real empty interval. Otherwise the
+        // first /STEP clears /CHNG before a step-then-sample poll can see
+        // the removal. An explicit eject leaves insertion timing to the host.
+        if self.image.is_some() {
+            self.eject_image();
+            self.swap_cck = DISK_SWAP_CCK;
+        }
         self.image = Some(image);
+        if self.swap_cck == 0 {
+            self.seat_image();
+        }
+    }
+
+    fn image_write_protected(&self) -> bool {
+        self.image
+            .as_ref()
+            .is_some_and(|image| image.write_protected)
+    }
+
+    fn seat_image(&mut self) {
         self.refresh_external_id();
         self.set_disk_change(true);
-        self.set_write_protected(write_protected);
+        self.set_write_protected(self.image_write_protected());
         self.cached_track = None;
         self.cached = CachedTrack::default();
         self.rotation_rev = 0;
@@ -3496,7 +3558,18 @@ impl FloppyDrive {
         self.rotation_acc_cck = 0;
     }
 
+    fn swap_settle_cck(&self) -> u32 {
+        // An empty bay reports writable. A protected replacement needs
+        // one more status-line settling interval after insertion.
+        if self.swap_cck != 0 && self.image_write_protected() {
+            self.swap_cck.saturating_add(DISK_STATUS_SETTLE_CCK)
+        } else {
+            self.swap_cck
+        }
+    }
+
     fn eject_image(&mut self) {
+        self.swap_cck = 0;
         self.image = None;
         self.refresh_external_id();
         self.set_disk_change(true);
@@ -3531,7 +3604,7 @@ impl FloppyDrive {
             // from under it. Refreshed by poll_bridge_media.
             return self.bridge_media;
         }
-        self.image.is_some()
+        self.swap_cck == 0 && self.image.is_some()
     }
 
     fn ready(&self) -> bool {
@@ -3704,8 +3777,26 @@ impl FloppyDrive {
     fn is_settled(&self) -> bool {
         !self.motor_on
             && self.motor_cck == 0
+            && self.swap_cck == 0
             && self.seek_settle_cck == 0
             && self.status_settle_cck == 0
+    }
+
+    /// On the tick a replacement arrives, return the part of that tick
+    /// for which the new disk can supply data to Paula.
+    fn tick_mechanics(&mut self, cck: u32) -> Option<u32> {
+        if self.swap_cck != 0 {
+            let empty = self.swap_cck.min(cck);
+            self.swap_cck -= empty;
+            if self.swap_cck == 0 {
+                self.tick_motor(empty);
+                self.seat_image();
+                self.tick_motor(cck - empty);
+                return Some(cck - empty);
+            }
+        }
+        self.tick_motor(cck);
+        None
     }
 
     fn tick_motor(&mut self, cck: u32) {

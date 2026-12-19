@@ -101,6 +101,7 @@ impl Bus {
         horizon.bound(self.next_blitter_irq_cck());
         horizon.bound(self.next_audio_irq_cck());
         horizon.bound(self.next_pot_event_cck());
+        horizon.bound(self.floppy.next_insert_cck());
         horizon.bound(self.floppy.next_completion_cck(self.agnus.dmacon));
         horizon.bound(self.floppy.next_sync_irq_cck(self.agnus.dmacon));
         horizon.bound(self.floppy.next_index_pulse_cck());
