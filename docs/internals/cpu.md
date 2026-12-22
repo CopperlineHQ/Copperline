@@ -215,6 +215,38 @@ The timing contract is deliberately approximate
   more local code runs. An instruction fetched from chip or slow RAM
   completes first: yielding between its fetch and dispatch would make the
   core fetch it again;
+- the words of an IDE data block are the exception to that rule
+  (`CpuBus::jit_data_port_cycle`). A programmed-I/O driver moves every
+  sector through one register, 256 words at a time, and ending a batch at
+  each word cost more host time than emulating the chipset for it. The
+  Gayle and A4000 ports sit off the chip bus, and until the word that ends
+  a DRQ block a data-register cycle only steps the drive's buffer: ATA
+  changes INTRQ, BSY, DRQ and the task file at a block boundary alone
+  (`AtaBus::within_block`). So once an ordinary access has reached the
+  register and left the block open, the batch carries on across the words
+  that follow. Each still takes two colour clocks. The chipset is given
+  them later, in one step with the CPU clocks billed between them: before
+  the next access that is not such a word, or when the batch ends. The
+  clocks are exactly those the ordinary path would have counted, and the
+  event horizon still ends the batch: the boundary after each word checks
+  that the rest of the instruction budget fits before the deadline, since a
+  compiled trace may retire all of it without another check. A batch that
+  continues a transfer starts with a smaller budget, at most 128
+  instructions and a quarter of the horizon, to leave the time to the
+  words.
+
+  The guest cannot tell the difference, and the machine is in the same
+  state afterwards, down to the bytes of a save state. (The registers the
+  core sets aside for fault recovery are the possible exception: with or
+  without a transfer, they depend on whether the last instructions ran
+  from a compiled trace.) These take the ordinary path: the first and the
+  last word of each block; every word of a copy to or from chip RAM, whose
+  chip-bus cycles must find the beam where it is; and all of them while a
+  watch, the frame analyzer or another observer follows the bus, a Buster
+  bus master or a cartridge is fitted, or a device's state depends on how
+  its time is divided into ticks (`Bus::device_batch_limit_cck`: a floppy
+  drive settling, a CD drive playing audio). A spare-time burst (below) is
+  a single batch, so it ends at its first data word as before;
 - a batch that starts in chip or slow RAM keeps the coarser lump model:
   it runs at most 64 instructions with no deadline prediction, declines
   the core's boundary calls (`AddressBus::wants_batch_boundaries`), and

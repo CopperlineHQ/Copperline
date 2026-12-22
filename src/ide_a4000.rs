@@ -127,6 +127,12 @@ impl IdeA4000 {
         }
     }
 
+    /// The cable when `addr` selects the drives' data register (see
+    /// [`crate::gayle::Gayle::data_port`]).
+    pub(crate) fn data_port(&mut self, addr: u32) -> Option<&mut AtaBus> {
+        (Self::ide_reg(addr) == Some(IdeReg::Data)).then_some(&mut self.ata)
+    }
+
     pub fn read(&mut self, addr: u32, size: usize) -> u32 {
         if size == 4 {
             let hi = self.read(addr, 2);

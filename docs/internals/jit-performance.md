@@ -416,6 +416,9 @@ batch path:
 - Code that executes in place from an expansion board's ROM is a device
   access per opcode word unless the board declares the ROM plain
   ([the batch execution mode](cpu.md#the-batch-jit-execution-mode)).
+- A device register that takes one access per word of data ends a batch per
+  word. That was a quarter of the host cost of file work on an A1200 IDE
+  hardfile (`DH0: Ff 8`) before the words of a data block shared one.
 - Compiled C spends most of its host time in the core's decoded loop, not
   in compiled traces, and about one instruction in eight reaches `CpuBus`
   through the full dispatcher.

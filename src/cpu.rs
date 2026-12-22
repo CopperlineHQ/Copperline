@@ -460,6 +460,13 @@ const MAX_INSTRUCTION_BYTES: u32 = 12;
 /// hardware deadline. Slow bus accesses request an earlier host boundary.
 const JIT_BATCH_INSTRUCTIONS: usize = 4096;
 
+/// Instruction budget of a batch that carries on an IDE data transfer
+/// (`CpuBus::jit_data_port_cycle`), further limited to a quarter of the time
+/// to the deadline. The transfer's bus cycles fill that time; copy loops
+/// spend one or two instructions on each, and at most 32 fit before the
+/// batch ceiling.
+const JIT_DATA_RUN_INSTRUCTIONS: usize = 128;
+
 /// Batch size for code fetched from chip or slow RAM. Its CPU clocks are
 /// billed in one lump after the batch, and interrupts are recognized between
 /// batches, so this bounds their latency there instead of modelling it.
@@ -588,6 +595,12 @@ struct CpuBus {
     /// core still sends through this bus (`jit_local_read`). Empty outside
     /// `run_batch`; descriptors only, never a pointer.
     jit_local: JitLocalMap,
+    /// Address of the IDE data register the batch path is moving a DRQ
+    /// block through (`latch_jit_data_port`), while the ordinary decode of
+    /// that address still stands: any other shared-bus access, RESET, a
+    /// batch without a data cycle or the end of the CPU slice drops it.
+    /// Host bookkeeping, never serialized.
+    jit_data_port: Option<u32>,
     /// Counts the accesses whose cost or effect depends on more than the
     /// CPU's own state and the bytes it reads: every write, chip-bus and
     /// device access, and every cycle the expansion bus or Ramsey times. An
@@ -811,6 +824,7 @@ impl M68kMachine {
                 jit_cache_exclusions_current: false,
                 jit_bus_boundary: false,
                 jit_local: JitLocalMap::default(),
+                jit_data_port: None,
                 wait_impure: 0,
                 wait_reads: None,
             },
@@ -5212,6 +5226,7 @@ impl CpuBus {
                 if gayle.take_activity() {
                     self.bus.note_hdd_activity();
                 }
+                self.latch_jit_data_port(addr);
                 return value;
             }
         }
@@ -5272,6 +5287,7 @@ impl CpuBus {
                 if ide.take_activity() {
                     self.bus.note_hdd_activity();
                 }
+                self.latch_jit_data_port(addr);
                 return value;
             }
         }
@@ -5752,6 +5768,7 @@ impl CpuBus {
                 if gayle.take_activity() {
                     self.bus.note_hdd_activity();
                 }
+                self.latch_jit_data_port(addr);
             }
             return;
         }
@@ -5849,6 +5866,7 @@ impl CpuBus {
                 if ide.take_activity() {
                     self.bus.note_hdd_activity();
                 }
+                self.latch_jit_data_port(addr);
             }
             return;
         }
@@ -6706,6 +6724,7 @@ fn cacr_040_layout(cpu_type: CpuType) -> bool {
 
 impl AddressBus for CpuBus {
     fn set_rmw_lock(&mut self, asserted: bool) {
+        self.settle_jit_data_port();
         self.bus.set_cpu_rmw_lock(asserted);
     }
 
@@ -6871,12 +6890,18 @@ impl AddressBus for CpuBus {
         if let Some(value) = self.jit_local_read(address, 2, false) {
             return value as u16;
         }
+        if let Some(value) = self.jit_data_port_read(address, 2) {
+            return value as u16;
+        }
         self.sample_ipl();
         self.read_sized(address, 2, CpuBusAccessKind::Read) as u16
     }
 
     fn read_long(&mut self, address: u32) -> u32 {
         if let Some(value) = self.jit_local_read(address, 4, false) {
+            return value;
+        }
+        if let Some(value) = self.jit_data_port_read(address, 4) {
             return value;
         }
         self.sample_ipl();
@@ -6892,7 +6917,9 @@ impl AddressBus for CpuBus {
     }
 
     fn write_word(&mut self, address: u32, value: u16) {
-        if self.jit_local_write(address, 2, u32::from(value)) {
+        if self.jit_local_write(address, 2, u32::from(value))
+            || self.jit_data_port_write(address, 2, u32::from(value))
+        {
             return;
         }
         self.sample_ipl();
@@ -6900,7 +6927,7 @@ impl AddressBus for CpuBus {
     }
 
     fn write_long(&mut self, address: u32, value: u32) {
-        if self.jit_local_write(address, 4, value) {
+        if self.jit_local_write(address, 4, value) || self.jit_data_port_write(address, 4, value) {
             return;
         }
         self.sample_ipl();
@@ -7018,6 +7045,7 @@ impl AddressBus for CpuBus {
         self.note_wait_impure();
         self.jit_cache_exclusions_current = false;
         self.flush_jit_batch_prefix();
+        self.jit_data_port = None;
         self.jit_bus_boundary |= self.jit_batch.is_some();
         self.bus.reset_custom_chips_from_cpu_reset();
     }
@@ -8426,6 +8454,7 @@ mod tests {
             jit_cache_exclusions_current: false,
             jit_bus_boundary: false,
             jit_local: JitLocalMap::default(),
+            jit_data_port: None,
             wait_impure: 0,
             wait_reads: None,
         };
@@ -8472,6 +8501,7 @@ mod tests {
             jit_cache_exclusions_current: false,
             jit_bus_boundary: false,
             jit_local: JitLocalMap::default(),
+            jit_data_port: None,
             wait_impure: 0,
             wait_reads: None,
         };
@@ -8529,6 +8559,7 @@ mod tests {
                 jit_cache_exclusions_current: false,
                 jit_bus_boundary: false,
                 jit_local: JitLocalMap::default(),
+                jit_data_port: None,
                 wait_impure: 0,
                 wait_reads: None,
             };
@@ -8601,6 +8632,7 @@ mod tests {
             jit_cache_exclusions_current: false,
             jit_bus_boundary: false,
             jit_local: JitLocalMap::default(),
+            jit_data_port: None,
             wait_impure: 0,
             wait_reads: None,
         };
@@ -8661,6 +8693,7 @@ mod tests {
             jit_cache_exclusions_current: false,
             jit_bus_boundary: false,
             jit_local: JitLocalMap::default(),
+            jit_data_port: None,
             wait_impure: 0,
             wait_reads: None,
         };
@@ -8717,6 +8750,7 @@ mod tests {
             jit_cache_exclusions_current: false,
             jit_bus_boundary: false,
             jit_local: JitLocalMap::default(),
+            jit_data_port: None,
             wait_impure: 0,
             wait_reads: None,
         };
@@ -8782,6 +8816,7 @@ mod tests {
             jit_cache_exclusions_current: false,
             jit_bus_boundary: false,
             jit_local: JitLocalMap::default(),
+            jit_data_port: None,
             wait_impure: 0,
             wait_reads: None,
         };
@@ -9129,6 +9164,7 @@ mod tests {
             jit_cache_exclusions_current: false,
             jit_bus_boundary: false,
             jit_local: JitLocalMap::default(),
+            jit_data_port: None,
             wait_impure: 0,
             wait_reads: None,
         };
@@ -9205,6 +9241,7 @@ mod tests {
             jit_cache_exclusions_current: false,
             jit_bus_boundary: false,
             jit_local: JitLocalMap::default(),
+            jit_data_port: None,
             wait_impure: 0,
             wait_reads: None,
         };
@@ -9357,6 +9394,7 @@ mod tests {
             jit_cache_exclusions_current: false,
             jit_bus_boundary: false,
             jit_local: JitLocalMap::default(),
+            jit_data_port: None,
             wait_impure: 0,
             wait_reads: None,
         };
@@ -9402,6 +9440,7 @@ mod tests {
             jit_cache_exclusions_current: false,
             jit_bus_boundary: false,
             jit_local: JitLocalMap::default(),
+            jit_data_port: None,
             wait_impure: 0,
             wait_reads: None,
         };
@@ -9557,6 +9596,7 @@ mod tests {
             jit_cache_exclusions_current: false,
             jit_bus_boundary: false,
             jit_local: JitLocalMap::default(),
+            jit_data_port: None,
             wait_impure: 0,
             wait_reads: None,
         }
@@ -11810,6 +11850,399 @@ mod tests {
         // A single-instruction budget gives the reference interrupt boundary.
         // A native batch must exit the poll at the same instruction and CCK.
         assert_eq!(run(JIT_BATCH_INSTRUCTIONS)?, run(1)?);
+        Ok(())
+    }
+
+    /// The two motherboard IDE ports: (data register, status register).
+    const GAYLE_IDE: (u32, u32) = (0x00DA_2000, 0x00DA_201C);
+    const A4000_IDE: (u32, u32) = (0x00DD_2020, 0x00DD_203E);
+
+    fn ide_test_image(sectors: usize) -> (std::path::PathBuf, Vec<u8>) {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "copperline-cpu-ide-{}-{}.hdf",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let data: Vec<u8> = (0..sectors * crate::ata::SECTOR_SIZE)
+            .map(|i| (i * 7 + i / 251) as u8)
+            .collect();
+        std::fs::write(&path, &data).unwrap();
+        (path, data)
+    }
+
+    fn attach_test_ide(bus: &mut Bus, port: (u32, u32), path: &std::path::Path) {
+        let drive = crate::ata::IdeDrive::open(path, 0, None, 0, crate::diskimage::FileSystem::FFS)
+            .unwrap();
+        if port == GAYLE_IDE {
+            let mut gayle = crate::gayle::Gayle::new(0xD1);
+            gayle.attach_drive(0, drive);
+            bus.attach_gayle(gayle);
+        } else {
+            let mut ide = crate::ide_a4000::IdeA4000::new();
+            ide.attach_drive(0, drive);
+            bus.attach_ide_a4000(ide);
+        }
+    }
+
+    /// Issue a one-command transfer of `count` sectors from LBA 0.
+    fn issue_ide_command(bus: &mut Bus, port: (u32, u32), command: u8, count: u8) {
+        // The task file sits at the same stride from the data register as
+        // the status register does, on both ports.
+        let stride = (port.1 & !1).wrapping_sub(port.0 & !1) / 7;
+        let regs = [(2, u32::from(count)), (3, 0), (4, 0), (5, 0), (6, 0x40)];
+        for (reg, value) in regs.into_iter().chain([(7, u32::from(command))]) {
+            let addr = (port.1 & !1) - stride * (7 - reg) + (port.1 & 1);
+            if let Some(gayle) = bus.gayle.as_mut() {
+                gayle.write(addr, 1, value);
+            } else {
+                bus.ide_a4000.as_mut().unwrap().write(addr, 1, value);
+            }
+        }
+    }
+
+    /// Inside a DRQ block a data-register cycle only steps the drive's
+    /// buffer, so the batch path carries on past it and owes the chipset the
+    /// time. The word that ends the block, another access to a device and
+    /// the deadline all bring the chipset up to date and end the batch.
+    #[test]
+    fn jit_batch_continues_across_data_words_inside_a_drq_block() -> Result<()> {
+        const READ_SECTORS: u8 = 0x20;
+        const SR: u16 = 0x2000;
+        let pc = FAST_RAM_BASE as u32 + 0x100;
+        let (path, image) = ide_test_image(1);
+        let word = |i: usize| u16::from_be_bytes([image[i * 2], image[i * 2 + 1]]);
+        for port in [GAYLE_IDE, A4000_IDE] {
+            let mut machine = machine_with_program_model(pc, &[0x4e71], CpuModel::M68030)?;
+            machine.set_jit_enabled(true);
+            let bus = &mut machine.bus;
+            attach_test_ide(&mut bus.bus, port, &path);
+            issue_ide_command(&mut bus.bus, port, READ_SECTORS, 1);
+            bus.bus.set_cpu_bus_arbitration_enabled(true);
+            bus.bus.begin_cpu_slice();
+            bus.begin_test_jit_batch();
+            assert!(!bus.note_jit_batch_boundary(1, pc, SR));
+
+            // The first word is an ordinary access: it finds the register.
+            assert_eq!(bus.read_word(port.0), word(0));
+            assert_eq!(bus.jit_data_port, Some(port.0));
+            assert!(bus.note_jit_batch_boundary(2, pc, SR));
+
+            // The rest of the block runs on, on borrowed time.
+            bus.jit_bus_boundary = false;
+            assert_eq!(bus.read_word(port.0), word(1));
+            let start = bus.bus.emulated_cck();
+            assert!(!bus.note_jit_batch_boundary(3, pc, SR));
+            assert_eq!(
+                bus.read_long(port.0),
+                u32::from(word(2)) << 16 | u32::from(word(3))
+            );
+            assert!(!bus.note_jit_batch_boundary(4, pc, SR));
+            assert_eq!(bus.bus.emulated_cck(), start, "the chipset waits");
+            bus.settle_jit_data_port();
+            assert_eq!(bus.bus.emulated_cck(), start + 6, "two clocks a word");
+
+            // An access to anything else settles first and drops the latch.
+            assert_eq!(bus.read_word(port.0), word(4));
+            let start = bus.bus.emulated_cck();
+            bus.read_byte(port.1);
+            assert!(bus.bus.emulated_cck() >= start + 4);
+            assert_eq!(bus.jit_data_port, None);
+            assert!(bus.note_jit_batch_boundary(5, pc, SR));
+
+            // The word that ends the block is an ordinary access again: it
+            // completes the command, and the register is no longer open.
+            for i in 5..256 {
+                bus.jit_bus_boundary = false;
+                assert_eq!(bus.read_word(port.0), word(i), "word {i}");
+                assert_eq!(bus.jit_bus_boundary, i == 5 || i == 255, "word {i}");
+            }
+            assert_eq!(bus.jit_data_port, None);
+            assert_eq!(bus.read_byte(port.1) & crate::ata::ST_DRQ, 0);
+
+            // The first boundary past the deadline ends the batch.
+            issue_ide_command(&mut bus.bus, port, READ_SECTORS, 1);
+            bus.begin_test_jit_batch();
+            bus.jit_bus_boundary = false;
+            bus.read_word(port.0);
+            bus.jit_bus_boundary = false;
+            let now = bus.bus.emulated_cck();
+            if let Some(JitBatchTiming::Multiple(timing)) = bus.jit_batch.as_mut() {
+                timing.set_test_deadline(now + 7, 4);
+            }
+            let mut retired = 0;
+            for _ in 0..3 {
+                bus.read_word(port.0);
+                retired += 1;
+                assert!(!bus.note_jit_batch_boundary(retired, pc, SR));
+            }
+            bus.read_word(port.0);
+            assert!(bus.note_jit_batch_boundary(retired + 1, pc, SR));
+            assert_eq!(bus.bus.emulated_cck(), now);
+
+            // The cycles an instruction made are set against its own clocks
+            // when it retires, whether the chipset has had them or not.
+            issue_ide_command(&mut bus.bus, port, READ_SECTORS, 1);
+            bus.begin_test_jit_batch();
+            if let Some(JitBatchTiming::Multiple(timing)) = bus.jit_batch.as_mut() {
+                timing.set_test_clock();
+            }
+            bus.jit_data_port = None;
+            let start = bus.bus.emulated_cck();
+            bus.read_word(port.0); // ordinary
+            bus.read_word(port.0); // owed
+            assert_eq!(bus.bus.emulated_cck(), start + 2);
+            bus.sync_jit_batch(3, pc);
+            assert_eq!(bus.bus.emulated_cck(), start + 4);
+            bus.sync_jit_batch(8, pc);
+            assert_eq!(bus.bus.emulated_cck(), start + 9);
+            bus.read_word(port.0);
+            bus.sync_jit_batch(13, pc);
+            assert_eq!(bus.bus.emulated_cck(), start + 14, "five less two, and two");
+
+            // A longword at the register's upper mirror ends in the next
+            // register, so only its first half is data.
+            issue_ide_command(&mut bus.bus, port, READ_SECTORS, 1);
+            bus.begin_test_jit_batch();
+            assert_eq!(bus.read_word(port.0 + 2), word(0));
+            assert_eq!(bus.jit_data_port, Some(port.0 + 2));
+            assert_eq!(bus.read_word(port.0 + 2), word(1));
+            assert_eq!(bus.read_long(port.0 + 2) >> 16, u32::from(word(2)));
+            assert_eq!(bus.read_word(port.0), word(3));
+
+            // RESET puts the drives back to their power-up state.
+            bus.reset_devices();
+            assert_eq!(bus.jit_data_port, None);
+            assert!(bus.bus.emulated_cck() >= now + 8);
+            bus.jit_batch = None;
+        }
+        std::fs::remove_file(&path).ok();
+        Ok(())
+    }
+
+    /// Whole transfers through the data register leave the machine in the
+    /// state they leave it in when every word is an ordinary access: the
+    /// same data, beam position, device state and drive light, and timer and
+    /// vertical-blank interrupts taken at the same word of the transfer.
+    #[test]
+    fn jit_data_runs_leave_the_state_of_ordinary_accesses() -> Result<()> {
+        const READ_SECTORS: u8 = 0x20;
+        const WRITE_SECTORS: u8 = 0x30;
+        const SECTORS: usize = 12;
+        const TO_CHIP: u16 = 0x3890;
+        const BUFFER: u32 = FAST_RAM_BASE as u32 + 0x4000;
+        const LOG_END: u32 = FAST_RAM_BASE as u32 + 0xF000;
+        const HANDLER: u32 = FAST_RAM_BASE as u32 + 0x800;
+        let pc = FAST_RAM_BASE as u32 + 0x100;
+        let (path, image) = ide_test_image(SECTORS);
+
+        // One sector's worth of copying, and how often it repeats.
+        struct Case {
+            name: &'static str,
+            command: u8,
+            body: Vec<u16>,
+            repeats: u16,
+            chip_buffer: bool,
+        }
+        let case = |name, command, body: Vec<u16>, repeats, chip_buffer| Case {
+            name,
+            command,
+            body,
+            repeats,
+            chip_buffer,
+        };
+        let cases = [
+            // MOVE.W (A0),(A1)+ sixteen times.
+            case("read words", READ_SECTORS, vec![0x32D0; 16], 16, false),
+            // MOVE.L (A0),(A1)+
+            case("read longs", READ_SECTORS, vec![0x22D0; 8], 16, false),
+            // MOVE.W (A0),D0; ADD.W D0,D3; MOVE.W D0,(A1)+
+            case(
+                "read and add",
+                READ_SECTORS,
+                [0x3010, 0xD640, 0x32C0].repeat(16),
+                16,
+                false,
+            ),
+            // One word to a pass, so that a trace covers the loop.
+            case("read one word", READ_SECTORS, vec![0x32D0], 256, false),
+            // Every store is a chip-bus access between two data cycles.
+            case("read to chip RAM", READ_SECTORS, vec![0x32D0; 16], 16, true),
+            // Three words to fast RAM, then MOVE.W (A0),(A4) to chip RAM: a
+            // chip-bus access inside an instruction that made a data cycle.
+            case(
+                "read to both",
+                READ_SECTORS,
+                [0x32D0, 0x32D0, 0x32D0, TO_CHIP].repeat(4),
+                16,
+                false,
+            ),
+            // MOVE.W (A1)+,(A0) and MOVE.L (A1)+,(A0)
+            case("write words", WRITE_SECTORS, vec![0x3099; 16], 16, false),
+            case("write longs", WRITE_SECTORS, vec![0x2099; 8], 16, false),
+            case("write one word", WRITE_SECTORS, vec![0x3099], 256, false),
+        ];
+
+        let run = |case: &Case,
+                   port: (u32, u32),
+                   speed: f64,
+                   chunk: usize,
+                   settling: bool,
+                   fast: bool| {
+            std::fs::write(&path, &image)?;
+            let buffer = if case.chip_buffer { 0x1_0000 } else { BUFFER };
+            let mut program = vec![0x46FC, 0x2000]; // MOVE #$2000,SR
+            for (reg, value) in [(0x11, 0x81), (0x04, 0x60), (0x05, 0x00), (0x0E, 0x11)] {
+                // MOVE.B #value,CIA-A: timer A, continuous, interrupting.
+                let addr = 0x00BF_E001 | reg << 8;
+                let reg_icr = 0x00BF_ED01;
+                let addr: u32 = if reg == 0x11 { reg_icr } else { addr };
+                program.extend([0x13FC, value, (addr >> 16) as u16, addr as u16]);
+            }
+            for (opcode, addr) in [(0x41F9, port.0), (0x43F9, buffer), (0x45F9, port.1)] {
+                program.extend([opcode, (addr >> 16) as u16, addr as u16]); // LEA addr,A0-A2
+            }
+            program.extend([0x47F9, (LOG_END >> 16) as u16, LOG_END as u16]); // LEA log,A3
+            program.push(0x7400 | (SECTORS as u16 - 1)); // MOVEQ #SECTORS-1,D2
+            program.extend([
+                0x0812,
+                3,      // sector: BTST #3,(A2), wait for DRQ
+                0x67FA, // BEQ.S sector
+                0x323C,
+                case.repeats - 1, // MOVE.W #repeats-1,D1
+            ]);
+            program.extend(&case.body);
+            let body = 2 * case.body.len() as i16;
+            program.extend([0x51C9, (-body - 2) as u16]); // DBF D1,body
+            program.extend([0x51CA, (-body - 16) as u16]); // DBF D2,sector
+            program.extend([0x4E72, 0x2700]); // STOP #$2700
+
+            let mut bus = test_bus_with_pc(pc);
+            write_program(&mut bus, pc, &program);
+            if case.command == WRITE_SECTORS {
+                let words: Vec<u16> = image
+                    .chunks(2)
+                    .map(|pair| !u16::from_be_bytes([pair[0], pair[1]]))
+                    .collect();
+                write_program(&mut bus, buffer, &words);
+            }
+            write_program(
+                &mut bus,
+                HANDLER,
+                &[
+                    0x2709, // MOVE.L A1,-(A3)
+                    0x3739,
+                    0x00DF,
+                    0xF006, // MOVE.W VHPOSR,-(A3)
+                    0x4A39,
+                    0x00BF,
+                    0xED01, // TST.B CIA-A ICR
+                    0x33FC,
+                    INT_VERTB | INT_PORTS,
+                    0x00DF,
+                    0xF09C, // clear them
+                    0x4E73, // RTE
+                ],
+            );
+            set_autovector(&mut bus, 2, HANDLER);
+            set_autovector(&mut bus, 3, HANDLER);
+            bus.paula.intena = INT_MASTER | INT_VERTB | INT_PORTS;
+            attach_test_ide(&mut bus, port, &path);
+            issue_ide_command(&mut bus, port, case.command, SECTORS as u8);
+            let mut machine = M68kMachine::new(bus, CpuModel::M68030, false)?;
+            machine.set_jit_enabled(true);
+            machine.set_jit_speed_factor(speed);
+            machine.cpu.set_a(4, 0x2_0000);
+            let agnus = &mut machine.bus_mut().agnus;
+            agnus.vpos = agnus.current_frame_lines() - 3;
+            if settling {
+                // DF0 stepped and let go: its controller goes idle, and
+                // stops counting time, during the transfer.
+                let bus = machine.bus_mut();
+                for prb in [0xF5, 0xF4, 0xF5, 0xFF] {
+                    bus.floppy.write_prb(prb); // CIA-B port B
+                }
+                let idle = bus.floppy.cck_until_idle().expect("the head is settling");
+                bus.set_cpu_bus_arbitration_enabled(true);
+                bus.advance_cpu_internal_cycles(idle - 2000);
+                bus.flush_timed_devices();
+                bus.flush_timed_devices();
+                assert!(bus.floppy.cck_until_idle().is_some());
+            }
+            if !fast {
+                // Any armed memory watch sees each access for itself.
+                machine.bus_mut().set_ui_mem_watches(&[0x0000_0400]);
+            }
+            let (mut latched, mut slices) = (0, 0);
+            let mut states = Vec::new();
+            while !machine.step_slice(chunk)?.stopped {
+                latched += u32::from(machine.bus.jit_data_port.is_some());
+                slices += 1;
+                if slices <= 4 {
+                    // Early enough to be in the middle of a sector. The CPU
+                    // core is compared by its registers here: what it keeps
+                    // for fault recovery (`dar_save`, `sr_save` and the last
+                    // written operand) depends on whether the last
+                    // instructions ran from a compiled trace.
+                    let cpu = &machine.cpu;
+                    let regs = (cpu.dar, cpu.pc, cpu.get_sr(), machine.runtime_state());
+                    serialize_component(&mut states, &regs, "registers")?;
+                    serialize_component(&mut states, &machine.bus.bus, "bus")?;
+                }
+                assert!(slices < 100_000, "{}: never finished", case.name);
+            }
+            let regs: Vec<u32> = (0..8)
+                .map(|n| machine.d(n))
+                .chain((0..8).map(|n| machine.a(n)))
+                .collect();
+            let logged = LOG_END - machine.a(3);
+            let moved: Vec<u8> = (0..image.len() as u32)
+                .map(|i| machine.bus.peek_byte(buffer + i))
+                .collect();
+            machine.write_state(&mut states)?;
+            drop(machine);
+            let disk = std::fs::read(&path)?;
+            anyhow::Ok((regs, logged, latched, moved, disk, states))
+        };
+
+        for case in &cases {
+            // Clocks from a stock accelerator to far beyond one: many data
+            // words fit a batch at the top, only a few at the bottom.
+            for (port, speed, chunk, settling) in [
+                (GAYLE_IDE, 1.0, 97, false),
+                (GAYLE_IDE, 1.0, 4096, false),
+                (GAYLE_IDE, 7.3, 997, false),
+                (GAYLE_IDE, 176.0, 997, false),
+                (GAYLE_IDE, 176.0, 100_000, false),
+                (GAYLE_IDE, 1.0, 97, true),
+                (GAYLE_IDE, 176.0, 997, true),
+                (A4000_IDE, 176.0, 997, false),
+            ] {
+                let what = format!(
+                    "{} at {speed}x by {chunk}, {port:X?}, settling {settling}",
+                    case.name
+                );
+                let ordinary = run(case, port, speed, chunk, settling, false)?;
+                let fast = run(case, port, speed, chunk, settling, true)?;
+                assert_eq!(ordinary.0, fast.0, "{what}: registers");
+                assert_eq!(ordinary.3, fast.3, "{what}: memory");
+                assert_eq!(ordinary.4, fast.4, "{what}: disk");
+                assert!(ordinary.5 == fast.5, "{what}: machine state");
+                assert!(fast.1 > 12, "{what}: interrupts during the transfer");
+                assert_eq!(ordinary.2, 0, "{what}: the reference has no latch");
+                if chunk < 1000 && !case.chip_buffer && !case.body.contains(&TO_CHIP) {
+                    assert!(fast.2 > 0, "{what}: the data run was used");
+                }
+                let inverted: Vec<u8> = image.iter().map(|byte| !byte).collect();
+                if case.command == WRITE_SECTORS {
+                    assert_eq!(fast.4, inverted, "{what}: written data");
+                } else if !case.body.contains(&TO_CHIP) {
+                    assert_eq!(fast.3, image, "{what}: read data");
+                }
+            }
+        }
+        std::fs::remove_file(&path).ok();
         Ok(())
     }
 
