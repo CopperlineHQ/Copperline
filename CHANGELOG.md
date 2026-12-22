@@ -8,6 +8,12 @@ for the earlier release notes.
 
 ## Unreleased
 
+### Fixed
+
+- After a disc change, an ATAPI CD-ROM drive keeps reporting the medium
+  change until the guest issues REQUEST SENSE. It was cleared after
+  failing a single command, so a driver could miss it.
+
 ## 1.5.0 - 2026-12-19
 
 ### Added
