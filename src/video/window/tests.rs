@@ -11741,6 +11741,40 @@ fn status_bar_right_click_toggles_only_the_mounted_floppy() {
 }
 
 #[test]
+fn rewind_and_state_load_report_restored_writable_floppies() {
+    let mut app = test_app();
+    let disk = temp_adf("restore.adf");
+    let state = temp_drop_path("restore.clstate");
+    app.disk_write_protected[0] = false;
+    assert!(app.insert_disk_playlist(0, vec![disk.clone()]));
+    app.quick_save_state_at(7, Some(state.clone()));
+    app.rewind_interval_frames = 2;
+    app.toggle_rewind();
+    for _ in 0..3 {
+        app.emu.step_frame().unwrap();
+    }
+
+    app.toggle_disk_write_protection(0);
+    assert_eq!(app.media_bar().drives[0].write_protected, Some(true));
+    app.rewind_one_step();
+    assert_eq!(app.media_bar().drives[0].write_protected, Some(false));
+    let osd = app.osd.as_ref().unwrap();
+    assert!(osd.text.starts_with("Rewind"));
+    assert!(osd.text.contains("DF0 writable"));
+    assert_eq!(osd.short.as_deref(), Some("DF0 writable"));
+
+    app.toggle_disk_write_protection(0);
+    app.quick_load_state_at(7, Some(state.clone()), None);
+    assert_eq!(app.media_bar().drives[0].write_protected, Some(false));
+    assert_eq!(
+        app.osd.as_ref().unwrap().text,
+        "Slot 7 loaded - DF0 writable"
+    );
+    std::fs::remove_file(state).unwrap();
+    std::fs::remove_file(disk).unwrap();
+}
+
+#[test]
 fn status_bar_cannot_unlock_an_archive_even_when_named_adf() {
     let mut app = test_app();
     let path = temp_drop_zip(

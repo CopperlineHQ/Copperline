@@ -146,13 +146,19 @@ impl App {
         if self.netplay.is_some() || self.drive_is_bridged(drive_idx) {
             return;
         }
-        match self
+        self.suspend_live_audio_for_host_io();
+        let result = self
             .emu
             .bus_mut()
             .floppy
-            .toggle_disk_image_write_protection(drive_idx)
-        {
+            .toggle_disk_image_write_protection(drive_idx);
+        self.finish_host_io_pause();
+        match result {
             Ok(protected) => {
+                self.last_fdd_track = None;
+                if self.input_recorder.is_some() {
+                    warn!("DF{drive_idx} write-protect changes are omitted from input recordings");
+                }
                 self.emu
                     .tt_note_input(crate::inputsched::ReplayAction::DiskChange);
                 let state = if protected {

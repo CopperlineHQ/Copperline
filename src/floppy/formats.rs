@@ -27,6 +27,10 @@ pub(super) struct FloppyImage {
     /// until the image is reloaded.
     #[serde(default)]
     pub(super) can_write_back: bool,
+    /// Extended ADF decoding can discard padding and reserved bytes. Keep
+    /// the file length and hash until the first whole-image rewrite.
+    #[serde(default)]
+    pub(super) original_extended_adf: Option<(u64, String)>,
     pub(super) legacy_extended_adf: bool,
     pub(super) backing: FloppyImageBacking,
     /// `disk.fault.*`'s policy set (`docs/debugger/disk-fault.md`). Only
@@ -138,6 +142,7 @@ impl FloppyImage {
             data,
             write_protected: write_protected || protected,
             can_write_back: false,
+            original_extended_adf: None,
             legacy_extended_adf,
             backing: FloppyImageBacking::Memory,
             fault: crate::diskfault::FaultPolicySet::default(),
@@ -151,6 +156,10 @@ impl FloppyImage {
         backing: FloppyImageBacking,
         expanded_limit: usize,
     ) -> Result<Self> {
+        let original_extended_adf = (backing == FloppyImageBacking::File
+            && !matches!(packed.len(), ADF_SIZE | HD_ADF_SIZE)
+            && (packed.starts_with(UAE_EXT1_SIGNATURE) || packed.starts_with(UAE_EXT2_SIGNATURE)))
+        .then(|| (packed.len() as u64, crate::hash::sha256_hex(&packed)));
         let (data, read_only, legacy_extended_adf) = if packed.starts_with(GZIP_SIGNATURE) {
             let unpacked = decode_gzip_floppy_image(&packed, expanded_limit)?;
             decode_floppy_payload(unpacked, true, &path)?
@@ -169,10 +178,45 @@ impl FloppyImage {
             data,
             write_protected: write_protected || read_only,
             can_write_back: backing == FloppyImageBacking::File && !read_only,
+            original_extended_adf,
             legacy_extended_adf,
             backing,
             fault: crate::diskfault::FaultPolicySet::default(),
         })
+    }
+
+    pub(super) fn adf_bytes(&self) -> Result<std::borrow::Cow<'_, [u8]>> {
+        match &self.data {
+            FloppyImageData::StandardAdf(data) => Ok(data.as_slice().into()),
+            FloppyImageData::Tracks(tracks) if self.legacy_extended_adf => {
+                Ok(encode_uae_legacy_extended_adf(tracks)?.into())
+            }
+            FloppyImageData::Tracks(tracks) => Ok(encode_uae_extended_adf(tracks)?.into()),
+        }
+    }
+
+    /// The path may have been rebuilt or replaced while the tab was shut.
+    /// Check the same file we open for writing, without truncating it.
+    #[cfg(any(feature = "frontend", test))]
+    pub(super) fn check_unlock(&self) -> Result<()> {
+        ensure!(self.can_write_back, "read-only image");
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&self.path)
+            .context("cannot write to image file")?;
+        let mut bytes = Vec::new();
+        let unchanged = if let Some((len, hash)) = &self.original_extended_adf {
+            file.take(len.saturating_add(1)).read_to_end(&mut bytes)?;
+            bytes.len() as u64 == *len && crate::hash::sha256_hex(&bytes) == *hash
+        } else {
+            let expected = self.adf_bytes()?;
+            file.take(expected.len() as u64 + 1)
+                .read_to_end(&mut bytes)?;
+            bytes == expected.as_ref()
+        };
+        ensure!(unchanged, "image changed on disk, reload it");
+        Ok(())
     }
 
     /// Whether this image has a sector grid `disk.fault.*` can address --

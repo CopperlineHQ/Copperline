@@ -3745,7 +3745,7 @@ impl App {
         match self.emu.tt_rewind_step() {
             Ok(ReverseOutcome::Found(_)) => {
                 let secs = self.emu.rewind_history_seconds().unwrap_or(0.0);
-                self.show_osd(format!("Rewind ({secs:.0}s of history left)"));
+                self.show_restore_osd(format!("Rewind ({secs:.0}s of history left)"));
             }
             Ok(ReverseOutcome::NotFound | ReverseOutcome::BeyondHistory) => {
                 self.show_osd("Rewind: start of recorded history")

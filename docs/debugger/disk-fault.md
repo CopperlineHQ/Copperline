@@ -157,6 +157,9 @@ reorder queue when this policy is cleared, or replaced by a `set` under
 the same id -- `"release"` replays the policy's held writes onto the image
 in FIFO order, `"drop"` discards them.
 
+While a floppy has queued writes, the status bar refuses to lock it.
+Clear the policy first so its `on_clear` setting takes effect.
+
 ## Control-protocol methods
 
 - `disk.fault.set {"target": {...}, "policy": {...}, "seed": N, "id": "..."}`:

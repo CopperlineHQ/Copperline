@@ -782,8 +782,8 @@ impl FloppyController {
         Some(self.drives.get(drive_idx)?.image.as_ref()?.write_protected)
     }
 
-    /// Move the tab on the mounted file without reloading its contents or
-    /// disturbing a pending swap. Return the new protection state.
+    /// Move the tab and reseat the same disk. A swap already in progress
+    /// will seat it with the new setting at the original deadline.
     #[cfg(any(feature = "frontend", test))]
     pub(crate) fn toggle_disk_image_write_protection(&mut self, drive_idx: usize) -> Result<bool> {
         ensure!(self.drive_connected(drive_idx), "no drive");
@@ -791,21 +791,22 @@ impl FloppyController {
         let image = drive.image.as_mut().context("no disk")?;
         ensure!(image.backing == FloppyImageBacking::File, "no image file");
         if image.write_protected {
-            ensure!(image.can_write_back, "read-only image");
-            std::fs::OpenOptions::new()
-                .write(true)
-                .open(&image.path)
-                .context("cannot write to image file")?;
+            image.check_unlock()?;
+        } else {
+            // A later disk.fault.clear or policy replacement must still be
+            // able to commit writes already acknowledged to the guest.
+            ensure!(
+                !image.fault.has_held_writes(),
+                "clear disk faults before locking"
+            );
         }
         let protected = !image.write_protected;
         image.write_protected = protected;
         // A writable file from an older state also supports unlocking again.
         image.can_write_back = true;
         if drive.swap_cck == 0 {
-            // A physical tab change involves removing the disk. Let the guest
-            // resample protection even if it cached the previous status.
-            drive.set_disk_change(true);
-            drive.set_write_protected(protected);
+            drive.begin_swap();
+            self.sound_media_changes |= 1 << drive_idx;
             self.idle_cache = false;
         }
         Ok(protected)
@@ -823,13 +824,7 @@ impl FloppyController {
             .image
             .as_ref()
             .with_context(|| format!("floppy.df{drive_idx} is empty"))?;
-        match &image.data {
-            FloppyImageData::StandardAdf(data) => Ok(data.clone()),
-            FloppyImageData::Tracks(tracks) if image.legacy_extended_adf => {
-                encode_uae_legacy_extended_adf(tracks)
-            }
-            FloppyImageData::Tracks(tracks) => encode_uae_extended_adf(tracks),
-        }
+        Ok(image.adf_bytes()?.into_owned())
     }
 
     /// Capture disk media for netplay without losing raw-track timing or
@@ -852,6 +847,7 @@ impl FloppyController {
             if let Some(image) = drive.image.as_mut() {
                 image.backing = FloppyImageBacking::Memory;
                 image.can_write_back = false;
+                image.original_extended_adf = None;
                 image.path = format!("netplay-df{index}").into();
             }
         }
@@ -868,6 +864,7 @@ impl FloppyController {
         {
             image.backing = FloppyImageBacking::Memory;
             image.can_write_back = false;
+            image.original_extended_adf = None;
         }
     }
 
@@ -2830,6 +2827,9 @@ impl FloppyController {
             )
             .and_then(|()| match backing {
                 FloppyImageBacking::File => {
+                    // Unlock must compare against the new in-memory tracks
+                    // even if writing them to the host fails.
+                    image.original_extended_adf = None;
                     let encoded = if legacy_extended_adf {
                         encode_uae_legacy_extended_adf(tracks)
                     } else {
@@ -3562,12 +3562,8 @@ impl FloppyDrive {
     }
 
     fn insert_image(&mut self, image: FloppyImage) {
-        // A direct replacement needs a real empty interval. Otherwise the
-        // first /STEP clears /CHNG before a step-then-sample poll can see
-        // the removal. An explicit eject leaves insertion timing to the host.
         if self.image.is_some() {
-            self.eject_image();
-            self.swap_cck = DISK_SWAP_CCK;
+            self.begin_swap();
         }
         self.image = Some(image);
         if self.swap_cck == 0 {
@@ -3602,9 +3598,21 @@ impl FloppyDrive {
         }
     }
 
+    // A direct replacement or tab change needs a real empty interval.
+    // Otherwise the first /STEP clears /CHNG before a step-then-sample
+    // poll can see the removal.
+    fn begin_swap(&mut self) {
+        self.swap_cck = DISK_SWAP_CCK;
+        self.unseat_image();
+    }
+
     fn eject_image(&mut self) {
         self.swap_cck = 0;
         self.image = None;
+        self.unseat_image();
+    }
+
+    fn unseat_image(&mut self) {
         self.refresh_external_id();
         self.set_disk_change(true);
         self.set_write_protected(false);
