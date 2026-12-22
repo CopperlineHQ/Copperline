@@ -13,6 +13,9 @@ for the earlier release notes.
 - After a disc change, an ATAPI CD-ROM drive keeps reporting the medium
   change until the guest issues REQUEST SENSE. It was cleared after
   failing a single command, so a driver could miss it.
+- On the A3000 the CPU reads and writes a Chip RAM longword in one bus
+  cycle, as on the real board. It took two, so code that uses Chip RAM
+  heavily could run at about half speed.
 
 ## 1.5.0 - 2026-12-19
 

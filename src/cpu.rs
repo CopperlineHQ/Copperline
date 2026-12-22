@@ -5444,7 +5444,7 @@ impl CpuBus {
     ///
     /// This is the 68020's dynamic bus sizing decided in advance. The
     /// processor requests the whole operand and the addressed port answers
-    /// with its own width: a 32-bit port (Alice chip RAM, local fast RAM)
+    /// with its own width: a 32-bit port (A3000 or Alice chip RAM, fast RAM)
     /// takes all three bytes in one cycle, while a 16-bit port makes the
     /// processor run a word cycle and then a byte cycle for the remainder.
     /// Plain memory is a byte array whichever width it answers at, so a
@@ -10201,6 +10201,36 @@ mod tests {
         let before = b.bus.emulated_cck();
         b.write_long(0xdff180, 0x0123_0456);
         assert_eq!(b.bus.emulated_cck() - before, reg_long);
+    }
+
+    #[test]
+    fn a3000_chip_long_is_one_cycle_and_register_long_is_two() {
+        use crate::chipset::agnus::AgnusRevision;
+        use crate::chipset::denise::DeniseRevision;
+
+        // The same rule beside an ECS Agnus: Fat Gary ends a chip RAM cycle
+        // with both DSACKs and a register cycle with DSACK1 alone.
+        let cost = |fat_gary: bool, addr: u32, size: usize| {
+            let mut b = cpu_bus(test_bus(reset_rom(0, 0)));
+            b.bus
+                .set_chipset_revisions(AgnusRevision::Ecs8375, DeniseRevision::Ecs8373);
+            if fat_gary {
+                b.bus.attach_gary(crate::gary::Gary::new());
+            }
+            b.bus.set_cpu_bus_arbitration_enabled(true);
+            // Clear of the refresh, disk, audio and sprite slots.
+            b.bus.advance_chipset(0x40);
+            let before = b.bus.emulated_cck();
+            b.read_sized_uncached(addr, size, CpuBusAccessKind::Read);
+            b.bus.emulated_cck() - before
+        };
+        let cycle = cost(true, 0x0400, 2);
+        assert_eq!(cost(true, 0x0400, 4), cycle);
+        assert_eq!(cost(true, 0xdff002, 2), cycle);
+        assert_eq!(cost(true, 0xdff002, 4), 2 * cycle);
+        // Without a Fat Gary the CPU shares the chips' 16-bit bus.
+        assert_eq!(cost(false, 0x0400, 2), cycle);
+        assert_eq!(cost(false, 0x0400, 4), 2 * cycle);
     }
 
     #[test]

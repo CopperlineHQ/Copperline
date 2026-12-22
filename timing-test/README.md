@@ -1232,8 +1232,8 @@ later after restoring the save. The run uses the bundled AROS ROM and an empty S
 
 From this directory run `./build.sh gary-overlay`, `./build.sh gary-decode`,
 `./build.sh gary-lanes`, `./build.sh fatgary-ramsey`, `./build.sh ramsey-cycles`,
-`./build.sh fatgary-romcycle`, `./build.sh busprobe-reglong` or
-`./build.sh lisa-scanblank` to produce a bootable ADF. Cold boot the matching machine from the disk. Each probe takes
+`./build.sh fatgary-romcycle`, `./build.sh busprobe-chipport`,
+`./build.sh busprobe-reglong` or `./build.sh lisa-scanblank` to produce a bootable ADF. Cold boot the matching machine from the disk. Each probe takes
 over and stays on its result until reset.
 
 | Probe | Board | Expected observation |
@@ -1244,6 +1244,7 @@ over and stays on its result until reset.
 | `fatgary-ramsey` | A3000 or A4000 | Green after checking custom mirrors, blocking then delivering a pending level-one interrupt through Fat Gary (at the documented `$DF809A`, then at other offsets of its four pages), and changing then restoring Ramsey's refresh rate. Red indicates an incomplete or failed check; yellow means the interrupt latch answered at `$09A` only. |
 | `ramsey-cycles` | A3000 or A4000 with motherboard fast RAM | Four bands whose heights are the lines 3000 double reads of motherboard RAM take in standard mode (white), page mode within one row (green), page mode alternating rows (yellow) and Ramsey-07 skip mode (pink). Green is the shortest and yellow the tallest; on a Ramsey-04 pink equals white. |
 | `fatgary-romcycle` | A3000 or A4000 with motherboard fast RAM | Four bands whose heights are the lines 1800 double reads take: motherboard RAM longwords (white), ROM longwords (green), ROM words (yellow) and ROM longwords at an odd word address (pink). Green and yellow are equal: one ROM cycle delivers a longword. Pink less green is two ROM cycles a pass: 16 clocks with the A3000's jumpers at 8 clocks, 12 with the A4000's at 6. Moving J151 or J152 changes the green, yellow and pink bands. CI goldens `fatgary-romcycle` (A4000) and `fatgary-romcycle-a3000`. |
+| `busprobe-chipport` | A3000 or A4000 with motherboard fast RAM | Five bands whose heights are the lines 1000 passes of a loop take: a word read of chip RAM (white), a long read (green), a word write (yellow), a long write (pink) and a long read of INTENAR (blue). Chip RAM is a 32-bit port on both boards: green equals white and pink equals yellow. On a 16-bit port each would be a cycle a pass taller. Blue is the tallest, as the registers are a 16-bit port. CI goldens `busprobe-chipport` (A4000) and `busprobe-chipport-a3000`. |
 | `busprobe-reglong` | A1200, A4000 or CD32 | Four bands whose heights are the lines 1000 passes of a loop take: a long read of chip RAM (white), a word read of INTENAR (green), a long read of INTENAR (yellow) and a long write to FMODE (pink). The registers are a 16-bit port: the yellow band is taller than the green one by a whole register read cycle a pass, and the long write takes two cycles where chip RAM would take one. |
 | `lisa-scanblank` | A1200 or A4000 with Lisa and Alice | Blue field with a two-sample black slit at colour clock `$60`. Red sprite stripes are two beam lines tall, green stripes one. Both start on an odd line. |
 

@@ -931,8 +931,8 @@ pub struct Bus {
     /// One-time diagnostic when software writes BPLCON3 and the write is
     /// dropped (OCS Denise has no such register).
     bplcon3_drop_warned: bool,
-    /// AGA 32-bit fetch latch: the aligned chip longwords the CPU most
-    /// recently fetched opcode words from (two entries, so a tight loop
+    /// Fetch latch of a 32-bit chip RAM port: the aligned longwords the CPU
+    /// most recently fetched opcode words from (two entries, so a tight loop
     /// that straddles a longword boundary still hits). Fetch words from a
     /// latched longword cost no bus slot; chip writes to a latched
     /// longword invalidate it (self-modifying code refetches).
@@ -5402,6 +5402,15 @@ impl Bus {
         matches!(self.agnus.revision(), AgnusRevision::AgaAlice)
     }
 
+    /// Whether the board gives the CPU a 32-bit port onto chip RAM. Beside
+    /// Alice it always does. Fat Gary ends every chip RAM cycle with both
+    /// DSACKs (Fat Gary specification, "Chip RAM"), so the A3000 has one as
+    /// well: its chip RAM is 32 bits wide behind four 74F646 transceivers
+    /// (schematic 313311), and only its ECS Agnus is on a 16-bit bus.
+    fn chip_ram_port_is_32_bit(&self) -> bool {
+        self.aga_enabled() || self.gary.is_some()
+    }
+
     pub fn reset_custom_chips_from_cpu_reset(&mut self) {
         // The CPU RESET instruction asserts the external reset line without
         // resetting the CPU core or clearing RAM. Reuse the warm device reset
@@ -7612,11 +7621,11 @@ impl Bus {
         self.grant_cpu_bus_access_at(None, size, kind);
     }
 
-    /// CPU access to the chip bus with the AGA 32-bit data path modelled:
-    /// on Alice machines one bus slot moves a longword, and sequential
-    /// opcode-word fetches from the same aligned longword ride a single
-    /// access (the 020 fetches 32 bits at a time). Chip writes drop the
-    /// fetch latch so self-modifying code refetches.
+    /// CPU access to the chip bus with the width of the board's chip RAM
+    /// port modelled: on a 32-bit port one bus slot moves a longword, and
+    /// sequential opcode-word fetches from the same aligned longword ride a
+    /// single access (the 020 fetches 32 bits at a time). Chip writes drop
+    /// the fetch latch so self-modifying code refetches.
     pub fn grant_cpu_bus_access_at(
         &mut self,
         addr: Option<u32>,
@@ -7654,11 +7663,11 @@ impl Bus {
             return;
         }
 
-        // Chip RAM is a 32-bit port on the AGA boards, but the registers are
-        // not: Gayle and Fat Gary end a register cycle with DSACK1 alone
+        // Where chip RAM is a 32-bit port the registers still are not:
+        // Gayle and Fat Gary end a register cycle with DSACK1 alone
         // (Fat Gary specification, "Chip Registers"), so the CPU runs a
         // long access to them as two word cycles, as on a 68000 board.
-        let wide_bus = self.aga_enabled() && !matches!(kind, CpuBusAccessKind::Custom);
+        let wide_bus = self.chip_ram_port_is_32_bit() && !matches!(kind, CpuBusAccessKind::Custom);
         if wide_bus && matches!(kind, CpuBusAccessKind::Write) {
             if let Some(addr) = addr {
                 let first = addr & !3;

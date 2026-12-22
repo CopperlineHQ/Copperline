@@ -14790,6 +14790,67 @@ fn aga_68020_chip_reads_wait_for_data_but_writes_are_posted() {
     assert_eq!(bus.last_chip_bus_owner(), ChipBusOwner::Idle);
 }
 
+/// Fat Gary ends a chip RAM cycle with both DSACKs and a register cycle with
+/// DSACK1 alone, so an A3000's CPU moves a chip RAM longword in one slot
+/// although its ECS Agnus is on a 16-bit bus. Without a Fat Gary the CPU
+/// shares that bus and takes two.
+#[test]
+fn fat_gary_makes_ecs_chip_ram_a_32_bit_cpu_port() {
+    use CpuBusAccessKind::{Custom, Fetch, Read, Write};
+    const CHIP: u32 = 0x0002_0000;
+    const REGISTER: u32 = 0x00DF_F01C;
+
+    let machine = |fat_gary: bool| {
+        let mut bus = empty_bus();
+        bus.set_chipset_revisions(AgnusRevision::Ecs8375, DeniseRevision::Ecs8373);
+        if fat_gary {
+            bus.attach_gary(crate::gary::Gary::new());
+        }
+        bus.set_cpu_clocks_per_cck(7);
+        bus.set_cpu_short_bus_cycle(true);
+        bus.set_cpu_bus_arbitration_enabled(true);
+        bus.agnus.hpos = 0x40;
+        bus
+    };
+    // Colour clocks from the first of a pair of equal accesses to the end of
+    // the second. The second is one that finds the port as the first left it,
+    // and a posted write shows its cycles only there.
+    let pair = |fat_gary: bool, first: u32, second: u32, size: usize, kind| {
+        let mut bus = machine(fat_gary);
+        bus.grant_cpu_bus_access_at(Some(first), size, kind);
+        bus.grant_cpu_bus_access_at(Some(second), size, kind);
+        bus.settle_cpu_posted_writes();
+        bus.take_slice_bus_advance().0
+    };
+
+    for kind in [Read, Write] {
+        let word = pair(true, CHIP, CHIP + 4, 2, kind);
+        assert_eq!(pair(true, CHIP, CHIP + 4, 4, kind), word);
+        // The 16-bit port: a word costs the same, a longword a slot more in
+        // each access.
+        assert_eq!(pair(false, CHIP, CHIP + 4, 2, kind), word);
+        assert!(pair(false, CHIP, CHIP + 4, 4, kind) >= word + 4);
+    }
+
+    // One cycle fetches both opcode words of a longword.
+    let one_longword = pair(true, CHIP, CHIP + 2, 2, Fetch);
+    let two_longwords = pair(true, CHIP, CHIP + 4, 2, Fetch);
+    assert!(one_longword < two_longwords);
+    assert_eq!(
+        pair(false, CHIP, CHIP + 2, 2, Fetch),
+        pair(false, CHIP, CHIP + 4, 2, Fetch)
+    );
+
+    // The registers are a 16-bit port on both boards.
+    for size in [2, 4] {
+        assert_eq!(
+            pair(true, REGISTER, REGISTER, size, Custom),
+            pair(false, REGISTER, REGISTER, size, Custom)
+        );
+    }
+    assert!(pair(true, REGISTER, REGISTER, 4, Custom) > pair(true, REGISTER, REGISTER, 2, Custom));
+}
+
 /// An AGA 68020 bus at the A1200's 4 CPU clocks per colour clock, with the
 /// per-instruction charging that keeps the shared chip clock phase current.
 fn phase_synced_020_bus() -> Bus {
