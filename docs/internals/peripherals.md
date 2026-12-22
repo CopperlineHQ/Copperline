@@ -235,7 +235,12 @@ PACKET (0xA0) command,
 handing 12-byte CDBs to the same bus-agnostic SCSI-2 CD-ROM command engine
 (`scsi/cd.rs`'s `ScsiCdRom`) the `[scsi]` host adapters use, so the read
 family, TOC/sub-channel queries, mode pages, and CD-DA playback all behave
-identically over ATAPI PACKET or a WD33C93 SCSI bus.
+identically over ATAPI PACKET or a WD33C93 SCSI bus. The one difference is
+how the medium-change unit attention clears. On a SCSI bus it is reported
+once, and the next command clears it and executes (SCSI-2 7.9). Over ATAPI
+it persists, failing every command except INQUIRY and REQUEST SENSE, until
+REQUEST SENSE reports it (SFF-8020 9.6). Other sense data is lost on both
+buses if the next command is not REQUEST SENSE.
 
 ## A4000 motherboard IDE (`ide_a4000.rs`)
 

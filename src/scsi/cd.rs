@@ -53,6 +53,19 @@ enum PlayPhase {
     Done,
 }
 
+/// When a reported unit attention condition clears. The two command sets
+/// this engine serves differ here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UnitAttentionRule {
+    /// SCSI-2 7.9: reporting CHECK CONDITION once is enough. The next
+    /// command clears the condition and executes, whether or not it is
+    /// REQUEST SENSE.
+    ClearOnReport,
+    /// SFF-8020 9.6: the condition persists, failing every command except
+    /// INQUIRY and REQUEST SENSE, until REQUEST SENSE reports it.
+    HoldUntilSensed,
+}
+
 /// A disc travelling in the tray after a runtime swap.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct PendingDisc {
@@ -70,7 +83,8 @@ pub struct ScsiCdRom {
     /// Tray closed with the medium in place. START STOP UNIT's eject and
     /// load strobes toggle it; reloading raises a unit attention.
     loaded: bool,
-    /// Report a medium-change unit attention on the next command.
+    /// A medium-change unit attention is pending. How it clears depends on
+    /// the bus: see [`UnitAttentionRule`].
     unit_attention: bool,
     sense: [u8; SENSE_LEN],
     /// Audio playback state.
@@ -405,6 +419,16 @@ impl ScsiCdRom {
     /// Parse and execute a CDB up to (but not including) any data-out
     /// payload; the counterpart of [`super::ScsiDisk::execute`].
     pub fn execute(&mut self, cdb: &[u8], lun: u8) -> (ScsiExec, u8) {
+        self.execute_with(cdb, lun, UnitAttentionRule::ClearOnReport)
+    }
+
+    /// [`Self::execute`] for a drive behind the ATAPI PACKET command, where
+    /// a unit attention persists until REQUEST SENSE collects it.
+    pub(crate) fn execute_atapi(&mut self, cdb: &[u8], lun: u8) -> (ScsiExec, u8) {
+        self.execute_with(cdb, lun, UnitAttentionRule::HoldUntilSensed)
+    }
+
+    fn execute_with(&mut self, cdb: &[u8], lun: u8, rule: UnitAttentionRule) -> (ScsiExec, u8) {
         let Some(&op) = cdb.first() else {
             return self.check(SK_ILLEGAL_REQUEST, ASC_INVALID_FIELD_IN_CDB);
         };
@@ -430,7 +454,9 @@ impl ScsiCdRom {
         // A pending unit attention (the medium changed) preempts every
         // command except INQUIRY and REQUEST SENSE.
         if self.unit_attention && !matches!(op, 0x03 | 0x12) {
-            self.unit_attention = false;
+            if rule == UnitAttentionRule::ClearOnReport {
+                self.unit_attention = false;
+            }
             return self.check(SK_UNIT_ATTENTION, ASC_MEDIUM_MAY_HAVE_CHANGED);
         }
         if !self.loaded && Self::needs_medium(op) {
@@ -441,6 +467,15 @@ impl ScsiCdRom {
             0x00 => (ScsiExec::NoData, GOOD),
             // REQUEST SENSE
             0x03 => {
+                // Collect a held unit attention. Another error's uncollected
+                // sense data goes first and leaves the condition pending.
+                if self.unit_attention
+                    && rule == UnitAttentionRule::HoldUntilSensed
+                    && matches!(self.sense_key(), 0 | SK_UNIT_ATTENTION)
+                {
+                    self.set_sense(SK_UNIT_ATTENTION, ASC_MEDIUM_MAY_HAVE_CHANGED);
+                    self.unit_attention = false;
+                }
                 let alloc = match cdb[4] {
                     0 => 4, // SCSI-1: zero means four bytes
                     n => usize::from(n),
@@ -1256,6 +1291,18 @@ mod tests {
             cd.playback_line().as_deref(),
             Some("playing trk 02 00:02:04")
         );
+        cleanup(&paths);
+    }
+
+    /// SCSI-2 7.9: a command other than REQUEST SENSE after the CHECK
+    /// CONDITION clears the unit attention and executes.
+    #[test]
+    fn scsi_unit_attention_clears_without_request_sense() {
+        let (mut cd, paths) = mixed_disc();
+        cd.unit_attention = true;
+        let tur = [0u8; 6];
+        assert_eq!(cd.execute(&tur, 0).1, CHECK_CONDITION);
+        assert_eq!(cd.execute(&tur, 0).1, GOOD);
         cleanup(&paths);
     }
 

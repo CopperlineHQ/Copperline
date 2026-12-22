@@ -427,7 +427,7 @@ impl AtapiDrive {
     }
 
     fn execute(&mut self, cdb: &[u8], lun: u8) -> (crate::scsi::ScsiExec, u8) {
-        self.cdrom.execute(cdb, lun)
+        self.cdrom.execute_atapi(cdb, lun)
     }
 
     fn complete_out(&mut self, cdb: &[u8], data: &[u8]) -> u8 {
@@ -2138,6 +2138,78 @@ mod tests {
         issue_packet(&mut bus, &sense_cdb, 0xFFFE);
         let sense = packet_read_data(&mut bus);
         assert_eq!(sense[2] & 0x0F, sense_key);
+    }
+
+    /// Swap the ATAPI drive's disc for itself and run the tray, leaving a
+    /// medium-change unit attention pending.
+    fn change_medium(bus: &mut AtaBus, path: &Path) {
+        let image = crate::cdrom::CdImage::load(path).unwrap();
+        let cd = bus.first_atapi_mut().unwrap();
+        cd.swap_disc(image, path);
+        cd.tick(
+            crate::chipset::paula::PAULA_CLOCK_HZ + 1,
+            &mut crate::chipset::paula::CdAudioRing::default(),
+        );
+    }
+
+    fn request_sense(bus: &mut AtaBus) -> (u8, u8) {
+        issue_packet(bus, &request_sense_cdb(), 0xFFFE);
+        let sense = packet_read_data(bus);
+        (sense[2] & 0x0F, sense[12])
+    }
+
+    /// SFF-8020 9.6: only REQUEST SENSE clears a unit attention.
+    #[test]
+    fn unit_attention_persists_until_request_sense() {
+        use crate::scsi::{ASC_MEDIUM_MAY_HAVE_CHANGED, SK_UNIT_ATTENTION};
+        let (mut bus, path) = atapi_bus(2);
+        change_medium(&mut bus, &path);
+        let mut inquiry = [0u8; 12];
+        inquiry[0] = 0x12;
+        inquiry[4] = 36;
+
+        for cdb in [[0u8; 12], [0u8; 12], read10_cdb(0, 1)] {
+            issue_packet(&mut bus, &cdb, 0xFFFE);
+            assert_ne!(bus.status & ST_ERR, 0, "op {:#04X}", cdb[0]);
+            assert_eq!(bus.error >> 4, SK_UNIT_ATTENTION);
+            // INQUIRY executes, and does not clear the condition either.
+            issue_packet(&mut bus, &inquiry, 0xFFFE);
+            assert_eq!(packet_read_data(&mut bus).len(), 36);
+            assert_eq!(bus.status & ST_ERR, 0);
+        }
+
+        assert_eq!(
+            request_sense(&mut bus),
+            (SK_UNIT_ATTENTION, ASC_MEDIUM_MAY_HAVE_CHANGED)
+        );
+        assert_eq!(request_sense(&mut bus), (0, 0));
+        issue_packet(&mut bus, &[0u8; 12], 0xFFFE);
+        assert_eq!(bus.status & ST_ERR, 0);
+    }
+
+    #[test]
+    fn request_sense_collects_an_unreported_unit_attention() {
+        use crate::scsi::{ASC_MEDIUM_MAY_HAVE_CHANGED, SK_UNIT_ATTENTION};
+        let (mut bus, path) = atapi_bus(2);
+        change_medium(&mut bus, &path);
+        assert_eq!(
+            request_sense(&mut bus),
+            (SK_UNIT_ATTENTION, ASC_MEDIUM_MAY_HAVE_CHANGED)
+        );
+        issue_packet(&mut bus, &[0u8; 12], 0xFFFE);
+        assert_eq!(bus.status & ST_ERR, 0);
+    }
+
+    #[test]
+    fn earlier_sense_data_is_collected_before_a_unit_attention() {
+        use crate::scsi::{SK_ILLEGAL_REQUEST, SK_UNIT_ATTENTION};
+        let (mut bus, path) = atapi_bus(2);
+        let mut bad_cdb = [0u8; 12];
+        bad_cdb[0] = 0xFF;
+        issue_packet(&mut bus, &bad_cdb, 0xFFFE);
+        change_medium(&mut bus, &path);
+        assert_eq!(request_sense(&mut bus).0, SK_ILLEGAL_REQUEST);
+        assert_eq!(request_sense(&mut bus).0, SK_UNIT_ATTENTION);
     }
 
     #[test]
