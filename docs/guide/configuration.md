@@ -2661,10 +2661,13 @@ bays only; a physical drive has its own `replay_speed`.
 Supported image formats: standard ADF (901120-byte DD or 1802240-byte
 HD), gzip-compressed images (ADZ), single file ZIP archives, DMS
 archives, UAE extended ADF, and read-only IPF and SCP images. DMS,
-gzip, IPF, and SCP images are decoded at load time and always treated
-as write-protected; set `write_protected = false` on a plain ADF to
-allow write-through updates to the image file. A DMS archive is
-unpacked cylinder by cylinder into the image the disk was read from,
+gzip, ZIP, IPF, and SCP images are always write-protected. Set
+`write_protected = false` on a plain or UAE extended ADF to allow
+write-through updates to the image file. Right-clicking the numbered
+disk button in the [status bar](ui.md#status-bar) changes protection for
+the mounted image only.
+
+A DMS archive is unpacked cylinder by cylinder into the original disk image,
 so archives that repeat a cylinder (an advertising boot block ahead of
 the real one) or omit the cylinders that read back blank load normally.
 

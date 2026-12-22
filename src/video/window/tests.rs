@@ -51,7 +51,7 @@ fn single_drive_media() -> MediaBar {
     let mut drives = [DriveBar::default(); 4];
     drives[0] = DriveBar {
         connected: true,
-        inserted: true,
+        write_protected: Some(false),
         multi: false,
         bridged: false,
     };
@@ -63,7 +63,7 @@ pub(super) fn media(connected: usize, cd: Option<bool>) -> MediaBar {
     for drive in drives.iter_mut().take(connected) {
         *drive = DriveBar {
             connected: true,
-            inserted: true,
+            write_protected: Some(false),
             multi: false,
             bridged: false,
         };
@@ -4849,6 +4849,7 @@ fn status_bar_lights_each_drive_label_from_its_own_led() {
             false,
         );
         v.media = media_bar;
+        v.media.drives[1].write_protected = Some(true);
         draw_status_bar_into(&mut frame, &v, scale);
 
         let connected = (0..4).filter(|&idx| media_bar.drives[idx].connected);
@@ -4862,6 +4863,11 @@ fn status_bar_lights_each_drive_label_from_its_own_led() {
             let at = |x: usize, y: usize| pixel(&frame, x * scale, y * scale, scale);
             let label = at(button.x + 7, body_y + 10);
             let digit = at(button.x + 12, body_y + 13);
+            assert_eq!(
+                at(button.x + 14, body_y + 6) == super::DISK_LOCK.to_le_bytes(),
+                idx == 1,
+                "DF{idx} lock, scale {scale}"
+            );
             let expected = if idx == 1 { DISK_LABEL_LIT } else { DISK_LABEL };
             assert_eq!(
                 label,
@@ -4896,7 +4902,7 @@ fn status_bar_greys_swap_and_eject_on_a_bridged_drive() {
     let scale = 1;
     let mut bar = single_drive_media();
     bar.drives[0].multi = true;
-    bar.drives[0].inserted = true;
+    bar.drives[0].write_protected = Some(false);
     bar.drives[0].bridged = true;
     let layout = bar_layout(&bar);
     let swap = layout.drive_swap[0].expect("a bridged drive still shows its buttons");
@@ -4947,7 +4953,7 @@ fn status_bar_draws_swap_and_eject_buttons_with_enable_states() {
 
     // Playlist queued, no disk in: swap is live, eject is dim.
     bar.drives[0].multi = true;
-    bar.drives[0].inserted = false;
+    bar.drives[0].write_protected = None;
     v.media = bar;
     let mut frame = vec![0u8; texture_width(scale) * texture_height(scale) * 4];
     draw_status_bar_into(&mut frame, &v, scale);
@@ -11694,6 +11700,59 @@ fn dropped_floppies_with_multiple_drives_open_chooser() {
         }
         _ => panic!("drop chooser should be open"),
     }
+}
+
+#[test]
+fn status_bar_right_click_toggles_only_the_mounted_floppy() {
+    use winit::event::MouseButton;
+
+    let mut app = test_app();
+    app.emu.bus_mut().floppy.set_connected_drives([true; 4]);
+    let first = temp_adf("first.adf");
+    let second = temp_adf("second.adf");
+    assert!(app.insert_disk_playlist(3, vec![first.clone(), second.clone()]));
+    let layout = bar_layout(&app.media_bar());
+    let centre = |r: super::Rect| ((r.x + r.w / 2) as i32, (r.y + r.h / 2) as i32);
+    let disk = centre(layout.drive_load[3].unwrap());
+    let swap = centre(layout.drive_swap[3].unwrap());
+    let eject = centre(layout.drive_eject[3].unwrap());
+    assert_eq!(app.media_bar().drives[3].write_protected, Some(true));
+    app.press_status_bar(MouseButton::Right, disk);
+    assert_eq!(app.media_bar().drives[3].write_protected, Some(false));
+    assert_eq!(app.osd.as_ref().unwrap().text, "DF3: floppy unprotected");
+    app.press_status_bar(MouseButton::Right, swap);
+    app.press_status_bar(MouseButton::Right, eject);
+    assert_eq!(app.disk_playlist_index[3], 0);
+    assert_eq!(app.media_bar().drives[3].write_protected, Some(false));
+    app.press_status_bar(MouseButton::Right, disk);
+    assert_eq!(app.media_bar().drives[3].write_protected, Some(true));
+    assert_eq!(app.osd.as_ref().unwrap().text, "DF3: floppy protected");
+
+    app.press_status_bar(MouseButton::Right, disk);
+    app.press_status_bar(MouseButton::Left, swap);
+    assert_eq!(app.disk_playlist_index[3], 1);
+    assert_eq!(app.media_bar().drives[3].write_protected, Some(true));
+    app.press_status_bar(MouseButton::Left, eject);
+    app.press_status_bar(MouseButton::Right, disk);
+    assert_eq!(app.media_bar().drives[3].write_protected, None);
+    assert_eq!(app.osd.as_ref().unwrap().text, "DF3: no disk");
+    std::fs::remove_file(first).unwrap();
+    std::fs::remove_file(second).unwrap();
+}
+
+#[test]
+fn status_bar_cannot_unlock_an_archive_even_when_named_adf() {
+    let mut app = test_app();
+    let path = temp_drop_zip(
+        "packed.adf",
+        &[("disk.adf", &vec![0; crate::floppy::ADF_SIZE])],
+    );
+    app.disk_write_protected[0] = false;
+    assert!(app.insert_disk_playlist(0, vec![path.clone()]));
+    app.toggle_disk_write_protection(0);
+    assert_eq!(app.osd.as_ref().unwrap().text, "DF0: read-only image");
+    assert_eq!(app.media_bar().drives[0].write_protected, Some(true));
+    std::fs::remove_file(path).unwrap();
 }
 
 #[test]

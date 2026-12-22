@@ -140,7 +140,7 @@ pub(super) fn bar_control_live(media: &MediaBar, control: BarControl) -> bool {
         }
         BarControl::DriveEject(idx) => {
             let d = drive(idx);
-            d.connected && d.inserted && !d.bridged
+            d.connected && d.write_protected.is_some() && !d.bridged
         }
         BarControl::CdEject => media.cd == Some(true),
         _ => true,

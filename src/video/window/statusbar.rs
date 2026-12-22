@@ -166,6 +166,7 @@ pub(super) fn draw_status_bar(canvas: &mut dyn Canvas, view: &StatusBarView) {
                 scale_rect(rect, texture_scale),
                 idx,
                 status.fdd_drive_leds[idx],
+                drive.write_protected == Some(true),
                 lit(hover, BarControl::DriveLoad(idx)),
             );
         }
@@ -182,7 +183,7 @@ pub(super) fn draw_status_bar(canvas: &mut dyn Canvas, view: &StatusBarView) {
                 canvas,
                 scale_rect(rect, texture_scale), // Greyed on a bridged drive: the disk is in a real drive and
                 // comes out by hand, not from here.
-                drive.inserted && !drive.bridged,
+                drive.write_protected.is_some() && !drive.bridged,
                 lit(hover, BarControl::DriveEject(idx)),
             );
         }
@@ -273,8 +274,8 @@ pub(super) fn draw_status_bar_into(frame: &mut [u8], view: &StatusBarView, textu
 pub(in crate::video) struct DriveBar {
     /// Drive is wired up this session; unconnected drives get no controls.
     pub(in crate::video) connected: bool,
-    /// A disk is currently inserted (enables the eject button).
-    pub(in crate::video) inserted: bool,
+    /// The mounted image's tab. None means empty (disables eject).
+    pub(in crate::video) write_protected: Option<bool>,
     /// More than one image is queued for this drive (enables swap).
     pub(in crate::video) multi: bool,
     /// Backed by a real drive on a bridge. The buttons still draw, so the
@@ -935,10 +936,11 @@ pub(super) fn draw_disk_button(
     rect: Rect,
     drive_idx: usize,
     active: bool,
+    write_protected: bool,
     hover: f32,
 ) {
     draw_button_base(canvas, rect, hover);
-    draw_disk_glyph(canvas, rect, drive_idx, active);
+    draw_disk_glyph(canvas, rect, drive_idx, active, write_protected);
 }
 
 /// Swap button: two opposed horizontal arrows (cycle to the next queued
@@ -1177,7 +1179,13 @@ pub(super) fn draw_speaker_glyph(canvas: &mut dyn Canvas) {
     );
 }
 
-pub(super) fn draw_disk_glyph(canvas: &mut dyn Canvas, rect: Rect, drive_idx: usize, active: bool) {
+pub(super) fn draw_disk_glyph(
+    canvas: &mut dyn Canvas,
+    rect: Rect,
+    drive_idx: usize,
+    active: bool,
+    write_protected: bool,
+) {
     let texture_scale = canvas.device_scale();
     let (label, label_line) = if active {
         (DISK_LABEL_LIT, DISK_LABEL_LINE_LIT)
@@ -1285,6 +1293,21 @@ pub(super) fn draw_disk_glyph(canvas: &mut dyn Canvas, rect: Rect, drive_idx: us
         },
         label_line,
     );
+    // A padlock over the shutter, clear of the activity label and number
+    // even in the shorter, stacked rows.
+    if write_protected {
+        let mut fill = |x: usize, y: usize, w: usize, h: usize, color| {
+            canvas.fill_device(body.x + (9 + x) * s, body.y + y * s, w * s, h * s, color);
+        };
+        fill(2, 0, 5, 1, BUTTON_EDGE_DARK);
+        fill(1, 1, 7, 4, BUTTON_EDGE_DARK);
+        fill(3, 1, 3, 1, DISK_LOCK);
+        fill(2, 2, 1, 2, DISK_LOCK);
+        fill(6, 2, 1, 2, DISK_LOCK);
+        fill(0, 4, 9, 5, BUTTON_EDGE_DARK);
+        fill(1, 5, 7, 3, DISK_LOCK);
+        fill(4, 6, 1, 2, BUTTON_EDGE_DARK);
+    }
     // The drive number, written on the right of the disk label.
     draw_tiny_digit(
         canvas,

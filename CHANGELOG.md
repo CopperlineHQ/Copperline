@@ -8,6 +8,12 @@ for the earlier release notes.
 
 ## Unreleased
 
+### Added
+
+- Right-click a numbered floppy button in the status bar to toggle write
+  protection on the mounted image. A padlock marks protected disks
+  ([#1183](https://github.com/CopperlineHQ/Copperline/issues/1183)).
+
 ### Fixed
 
 - After a disc change, an ATAPI CD-ROM drive keeps reporting the medium

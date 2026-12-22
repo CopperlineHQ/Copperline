@@ -575,6 +575,7 @@ const DISK_SHUTTER: u32 = rgba(184, 191, 196);
 const DISK_SHUTTER_DARK: u32 = rgba(83, 91, 98);
 const DISK_LABEL: u32 = rgba(238, 240, 232);
 const DISK_LABEL_LINE: u32 = rgba(130, 139, 150);
+const DISK_LOCK: u32 = rgba(255, 211, 69);
 // A drive's own activity LED is its disk button's label, lit in the
 // front-panel floppy LED's amber while that drive's motor is latched on,
 // so the drive number printed on it says which drive is busy.
@@ -6157,35 +6158,11 @@ impl ApplicationHandler for App {
                         }
                     }
                 }
-                if pressed
-                    && !self.mouse_captured
-                    && self.cursor_pos.is_some_and(cursor_in_status_bar)
-                {
-                    if button == MouseButton::Left {
-                        if let Some(pos) = self.cursor_pos {
-                            let layout = bar_layout(&self.media_bar());
-                            match control_at(pos, &layout) {
-                                Some(BarControl::Volume) => {
-                                    self.nav.follow_pointer(crate::video::nav::NavTarget::Bar(
-                                        BarControl::Volume,
-                                    ));
-                                    if volume_mute_hit_rect().contains(pos) {
-                                        self.toggle_output_mute();
-                                    } else {
-                                        self.volume_dragging = true;
-                                        self.set_output_volume_from_pos(pos);
-                                    }
-                                }
-                                Some(control) => {
-                                    self.nav
-                                        .follow_pointer(crate::video::nav::NavTarget::Bar(control));
-                                    self.activate_bar_control(control)
-                                }
-                                None => self.christmas.click(pos),
-                            }
-                        }
+                if pressed && !self.mouse_captured {
+                    if let Some(pos) = self.cursor_pos.filter(|&pos| cursor_in_status_bar(pos)) {
+                        self.press_status_bar(button, pos);
+                        return;
                     }
-                    return;
                 }
                 if pressed
                     && !self.mouse_captured
@@ -7783,7 +7760,7 @@ impl App {
         let bus = self.emu.bus();
         let drives = std::array::from_fn(|idx| DriveBar {
             connected: bus.floppy.drive_connected(idx),
-            inserted: bus.floppy.disk_inserted(idx),
+            write_protected: bus.floppy.disk_image_write_protected(idx),
             multi: self.disk_playlists[idx].len() > 1,
             #[cfg(feature = "fluxbridge")]
             bridged: bus.floppy.is_bridged(idx),

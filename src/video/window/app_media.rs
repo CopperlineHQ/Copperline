@@ -140,6 +140,32 @@ impl App {
         }
     }
 
+    /// Only the mounted disk changes. Keep the configured protection for
+    /// subsequent loads and swaps, even when the user unlocks this disk.
+    pub(super) fn toggle_disk_write_protection(&mut self, drive_idx: usize) {
+        if self.netplay.is_some() || self.drive_is_bridged(drive_idx) {
+            return;
+        }
+        match self
+            .emu
+            .bus_mut()
+            .floppy
+            .toggle_disk_image_write_protection(drive_idx)
+        {
+            Ok(protected) => {
+                self.emu
+                    .tt_note_input(crate::inputsched::ReplayAction::DiskChange);
+                let state = if protected {
+                    "protected"
+                } else {
+                    "unprotected"
+                };
+                self.show_osd(format!("DF{drive_idx}: floppy {state}"));
+            }
+            Err(error) => self.show_osd(format!("DF{drive_idx}: {error}")),
+        }
+    }
+
     pub(super) fn eject_drive_disk(&mut self, drive_idx: usize) {
         if let Some(session) = &mut self.netplay {
             if let Err(error) = session.change_disk(&self.emu, drive_idx, Vec::new(), false) {

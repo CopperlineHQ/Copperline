@@ -650,6 +650,14 @@ even when deselected. Save states preserve both. An explicit eject cancels
 the countdown, so separate eject and insert operations retain their own
 timing.
 
+Moving an image's write-protect tab changes the write gate immediately.
+The drive asserts `/CHNG` so the guest can recheck the tab. CIA-A reports
+both disk change and write protection after the usual settling delay. The image
+stays in place. During a swap the bay keeps its empty-drive signals until
+the replacement seats with the new tab setting. The decoder records
+whether the source file supports write-back separately from the tab, since
+a packed ADF has the same decoded sectors as a writable one.
+
 The window's drop handler checks ZIP member names through `package::list`
 before routing an archive. A `.slave` or `.slav` member selects WHDLoad;
 otherwise the archive goes to the floppy loader, as it does through the

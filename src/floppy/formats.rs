@@ -22,6 +22,11 @@ pub(super) struct FloppyImage {
     pub(super) path: PathBuf,
     pub(super) data: FloppyImageData,
     pub(super) write_protected: bool,
+    /// Whether the original file can store guest writes. Decoding an archive
+    /// loses that distinction. Older states lack it, so keep them protected
+    /// until the image is reloaded.
+    #[serde(default)]
+    pub(super) can_write_back: bool,
     pub(super) legacy_extended_adf: bool,
     pub(super) backing: FloppyImageBacking,
     /// `disk.fault.*`'s policy set (`docs/debugger/disk-fault.md`). Only
@@ -132,6 +137,7 @@ impl FloppyImage {
             path,
             data,
             write_protected: write_protected || protected,
+            can_write_back: false,
             legacy_extended_adf,
             backing: FloppyImageBacking::Memory,
             fault: crate::diskfault::FaultPolicySet::default(),
@@ -145,14 +151,14 @@ impl FloppyImage {
         backing: FloppyImageBacking,
         expanded_limit: usize,
     ) -> Result<Self> {
-        let (data, write_protected, legacy_extended_adf) = if packed.starts_with(GZIP_SIGNATURE) {
+        let (data, read_only, legacy_extended_adf) = if packed.starts_with(GZIP_SIGNATURE) {
             let unpacked = decode_gzip_floppy_image(&packed, expanded_limit)?;
             decode_floppy_payload(unpacked, true, &path)?
         } else if packed.starts_with(ZIP_SIGNATURE) {
             let unpacked = decode_zip_floppy_image(&packed, expanded_limit)?;
             decode_floppy_payload(unpacked, true, &path)?
         } else {
-            decode_floppy_payload(packed, write_protected, &path)?
+            decode_floppy_payload(packed, false, &path)?
         };
 
         if backing == FloppyImageBacking::File {
@@ -161,7 +167,8 @@ impl FloppyImage {
         Ok(Self {
             path,
             data,
-            write_protected,
+            write_protected: write_protected || read_only,
+            can_write_back: backing == FloppyImageBacking::File && !read_only,
             legacy_extended_adf,
             backing,
             fault: crate::diskfault::FaultPolicySet::default(),
@@ -364,19 +371,16 @@ pub(super) fn raw_mfm_track_stream(
 
 pub(super) fn decode_floppy_payload(
     packed: Vec<u8>,
-    config_write_protected: bool,
+    compressed: bool,
     path: &Path,
 ) -> Result<(FloppyImageData, bool, bool)> {
     let legacy_extended_adf = packed.starts_with(UAE_EXT1_SIGNATURE);
     let (data, write_protected) = if packed.len() == ADF_SIZE || packed.len() == HD_ADF_SIZE {
-        (FloppyImageData::StandardAdf(packed), config_write_protected)
+        (FloppyImageData::StandardAdf(packed), compressed)
     } else if packed.starts_with(UAE_EXT2_SIGNATURE) {
-        (decode_uae_extended_adf(&packed)?, config_write_protected)
+        (decode_uae_extended_adf(&packed)?, compressed)
     } else if packed.starts_with(UAE_EXT1_SIGNATURE) {
-        (
-            decode_uae_legacy_extended_adf(&packed)?,
-            config_write_protected,
-        )
+        (decode_uae_legacy_extended_adf(&packed)?, compressed)
     } else if dms::is_dms(&packed) {
         let data = dms::decode_dms_adf(&packed)
             .with_context(|| format!("decoding DMS {}", path.display()))?;

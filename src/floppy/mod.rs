@@ -782,6 +782,35 @@ impl FloppyController {
         Some(self.drives.get(drive_idx)?.image.as_ref()?.write_protected)
     }
 
+    /// Move the tab on the mounted file without reloading its contents or
+    /// disturbing a pending swap. Return the new protection state.
+    #[cfg(any(feature = "frontend", test))]
+    pub(crate) fn toggle_disk_image_write_protection(&mut self, drive_idx: usize) -> Result<bool> {
+        ensure!(self.drive_connected(drive_idx), "no drive");
+        let drive = &mut self.drives[drive_idx];
+        let image = drive.image.as_mut().context("no disk")?;
+        ensure!(image.backing == FloppyImageBacking::File, "no image file");
+        if image.write_protected {
+            ensure!(image.can_write_back, "read-only image");
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(&image.path)
+                .context("cannot write to image file")?;
+        }
+        let protected = !image.write_protected;
+        image.write_protected = protected;
+        // A writable file from an older state also supports unlocking again.
+        image.can_write_back = true;
+        if drive.swap_cck == 0 {
+            // A physical tab change involves removing the disk. Let the guest
+            // resample protection even if it cached the previous status.
+            drive.set_disk_change(true);
+            drive.set_write_protected(protected);
+            self.idle_cache = false;
+        }
+        Ok(protected)
+    }
+
     /// Encode the current in-memory image as a standalone ADF. Standard ADFs
     /// stay byte-for-byte standard; track images become the same UAE extended
     /// ADF variant they were loaded as. Container formats such as ADZ and DMS
@@ -822,6 +851,7 @@ impl FloppyController {
         for (index, drive) in self.drives.iter_mut().enumerate() {
             if let Some(image) = drive.image.as_mut() {
                 image.backing = FloppyImageBacking::Memory;
+                image.can_write_back = false;
                 image.path = format!("netplay-df{index}").into();
             }
         }
@@ -837,6 +867,7 @@ impl FloppyController {
             .filter_map(|drive| drive.image.as_mut())
         {
             image.backing = FloppyImageBacking::Memory;
+            image.can_write_back = false;
         }
     }
 
@@ -1106,6 +1137,9 @@ impl FloppyController {
     /// got this far should treat that as "nothing to do", not an error.
     pub fn drive_write_held_sector(&mut self, drive: usize, lba: u64, data: &[u8]) -> Option<()> {
         let image = self.drives.get_mut(drive)?.image.as_mut()?;
+        if image.write_protected {
+            return None;
+        }
         let FloppyImageData::StandardAdf(image_data) = &mut image.data else {
             return None;
         };

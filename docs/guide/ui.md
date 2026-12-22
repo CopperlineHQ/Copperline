@@ -200,11 +200,20 @@ left to right it holds:
   the pin itself, so the **Audio Filter** menu override changes what you
   hear, never the LED.
 - **Per-drive floppy controls.** Every connected drive gets a disk button
-  (marked with the drive number) that opens a file dialog -- multi-select
-  several images to queue a swap playlist for that drive -- plus a swap
-  button that cycles to the next queued disk and an eject button. When
-  replacing a disk, the new name appears right away and the drive stays
-  empty for two emulated seconds so the Amiga can detect the change.
+  marked with the drive number. Left-click it to open the file dialog and
+  select one or more images. **Right-click the numbered disk button** to
+  toggle write protection on the mounted image. A padlock marks a protected
+  disk, and a message at the bottom left confirms each change. Unlocking
+  a plain or UAE extended ADF lets the Amiga write to the image file.
+  Compressed images, DMS, IPF and SCP stay locked. The toggle is unavailable
+  in netplay and on physical drives. If an older save state lacks the
+  original image format, load the image again before unlocking it.
+
+  The swap button cycles through the selected images, and the eject button
+  removes the disk. Each new load or swap uses the drive's configured
+  protection. When replacing a disk, the new name appears right away and
+  the drive stays empty for two emulated seconds so the Amiga can detect
+  the change.
   Eject during that interval cancels the replacement. Swap and
   eject grey out when there is nothing to swap to or eject. With the menu
   and panels closed, hover over a numbered disk button or move keyboard or
