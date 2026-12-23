@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "baseline_revision": "7c7b3fe091c5138623829d9dbe996915ab5a0029",
+  "baseline_revision": "bad4c7a8959bd54ad31a8c4f226e0a8e15d37de8",
   "seconds": 30,
   "pairs": 5,
   "max_regression_percent": 10,
