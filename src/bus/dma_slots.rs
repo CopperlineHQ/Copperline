@@ -1401,6 +1401,12 @@ impl Bus {
         }
     }
 
+    /// The horizontal position of an audio channel's fixed DMA slot, the
+    /// inverse of [`Self::audio_dma_channel_at`].
+    pub(super) fn audio_dma_slot_hpos(channel: usize) -> u32 {
+        0x00D + 2 * channel as u32
+    }
+
     pub(super) fn audio_dma_channel_at(hpos: u32) -> Option<usize> {
         match hpos {
             0x00D => Some(0),

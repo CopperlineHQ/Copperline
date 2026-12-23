@@ -219,6 +219,18 @@ impl AgnusRevision {
 }
 
 impl VideoStandard {
+    /// Lines in a field of the fixed scan. The long-frame latch (LOF)
+    /// alone selects the count: BPLCON0.LACE only makes the latch toggle
+    /// at each field boundary, so a latch left or written clear outside
+    /// interlace runs short fields until something sets it again.
+    pub(crate) fn field_lines(self, long_field: bool) -> u32 {
+        if long_field {
+            self.long_frame_lines()
+        } else {
+            self.short_frame_lines()
+        }
+    }
+
     fn short_frame_lines(self) -> u32 {
         match self {
             Self::Pal => PAL_LINES - 1,
@@ -1040,16 +1052,16 @@ impl Agnus {
         if self.beam_is_programmable() {
             return self.programmable_field_lines();
         }
-        if self.lace && !self.lof {
-            self.video_standard.short_frame_lines()
-        } else {
-            self.video_standard.long_frame_lines()
-        }
+        self.video_standard.field_lines(self.lof)
     }
 
-    /// The long field's line count: what a non-interlaced display runs
-    /// every field on a fixed standard, and the longer of the two
-    /// alternating fields under interlace.
+    /// The long field's line count: the longer of the two alternating
+    /// fields under interlace, and what a non-interlaced fixed scan runs
+    /// every field while the long-frame latch holds its power-on state.
+    /// Software that leaves the latch clear outside interlace runs one line
+    /// less per field; the frontends' refresh rate deliberately does not
+    /// follow that, so a program rewriting VPOSW cannot make a frontend
+    /// renegotiate its timing every field.
     pub fn nominal_frame_lines(&self) -> u32 {
         if let Some(short) = self.programmable_short_field_lines() {
             return short + u32::from(self.lace);
@@ -1458,8 +1470,9 @@ impl Agnus {
     /// Advance the long-frame latch at a field boundary. Agnus auto-toggles
     /// LOF only while BPLCON0 LACE is set; outside interlace the latch keeps
     /// its value (power-on state is set, so a progressive display runs all
-    /// long frames and reads LOF=1 in VPOSR, and a VPOSW-written value
-    /// persists). The absolute phase matters: holding LOF set through
+    /// long frames and reads LOF=1 in VPOSR; a latch written clear through
+    /// VPOSW, or left clear when interlace ends on a short field, persists
+    /// and runs short frames). The absolute phase matters: holding LOF set through
     /// progressive frames means the first field after software enables LACE
     /// toggles to a SHORT field, as on real hardware. The previous model
     /// forced LOF low between laced sequences, which started every laced
@@ -2499,9 +2512,46 @@ mod tests {
         assert_eq!(agnus.current_frame_lines(), 313);
         agnus.update_interlace_long_frame(false);
         assert_eq!(agnus.current_frame_lines(), 313);
-        // Non-interlaced fields are all long frames: LOF stays set, so the
-        // first field after LACE is enabled toggles to a short field.
+        // Outside interlace the latch holds its value. The power-on one is
+        // set, so the fields are long and the first field after LACE is
+        // enabled toggles to a short field.
         assert!(agnus.lof);
+    }
+
+    #[test]
+    fn a_clear_long_frame_latch_runs_short_fields_without_interlace() {
+        for (standard, short, long) in [
+            (VideoStandard::Pal, 312, 313),
+            (VideoStandard::Ntsc, 262, 263),
+        ] {
+            let mut agnus = Agnus::with_video_standard(standard);
+            // Interlace ends on a short field: the latch holds, and so does
+            // the field length.
+            agnus.update_interlace_long_frame(true);
+            assert!(!agnus.lof);
+            for _ in 0..3 {
+                agnus.update_interlace_long_frame(false);
+                assert_eq!(agnus.current_frame_lines(), short);
+            }
+
+            // VPOSW loads the latch without LACE as well.
+            agnus.write_vposw(0x8000);
+            agnus.update_interlace_long_frame(false);
+            assert_eq!(agnus.current_frame_lines(), long);
+            agnus.write_vposw(0x0000);
+            agnus.update_interlace_long_frame(false);
+            assert_eq!(agnus.current_frame_lines(), short);
+
+            // The counter wraps after the last line of the short field.
+            agnus.vpos = 0;
+            agnus.hpos = 0;
+            let field_cck = agnus.cck_until_next_frame();
+            assert_eq!(agnus.cck_until_line_ticks(short), Some(field_cck));
+            assert_eq!(agnus.advance_by_cck(field_cck - 1).new_frames, 0);
+            assert_eq!(agnus.vpos, short - 1);
+            assert_eq!(agnus.advance_by_cck(1).new_frames, 1);
+            assert_eq!((agnus.vpos, agnus.hpos), (0, 0));
+        }
     }
 
     #[test]

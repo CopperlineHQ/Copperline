@@ -127,6 +127,15 @@ pub struct AudioDmaRequest {
     pub address: u32,
 }
 
+/// Where the DMA request of a channel that is not playing yet has got to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AudioStartRequest {
+    /// Posted by Paula's state machine; Agnus samples it at the line end.
+    InPaula,
+    /// Latched in Agnus: the channel's next slot fetches the word.
+    InAgnus,
+}
+
 /// Read-only snapshot of one audio channel's live state, for the debugger
 /// window's Audio tab. Mirrors the private `AudChannel` fields; there is no
 /// serialized state here, so exposing it costs nothing at runtime.
@@ -1645,9 +1654,11 @@ impl Paula {
     /// the period counter: a bound for the stopped-CPU fast-forward, which
     /// must end by the time an interrupt that wakes the CPU is raised.
     ///
-    /// Only the period counter raises interrupts asynchronously (word and
-    /// half-word boundaries in states 010/011); DMA-arrival and CPU-write
-    /// interrupts are raised synchronously at the slot or MMIO write.
+    /// This covers the playing states 010/011, where the period counter
+    /// raises interrupts at word and half-word boundaries. A channel still
+    /// starting up raises its interrupt as its word arrives in the DMA slot
+    /// instead; `Bus::next_audio_irq_cck` adds that slot, whose place
+    /// depends on the beam, from [`Self::audio_start_request`].
     ///
     /// - IRQ-mode output interrupts at every word start, and attach-period
     ///   mode can raise at the 010 -> 011 boundary as well: the bound is
@@ -2333,6 +2344,24 @@ impl Paula {
         needed
             .div_ceil(MIX_SAMPLE_RATE as u64 * u64::from(PAULA_OVERSAMPLE))
             .max(1) as u32
+    }
+
+    /// The outstanding DMA request of a channel whose output has not
+    /// started: the start-up states waiting for their word, or an idle
+    /// channel whose request outlived its DMACON bit. None for a playing
+    /// channel, whose words raise no interrupt as they arrive (see
+    /// [`Self::next_audio_irq_cck`]).
+    pub fn audio_start_request(&self, ch_idx: usize) -> Option<AudioStartRequest> {
+        let ch = self.chans.get(ch_idx)?;
+        if ch.outputting() {
+            None
+        } else if ch.agnus_dr {
+            Some(AudioStartRequest::InAgnus)
+        } else if ch.sm_dr {
+            Some(AudioStartRequest::InPaula)
+        } else {
+            None
+        }
     }
 
     /// The chip-RAM address the channel's next DMA slot will fetch, when a

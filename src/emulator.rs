@@ -3159,9 +3159,15 @@ impl Emulator {
         idle_cap: usize,
         force_precise: bool,
     ) -> Result<(RealSliceAccounting, ExecutedSlice)> {
-        let (chunk, idle_event_cck) = if *cpu_idle {
+        // A JIT slice runs many instructions, so the one that reaches STOP
+        // retired work as well and does not count as idle below, and a new
+        // real-time quantum starts with `cpu_idle` clear whatever the CPU is
+        // doing. Ask the CPU itself: a fixed slice given to a parked CPU is
+        // a nap of that whole slice, past every interrupt due inside it.
+        let jit_slice = self.cpu_jit && !force_precise;
+        let (chunk, idle_event_cck) = if *cpu_idle || (jit_slice && self.machine.stopped()) {
             self.idle_fast_forward_chunk(idle_cap)
-        } else if self.cpu_jit && !force_precise {
+        } else if jit_slice {
             // JIT mode hands the machine a fixed multi-instruction slice;
             // batching (and interrupt recognition) inside it is handled by
             // `step_slice_jit`. A fixed size -- never derived from the
@@ -6510,6 +6516,101 @@ mod tests {
             raised_at,
             "the nap that crossed the block end should have ended at the interrupt"
         );
+    }
+
+    #[test]
+    fn stopped_cpu_fast_forward_ends_at_each_interrupt_of_a_starting_audio_channel() {
+        use crate::chipset::paula::INT_AUD0;
+
+        // DMA is switched on with the CPU already in STOP. A one-word block
+        // interrupts on the first start-up word and then at every word
+        // start, the first of them two DMA slots and a word away.
+        let prepare = || {
+            let mut emu = emulator_stopped_waiting_for_vblank(0x2700);
+            let bus = emu.machine.bus_mut();
+            bus.custom_write(0x0A4, 2, 1); // AUD0LEN
+            bus.custom_write(0x0A6, 2, 124); // AUD0PER
+            bus.custom_write(0x096, 2, 0x8201); // DMACON: SET DMAEN AUD0EN
+            emu
+        };
+        let acknowledge = |emu: &mut super::Emulator| {
+            emu.machine
+                .bus_mut()
+                .custom_write(0x09C, 2, u64::from(INT_AUD0));
+        };
+
+        let mut reference = prepare();
+        let mut emu = prepare();
+        let cap = super::INSTRUCTIONS_PER_REALTIME_SLICE;
+        let mut idle = true;
+        for interrupt in 0..4 {
+            let bus = reference.machine.bus_mut();
+            let mut left = 4 * 227 + 2 * 248;
+            while bus.paula.intreq & INT_AUD0 == 0 {
+                assert!(left > 0, "interrupt {interrupt} never came");
+                bus.advance_cpu_idle_devices(1);
+                left -= 1;
+            }
+            let raised_at = bus.emulated_cck();
+            while emu.bus().paula.intreq & INT_AUD0 == 0 {
+                emu.run_one_step_mode(&mut idle, cap, true).unwrap();
+                assert!(emu.machine.stopped());
+            }
+            assert_eq!(
+                emu.bus().emulated_cck(),
+                raised_at,
+                "the nap should have ended at interrupt {interrupt}"
+            );
+            acknowledge(&mut reference);
+            acknowledge(&mut emu);
+        }
+    }
+
+    #[test]
+    fn a_jit_cpu_parked_in_stop_naps_no_further_than_the_next_device_event() {
+        use crate::chipset::cia::{REG_CRA, REG_ICR, REG_TAHI, REG_TALO};
+
+        let mut emu = emulator_stopped_waiting_for_vblank(0x2700);
+        emu.set_cpu_jit(true);
+        {
+            let bus = emu.machine.bus_mut();
+            bus.cia_b.write(REG_TALO, 100);
+            bus.cia_b.write(REG_TAHI, 0);
+            bus.cia_b.write(REG_ICR, 0x81);
+            bus.cia_b.write(REG_CRA, 0x09);
+        }
+        let deadline = emu.bus().next_cia_event_cck().expect("timer A is due");
+        let before = emu.bus().emulated_cck();
+        // The flag is clear after the slice that executed STOP and at the
+        // start of every real-time quantum.
+        let mut idle = false;
+        emu.run_one_step(&mut idle, super::INSTRUCTIONS_PER_REALTIME_SLICE)
+            .unwrap();
+        let napped = emu.bus().emulated_cck() - before;
+        assert!(
+            (1..=u64::from(deadline)).contains(&napped),
+            "napped {napped} colour clocks past an event due in {deadline}"
+        );
+        assert!(emu.machine.stopped());
+    }
+
+    #[test]
+    fn a_jit_cpu_wakes_from_stop_at_the_vertical_blank() {
+        let mut emu = emulator_stopped_waiting_for_vblank(0x2000);
+        emu.set_cpu_jit(true);
+        emu.machine.bus_mut().agnus.vpos = 300;
+        let mut idle = false;
+        // The slice that wakes the CPU goes on to run a whole batch of the
+        // program, so only a CPU still in STOP says anything about the nap.
+        while emu.machine.stopped() {
+            let line = emu.bus().agnus.vpos;
+            assert!(
+                line >= 300 || line == 0,
+                "still asleep on line {line} after the frame wrap"
+            );
+            emu.run_one_step(&mut idle, super::INSTRUCTIONS_PER_REALTIME_SLICE)
+                .unwrap();
+        }
     }
 
     #[test]

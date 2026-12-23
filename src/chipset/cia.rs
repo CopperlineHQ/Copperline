@@ -151,14 +151,6 @@ pub struct Cia {
     /// 8520 behaviour; vAmiga models the same flag as TOD::matching). True
     /// at power-on: counter and alarm both reset to zero already matching.
     tod_matching: bool,
-    tod_frame_anchor: Option<TodFrameAnchor>,
-}
-
-#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
-struct TodFrameAnchor {
-    count_at_write: u32,
-    line_phase: u32,
-    frames: u32,
 }
 
 pub const REG_PRA: usize = 0x0;
@@ -310,7 +302,6 @@ impl Cia {
             tod_stopped: false,
             tod_write_alarm: false,
             tod_matching: true,
-            tod_frame_anchor: None,
         }
     }
 
@@ -647,48 +638,6 @@ impl Cia {
             return false;
         }
         self.latch_interrupts(ICR_ALRM)
-    }
-
-    /// Anchor the TOD counter to the current raster line. The emulator
-    /// still advances CIA-B TOD per HSYNC between frames, but snapping
-    /// at frame boundaries removes host-slice jitter from VBlank-based
-    /// line-count tests.
-    pub fn anchor_tod_to_frame(&mut self, line_phase: u32) {
-        self.tod_frame_anchor = Some(TodFrameAnchor {
-            count_at_write: self.tod_count,
-            line_phase,
-            frames: 0,
-        });
-    }
-
-    /// Snap an anchored TOD counter to the exact frame-boundary value.
-    /// An alarm match latches ICR.ALRM; the pin edge follows an E-cycle
-    /// later from the `tick` drain (see `tick_tod`).
-    pub fn sync_tod_to_frame(&mut self, lines_per_frame: u32) -> bool {
-        if self.tod_stopped {
-            return false;
-        }
-        let Some(mut anchor) = self.tod_frame_anchor else {
-            return false;
-        };
-        anchor.frames = anchor.frames.saturating_add(1);
-        self.tod_frame_anchor = Some(anchor);
-
-        let phase = anchor.line_phase.min(lines_per_frame.saturating_sub(1));
-        let first_frame_lines = lines_per_frame.saturating_sub(phase);
-        let elapsed = first_frame_lines.saturating_add(
-            anchor
-                .frames
-                .saturating_sub(1)
-                .saturating_mul(lines_per_frame),
-        );
-        self.tod_count = anchor.count_at_write.wrapping_add(elapsed) & 0x00FF_FFFF;
-
-        self.tod_check_alarm()
-    }
-
-    pub fn tod_writes_alarm(&self) -> bool {
-        self.tod_write_alarm
     }
 
     /// Assert the external FLAG input. On Amiga CIA-B this is wired to
@@ -2114,23 +2063,6 @@ mod tests {
                 serde_json::to_value(&stepped).unwrap()
             );
         }
-    }
-
-    #[test]
-    fn anchored_tod_syncs_to_pal_frame_boundaries() {
-        let mut cia = Cia::new(Which::B);
-        cia.write(REG_TODHI, 0);
-        cia.write(REG_TODMID, 0);
-        cia.write(REG_TODLO, 0);
-        cia.anchor_tod_to_frame(0);
-
-        for _ in 0..16 {
-            cia.sync_tod_to_frame(crate::chipset::agnus::PAL_LINES);
-        }
-
-        assert_eq!(cia.read(REG_TODHI), 0x00);
-        assert_eq!(cia.read(REG_TODMID), 0x13);
-        assert_eq!(cia.read(REG_TODLO), 0x90);
     }
 
     #[test]

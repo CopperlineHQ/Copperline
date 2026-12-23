@@ -724,6 +724,26 @@ handoff, the emulator before and after the change renders all six
 identically, so each move comes from the boot alone. The other 100
 existing renders are byte-identical.
 
+Counting CIA-B TOD by the raster line alone, with no correction at the
+frame wrap, moves the handoff on the OCS probe machine from line 157,
+h=219 to line 158, h=8 of the same frame (11.048 s). The AROS boot zeroes
+that counter on line 269 and sets its alarm 3,840 lines ahead. The
+correction added those 269 lines at the next wrap, so the interrupt came
+269 lines early; it now comes on the right line. `memprobe-chipmirror`
+changes by 16 pixels at a stripe edge. In the timing table, rows 5, 15,
+16, 17 and 21 move by one tick, row 11 by two and rows 19 and 20 by four,
+which leaves the raster cost of the interrupt chain (row 20 - row 19)
+unchanged.
+
+A JIT CPU that sleeps in STOP only until the next interrupt boots the
+`jit-bus-boundary` machine sooner: the handoff moves from 3.808 s to
+3.789 s, and the markers shift by a few pixels.
+
+Each of the three renders moves with its own change only. Resumed from a
+save state taken past the handoff, the emulator before and after the
+changes renders all three identically. `posprobe-lof` is new with the same
+work, and the other 105 existing renders are byte-identical.
+
 Each probe is its own `#[test]`, so the harness runs the emulator boots in
 parallel on the available cores. The debug profile reports these tests as
 ignored; `--profile ci` and `--release` execute the comparisons.
@@ -925,6 +945,14 @@ sample and the long read's first word -- the first word of a 68000 long
 read is returned by its own word cycle, so the long bar is at distance 4;
 a model that samples both words at the end of the second cycle puts it at
 6; vAmiga-verified),
+`posprobe-lof` (PAL field length against the long-frame latch: LOF set and
+clear through VPOSW with LACE off, then LACE on, then LACE switched off
+during a short field; each state draws the highest beam line and the lines
+CIA-B's TOD counts over eight fields from a load on line 200, as binary
+words -- 312/2504, 311/2496, 312/2500 and 311/2496; a model that ignores the
+latch without LACE draws 312 in all four, and one that corrects TOD to whole
+frames at the wrap counts 200 lines too many; vAmiga-verified on OCS and
+ECS),
 `ddfprobe-sprmulti` (DMA sprite vertical reuse and an attached 15-colour
 pair -- the sprite register-FSM class), `regprobe-bytemirror` (CPU byte
 writes latch the mirrored word into COLOR00 -- both byte lanes must render
