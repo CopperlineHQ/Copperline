@@ -16,6 +16,10 @@ for the earlier release notes.
 - On the A3000 the CPU reads and writes a Chip RAM longword in one bus
   cycle, as on the real board. It took two, so code that uses Chip RAM
   heavily could run at about half speed.
+- A 68020 or later CPU takes an extra bus cycle for a Chip RAM word or
+  longword that crosses a boundary of the port, and with the instruction
+  cache off it fetches a short loop from Chip RAM again on every pass. Both
+  were free on the A1200, A4000 and CD32, so such code ran too fast.
 
 ## 1.5.0 - 2026-12-19
 

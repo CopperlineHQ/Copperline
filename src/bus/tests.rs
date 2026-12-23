@@ -14851,6 +14851,119 @@ fn fat_gary_makes_ecs_chip_ram_a_32_bit_cpu_port() {
     assert!(pair(true, REGISTER, REGISTER, 4, Custom) > pair(true, REGISTER, REGISTER, 2, Custom));
 }
 
+/// The bus cycles of an operand depend on its address as well as its size:
+/// one for each aligned longword it touches on a 32-bit port, one for each
+/// aligned word on a 16-bit port (MC68020 User's Manual, Table 5-6; MC68030
+/// User's Manual, Table 7-6).
+#[test]
+fn misaligned_operands_take_a_bus_cycle_for_each_port_unit_they_touch() {
+    use CpuBusAccessKind::{Read, Write};
+    const CHIP: u32 = 0x0002_0000;
+    // Rows: operand bytes, then cycles at A1:A0 = 0, 1, 2, 3.
+    const PORT_32: [(usize, [u32; 4]); 4] = [
+        (1, [1, 1, 1, 1]),
+        (2, [1, 1, 1, 2]),
+        (3, [1, 1, 2, 2]),
+        (4, [1, 2, 2, 2]),
+    ];
+    const PORT_16: [(usize, [u32; 4]); 4] = [
+        (1, [1, 1, 1, 1]),
+        (2, [1, 2, 1, 2]),
+        (3, [2, 2, 2, 2]),
+        (4, [2, 3, 2, 3]),
+    ];
+    enum Board {
+        Alice,
+        FatGary,
+        Ecs,
+    }
+    for (board, table) in [
+        (Board::Alice, PORT_32),
+        (Board::FatGary, PORT_32),
+        (Board::Ecs, PORT_16),
+    ] {
+        for (size, cycles) in table {
+            for (offset, expected) in cycles.into_iter().enumerate() {
+                for kind in [Read, Write] {
+                    let mut bus = empty_bus();
+                    match board {
+                        Board::Alice => {
+                            bus.set_chipset_revisions(
+                                AgnusRevision::AgaAlice,
+                                DeniseRevision::AgaLisa,
+                            );
+                        }
+                        Board::FatGary | Board::Ecs => {
+                            bus.set_chipset_revisions(
+                                AgnusRevision::Ecs8375,
+                                DeniseRevision::Ecs8373,
+                            );
+                        }
+                    }
+                    if matches!(board, Board::FatGary) {
+                        bus.attach_gary(crate::gary::Gary::new());
+                    }
+                    bus.set_cpu_clocks_per_cck(7);
+                    bus.set_cpu_short_bus_cycle(true);
+                    bus.set_cpu_bus_arbitration_enabled(true);
+                    bus.agnus.hpos = 0x40;
+                    bus.grant_cpu_bus_access_at(Some(CHIP + offset as u32), size, kind);
+                    let taken = if matches!(kind, Write) {
+                        // A posted write overlaps three clocks a cycle.
+                        bus.take_cpu_bus_overlap_clocks() / 3
+                    } else {
+                        bus.cpu_granted_chip_slots() as u32
+                    };
+                    assert_eq!(taken, expected, "{size} bytes at +{offset}, {kind:?}");
+                }
+            }
+        }
+    }
+}
+
+/// Opcodes come through one 32-bit cache holding register (MC68030 User's
+/// Manual, 11.2.2): the second word of the longword just fetched needs no
+/// bus cycle, and a longword the register no longer holds is fetched again.
+/// Only the instruction cache can keep a loop of two longwords off the bus.
+#[test]
+fn a_loop_over_two_longwords_fetches_both_on_every_pass() {
+    use CpuBusAccessKind::Fetch;
+    const CHIP: u32 = 0x0002_0000;
+    const PASSES: u64 = 10;
+    for fat_gary in [false, true] {
+        let mut bus = empty_bus();
+        if fat_gary {
+            bus.set_chipset_revisions(AgnusRevision::Ecs8375, DeniseRevision::Ecs8373);
+            bus.attach_gary(crate::gary::Gary::new());
+        } else {
+            bus.set_chipset_revisions(AgnusRevision::AgaAlice, DeniseRevision::AgaLisa);
+        }
+        bus.set_cpu_clocks_per_cck(7);
+        bus.set_cpu_short_bus_cycle(true);
+        bus.set_cpu_bus_arbitration_enabled(true);
+        let mut fetches = |words: &[u32]| {
+            let before = bus.cpu_granted_chip_slots();
+            for _ in 0..PASSES {
+                for offset in words {
+                    bus.grant_cpu_bus_access_at(Some(CHIP + offset), 2, Fetch);
+                }
+            }
+            bus.cpu_granted_chip_slots() - before
+        };
+        assert_eq!(fetches(&[0, 2, 4, 6]), 2 * PASSES, "two longwords");
+        assert_eq!(fetches(&[10, 12]), 2 * PASSES, "across a boundary");
+        assert_eq!(fetches(&[16, 18]), 1, "inside one longword");
+
+        // A long immediate behind its opcode: its first half came with the
+        // opcode, and the next opcode comes with its second.
+        let before = bus.cpu_granted_chip_slots();
+        for (offset, size) in [(32, 2), (34, 4), (38, 2)] {
+            bus.grant_cpu_bus_access_at(Some(CHIP + offset), size, Fetch);
+        }
+        assert_eq!(bus.cpu_granted_chip_slots() - before, 2);
+    }
+}
+
 /// An AGA 68020 bus at the A1200's 4 CPU clocks per colour clock, with the
 /// per-instruction charging that keeps the shared chip clock phase current.
 fn phase_synced_020_bus() -> Bus {

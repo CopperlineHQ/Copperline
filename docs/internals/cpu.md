@@ -971,10 +971,13 @@ combined CPU, cache and chip-bus timing against hardware.
 ### The chip-access phase
 
 On the AGA machines and the A3000, chip RAM is a 32-bit port for the 020+
-CPU (`Bus::chip_ram_port_is_32_bit`). One granted slot transfers a longword,
-and the two-entry fetch latch serves sequential opcode words from an already
-fetched longword without another bus access. The custom registers are a
-16-bit port even there: a long register access is two word cycles. On the
+CPU (`Bus::chip_ram_port_is_32_bit`). One granted slot transfers an aligned
+longword. The CPU's cache holding register keeps the last longword fetched,
+with the instruction cache on or off, so the second opcode word of that
+longword takes no bus access (`Bus::cpu_fetch_longword`). It is a single
+register: only the instruction cache keeps a loop of two longwords off the
+bus. The custom registers are a 16-bit port even there: a long register
+access is two word cycles. On the
 other OCS/ECS boards the CPU shares the chips' 16-bit bus. The 68000/010 use
 their four-clock bus cycle; the 020+ path is selected by
 `Bus::cpu_short_bus_cycle`.

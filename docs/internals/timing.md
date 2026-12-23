@@ -272,12 +272,24 @@ give 573 ns for a word write and 572 ns for a longword on an A3000, and 574 and
 `a3000_chip_long_is_one_cycle_and_register_long_is_two`; golden probes
 `busprobe-chipport` and `busprobe-chipport-a3000`.
 
+An operand takes one slot for each aligned port unit it touches
+(`PortCycles`; MC68020 User's Manual, Table 5-6, and MC68030 User's Manual,
+Table 7-6). On a 32-bit port a longword that is not longword-aligned takes
+two, and so does a word at an address ending in binary 11; on the 16-bit bus
+a word at an odd address takes two and a longword there three. The 68040 and
+68060 instead split a misaligned operand into aligned bytes, words and
+longwords, up to three cycles on a 32-bit port, which is not modelled. Test:
+`misaligned_operands_take_a_bus_cycle_for_each_port_unit_they_touch`; golden
+probes `busprobe-chipsplit` and `busprobe-chipsplit-a3000`.
+
 On a 32-bit port the slot is not the complete latency of a read. A 68020 chip-RAM
 read, instruction-cache fill, or custom-register read waits one more CCK for
 the chipset data-return phase; a write can be posted after the 020's shorter
-three-clock local-bus cycle. Sequential instruction words from the same
-aligned longword use the fetch latch and do not request or wait for the
-same value twice. This read/write asymmetry is covered by
+three-clock local-bus cycle. The second instruction word of the longword the
+CPU fetched last comes from its cache holding register and does not request
+or wait for the same value twice; a loop of two longwords with the
+instruction cache off fetches both on every pass
+(`a_loop_over_two_longwords_fetches_both_on_every_pass`). This read/write asymmetry is covered by
 `aga_68020_chip_reads_wait_for_data_but_writes_are_posted`.
 
 The custom registers are a 16-bit port on every board. Gayle and Fat Gary

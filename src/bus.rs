@@ -931,12 +931,14 @@ pub struct Bus {
     /// One-time diagnostic when software writes BPLCON3 and the write is
     /// dropped (OCS Denise has no such register).
     bplcon3_drop_warned: bool,
-    /// Fetch latch of a 32-bit chip RAM port: the aligned longwords the CPU
-    /// most recently fetched opcode words from (two entries, so a tight loop
-    /// that straddles a longword boundary still hits). Fetch words from a
-    /// latched longword cost no bus slot; chip writes to a latched
-    /// longword invalidate it (self-modifying code refetches).
-    cpu_fetch_latch: [Option<u32>; 2],
+    /// The aligned longword in the CPU's cache holding register, when it
+    /// came from a 32-bit chip RAM port. The register is 32 bits wide and
+    /// serves the instruction pipe whether or not the instruction cache is
+    /// enabled (MC68020 User's Manual, 1.6; MC68030 User's Manual, 11.2.2),
+    /// so an opcode word it holds costs no bus slot. Chip writes to that
+    /// longword drop it (self-modifying code refetches).
+    #[serde(default)]
+    cpu_fetch_longword: Option<u32>,
 
     /// Set by a CIA-A PRA write when /OVL transitions to 1. The
     /// emulator loop notices this between instruction slices, performs
@@ -2099,22 +2101,56 @@ struct CpuTraceSlot {
     size: u8,
 }
 
+/// How the CPU's bus unit moves an operand through a port narrower or less
+/// aligned than the operand: one cycle for each aligned port unit it
+/// touches, in address order (dynamic bus sizing: MC68020 User's Manual,
+/// Table 5-6; MC68030 User's Manual, Table 7-6).
+#[derive(Clone, Copy)]
+struct PortCycles {
+    size: usize,
+    width: usize,
+    /// Bytes of the first port unit that precede the operand.
+    offset: usize,
+}
+
+impl PortCycles {
+    /// An operand of `size` bytes at `addr`, taken as aligned without one,
+    /// on a port `width` bytes wide.
+    fn new(addr: Option<u32>, size: usize, width: usize) -> Self {
+        Self {
+            size,
+            width,
+            offset: addr.unwrap_or(0) as usize & (width - 1),
+        }
+    }
+
+    fn count(self) -> u32 {
+        (self.offset + self.size.max(1)).div_ceil(self.width) as u32
+    }
+
+    /// The part of the operand cycle `slot` moves: its first byte, and how
+    /// many.
+    fn part(self, slot: u32) -> (usize, usize) {
+        let unit = slot as usize * self.width;
+        let start = unit.saturating_sub(self.offset);
+        let end = (unit + self.width - self.offset).min(self.size);
+        (start, end.saturating_sub(start))
+    }
+}
+
 fn cpu_trace_access_for_slot(
     addr: u32,
-    size: usize,
     kind: CpuBusAccessKind,
-    wide_bus: bool,
+    cycles: PortCycles,
     slot: u32,
 ) -> CpuTraceAccess {
-    let stride = if wide_bus { 4 } else { 2 };
-    let value_offset = (slot * stride) as usize;
-    let slot_size = size.saturating_sub(value_offset).min(stride as usize);
+    let (start, len) = cycles.part(slot);
     CpuTraceAccess {
-        addr: addr.wrapping_add(value_offset as u32),
-        size: slot_size.clamp(1, 8) as u8,
+        addr: addr.wrapping_add(start as u32),
+        size: len.clamp(1, 8) as u8,
         kind,
-        value_offset: value_offset.min(7) as u8,
-        value_size: size.clamp(1, 8) as u8,
+        value_offset: start.min(7) as u8,
+        value_size: cycles.size.clamp(1, 8) as u8,
         data: None,
     }
 }
@@ -3914,7 +3950,7 @@ impl Bus {
             buster: Default::default(),
             hdd_led_until_cck: 0,
             bplcon3_drop_warned: false,
-            cpu_fetch_latch: [None; 2],
+            cpu_fetch_longword: None,
             overlay_disable_pending: false,
             keyboard: KeyboardMcu::new(),
             keyboard_system_reset_pending: false,
@@ -7622,10 +7658,9 @@ impl Bus {
     }
 
     /// CPU access to the chip bus with the width of the board's chip RAM
-    /// port modelled: on a 32-bit port one bus slot moves a longword, and
-    /// sequential opcode-word fetches from the same aligned longword ride a
-    /// single access (the 020 fetches 32 bits at a time). Chip writes drop
-    /// the fetch latch so self-modifying code refetches.
+    /// port modelled: on a 32-bit port one bus slot moves an aligned
+    /// longword, and an opcode word that the CPU's cache holding register
+    /// already has takes none (`cpu_fetch_longword`).
     pub fn grant_cpu_bus_access_at(
         &mut self,
         addr: Option<u32>,
@@ -7637,16 +7672,18 @@ impl Bus {
 
     /// Sample a 68000 memory transfer at the granted slot, before DMA can
     /// change RAM during the trailing colour clock of the CPU bus cycle.
+    /// `sample` gets the part of the operand each cycle moves: its first
+    /// byte, and how many.
     pub(crate) fn grant_cpu_bus_access_sampled(
         &mut self,
         addr: Option<u32>,
         size: usize,
         kind: CpuBusAccessKind,
-        mut sample: impl FnMut(&mut Self, u32, usize),
+        mut sample: impl FnMut(&mut Self, usize, usize),
     ) {
-        self.grant_cpu_bus_access_sampled_phased(addr, size, kind, |bus, slot, stride, phase| {
+        self.grant_cpu_bus_access_sampled_phased(addr, size, kind, |bus, start, len, phase| {
             if phase == CpuBusSamplePhase::End {
-                sample(bus, slot, stride);
+                sample(bus, start, len);
             }
         });
     }
@@ -7657,7 +7694,7 @@ impl Bus {
         addr: Option<u32>,
         size: usize,
         kind: CpuBusAccessKind,
-        mut sample: impl FnMut(&mut Self, u32, usize, CpuBusSamplePhase),
+        mut sample: impl FnMut(&mut Self, usize, usize, CpuBusSamplePhase),
     ) {
         if !self.cpu_bus_arbitration_enabled {
             return;
@@ -7668,35 +7705,35 @@ impl Bus {
         // (Fat Gary specification, "Chip Registers"), so the CPU runs a
         // long access to them as two word cycles, as on a 68000 board.
         let wide_bus = self.chip_ram_port_is_32_bit() && !matches!(kind, CpuBusAccessKind::Custom);
-        if wide_bus && matches!(kind, CpuBusAccessKind::Write) {
-            if let Some(addr) = addr {
-                let first = addr & !3;
-                let last = addr.wrapping_add(size.max(1) as u32 - 1) & !3;
-                for entry in &mut self.cpu_fetch_latch {
-                    if *entry == Some(first) || *entry == Some(last) {
-                        *entry = None;
+        // The register path makes its own word cycles before it gets here.
+        let ram_addr = addr.filter(|_| !matches!(kind, CpuBusAccessKind::Custom));
+        let cycles = PortCycles::new(ram_addr, size, if wide_bus { 4 } else { 2 });
+        let slots = cycles.count();
+        let mut first_slot = 0;
+        if wide_bus {
+            let first = addr.map(|addr| addr & !3);
+            let last = first.map(|first| first.wrapping_add((slots - 1) * 4));
+            match kind {
+                CpuBusAccessKind::Fetch => {
+                    let held = first.is_some() && self.cpu_fetch_longword == first;
+                    // The classic path samples each part in its own cycle,
+                    // so it cannot leave out the first of several.
+                    first_slot = u32::from(held && (slots == 1 || self.cpu_short_bus_cycle));
+                    self.cpu_fetch_longword = last;
+                    if first_slot == slots {
+                        return;
                     }
                 }
-            } else {
-                self.cpu_fetch_latch = [None; 2];
+                CpuBusAccessKind::Write
+                    if addr.is_none()
+                        || self.cpu_fetch_longword == first
+                        || self.cpu_fetch_longword == last =>
+                {
+                    self.cpu_fetch_longword = None;
+                }
+                _ => {}
             }
         }
-        let slots = if wide_bus {
-            if let (CpuBusAccessKind::Fetch, Some(addr), 2) = (kind, addr, size) {
-                let longword = addr & !3;
-                if self.cpu_fetch_latch.contains(&Some(longword)) {
-                    return;
-                }
-                self.cpu_fetch_latch[1] = self.cpu_fetch_latch[0];
-                self.cpu_fetch_latch[0] = Some(longword);
-                1
-            } else {
-                (size.max(1) as u32).div_ceil(4)
-            }
-        } else {
-            bus_slots_for_cpu_access(size)
-        };
-        let slot_stride = if wide_bus { 4 } else { 2 };
         // The chip bus' CPU port is single-ported: a new access finds it free
         // only after any posted write has retired, so reads cannot pass a
         // pending write and a second write stalls on the one in-flight cycle.
@@ -7719,8 +7756,8 @@ impl Bus {
                 }
                 self.cpu_posted_write_debt = 1;
                 if self.frame_analyzer_full {
-                    self.cpu_trace_access = addr
-                        .map(|addr| cpu_trace_access_for_slot(addr, size, kind, wide_bus, slot));
+                    self.cpu_trace_access =
+                        addr.map(|addr| cpu_trace_access_for_slot(addr, kind, cycles, slot));
                 }
                 self.cpu_bus_overlap_clocks = self.cpu_bus_overlap_clocks.saturating_add(3);
             }
@@ -7739,7 +7776,7 @@ impl Bus {
         }
         let bus_clocks_start = self.cpu_bus_clock_position();
         let trace_cpu_bus = diag_cpu_bus_on() && diag_cpu_bus_addr_matches(addr, size);
-        for slot in 0..slots {
+        for slot in first_slot..slots {
             self.flush_audio_before_audio_dma_slot();
             let request_slot = (self.agnus.vpos, self.agnus.hpos);
             if matches!(kind, CpuBusAccessKind::Custom) {
@@ -7776,9 +7813,10 @@ impl Bus {
             }
             if self.frame_analyzer_full {
                 self.cpu_trace_access =
-                    addr.map(|addr| cpu_trace_access_for_slot(addr, size, kind, wide_bus, slot));
+                    addr.map(|addr| cpu_trace_access_for_slot(addr, kind, cycles, slot));
             }
-            sample(self, slot, slot_stride, CpuBusSamplePhase::Start);
+            let (start, len) = cycles.part(slot);
+            sample(self, start, len, CpuBusSamplePhase::Start);
             let slot_start_cck = self.emulated_cck;
             let (cck, tick) = self.advance_one_chip_bus_quantum(Some(ChipBusOwner::Cpu));
             self.cpu_trace_access = None;
@@ -7794,7 +7832,7 @@ impl Bus {
             // data-return colour clock billed below, and where the CPU resumes
             // inside that clock is carried by `cpu_chip_clock_phase`.
             if !self.cpu_short_bus_cycle {
-                sample(self, slot, slot_stride, CpuBusSamplePhase::End);
+                sample(self, start, len, CpuBusSamplePhase::End);
                 let (cck, tick) = self.advance_one_chip_bus_quantum(None);
                 self.record_slice_bus_advance(cck, tick);
             }
@@ -10593,7 +10631,7 @@ impl Bus {
             Some(custom_register_cpu_addr(addr)),
             size,
             CpuBusAccessKind::Custom,
-            |bus, _slot, _stride, phase| {
+            |bus, _start, _len, phase| {
                 if phase == CpuBusSamplePhase::Start {
                     // Arbitration may have stalled this access behind DMA.
                     // Sample before the granted slot replaces the DMA word.
@@ -11625,10 +11663,6 @@ impl Bus {
             }
         }
     }
-}
-
-fn bus_slots_for_cpu_access(size: usize) -> u32 {
-    (size.max(1) as u32).div_ceil(2)
 }
 
 fn add_agnus_tick(total: &mut AgnusTick, tick: AgnusTick) {

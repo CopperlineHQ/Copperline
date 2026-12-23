@@ -5025,20 +5025,14 @@ impl CpuBus {
             Some(PlainMemRegion::ChipRam(off)) => {
                 self.note_wait_impure();
                 let mut sampled = None;
-                self.bus.grant_cpu_bus_access_sampled(
-                    Some(addr),
-                    size,
-                    kind,
-                    |bus, slot, stride| {
-                        let offset = slot as usize * stride;
-                        let width = size.saturating_sub(offset).min(stride);
-                        let value = read_be(&bus.mem.chip_ram, off + offset, width);
+                self.bus
+                    .grant_cpu_bus_access_sampled(Some(addr), size, kind, |bus, start, len| {
+                        let value = read_be(&bus.mem.chip_ram, off + start, len);
                         sampled = Some(match sampled {
-                            Some(previous) => (previous << (width * 8)) | value,
+                            Some(previous) => (previous << (len * 8)) | value,
                             None => value,
                         });
-                    },
-                );
+                    });
                 return sampled.unwrap_or_else(|| read_be(&self.bus.mem.chip_ram, off, size));
             }
             Some(PlainMemRegion::ZorroRam(board, off)) => {
@@ -5080,20 +5074,14 @@ impl CpuBus {
                 // 512 KiB of chip RAM it is Agnus's second DRAM bank, which
                 // DMA can write in the bus cycle's trailing colour clock.
                 let mut sampled = None;
-                self.bus.grant_cpu_bus_access_sampled(
-                    Some(addr),
-                    size,
-                    kind,
-                    |bus, slot, stride| {
-                        let offset = slot as usize * stride;
-                        let width = size.saturating_sub(offset).min(stride);
-                        let value = read_be(&bus.mem.slow_ram, off + offset, width);
+                self.bus
+                    .grant_cpu_bus_access_sampled(Some(addr), size, kind, |bus, start, len| {
+                        let value = read_be(&bus.mem.slow_ram, off + start, len);
                         sampled = Some(match sampled {
-                            Some(previous) => (previous << (width * 8)) | value,
+                            Some(previous) => (previous << (len * 8)) | value,
                             None => value,
                         });
-                    },
-                );
+                    });
                 return sampled.unwrap_or_else(|| read_be(&self.bus.mem.slow_ram, off, size));
             }
             Some(PlainMemRegion::Rom(off)) => {
@@ -5547,12 +5535,10 @@ impl CpuBus {
                     Some(addr),
                     size,
                     CpuBusAccessKind::Write,
-                    |bus, slot, stride| {
-                        let byte = slot as usize * stride;
-                        let part = (size - byte).min(stride);
-                        let word = value >> ((size - byte - part) * 8);
-                        bus.record_cpu_chip_ram_write(off + byte, part, word);
-                        write_be(&mut bus.mem.chip_ram, off + byte, part, word);
+                    |bus, start, len| {
+                        let part = value >> ((size - start - len) * 8);
+                        bus.record_cpu_chip_ram_write(off + start, len, part);
+                        write_be(&mut bus.mem.chip_ram, off + start, len, part);
                         committed = true;
                     },
                 );
@@ -5600,12 +5586,10 @@ impl CpuBus {
                     Some(addr),
                     size,
                     CpuBusAccessKind::Write,
-                    |bus, slot, stride| {
-                        let byte = slot as usize * stride;
-                        let part = (size - byte).min(stride);
-                        let word = value >> ((size - byte - part) * 8);
-                        bus.record_cpu_second_bank_write(off + byte, part, word);
-                        write_be(&mut bus.mem.slow_ram, off + byte, part, word);
+                    |bus, start, len| {
+                        let part = value >> ((size - start - len) * 8);
+                        bus.record_cpu_second_bank_write(off + start, len, part);
+                        write_be(&mut bus.mem.slow_ram, off + start, len, part);
                         committed = true;
                     },
                 );
@@ -10231,6 +10215,47 @@ mod tests {
         // Without a Fat Gary the CPU shares the chips' 16-bit bus.
         assert_eq!(cost(false, 0x0400, 2), cycle);
         assert_eq!(cost(false, 0x0400, 4), 2 * cycle);
+    }
+
+    #[test]
+    fn misaligned_chip_operands_move_their_own_bytes() {
+        use CpuBusAccessKind::{Fetch, Read};
+        const RAM: u32 = 0x0400;
+        for short_cycle in [false, true] {
+            for wide in [false, true] {
+                let mut b = cpu_bus(test_bus(reset_rom(0, 0)));
+                if wide {
+                    b.bus.attach_gary(crate::gary::Gary::new());
+                }
+                b.bus.set_cpu_short_bus_cycle(short_cycle);
+                b.bus.set_cpu_bus_arbitration_enabled(true);
+                for i in 0..16 {
+                    b.write_sized_unobserved(RAM + i, 1, (0x11 * (i + 1)) & 0xff);
+                }
+                let expected = |addr: u32, size: usize| {
+                    (0..size as u32).fold(0, |value, i| {
+                        (value << 8) | ((0x11 * (addr - RAM + i + 1)) & 0xff)
+                    })
+                };
+                for offset in 0..4 {
+                    for size in 1..=4 {
+                        let what = format!("{size} at +{offset}, {short_cycle}, {wide}");
+                        let from = RAM + offset;
+                        let value = b.read_sized_uncached(from, size, Read);
+                        assert_eq!(value, expected(from, size), "read {what}");
+                        let to = RAM + 0x20 + offset;
+                        b.write_sized_unobserved(to, size, value);
+                        let copy = b.read_sized_uncached(to, size, Read);
+                        assert_eq!(copy, value, "write {what}");
+                    }
+                }
+                // The CPU already holds the first half of the second fetch.
+                for (addr, size) in [(RAM, 2), (RAM + 2, 4), (RAM + 6, 2)] {
+                    let value = b.read_sized_uncached(addr, size, Fetch);
+                    assert_eq!(value, expected(addr, size), "{size} at {addr:#x}");
+                }
+            }
+        }
     }
 
     #[test]

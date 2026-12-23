@@ -466,15 +466,15 @@ fn run_probe(p: &Probe) {
         // is the one that lands two colour clocks later.
         assert_eq!(band(8), (left + 8, right), "high word to -(An)");
     }
+    // Rows of a band's colour, down the middle of the frame.
+    let height = |colour: [u8; 3]| {
+        actual
+            .data
+            .chunks_exact(actual.width as usize * 4)
+            .filter(|row| row[row.len() / 8 * 4..][..3] == colour)
+            .count()
+    };
     if p.program == "busprobe-chipport.bin" {
-        // Rows of each band's colour, down the middle of the frame.
-        let height = |colour: [u8; 3]| {
-            actual
-                .data
-                .chunks_exact(actual.width as usize * 4)
-                .filter(|row| row[row.len() / 8 * 4..][..3] == colour)
-                .count()
-        };
         let read_word = height([255, 255, 255]);
         let write_word = height([255, 204, 34]);
         assert!(read_word > 0 && write_word > 0, "{name}: no bands");
@@ -482,6 +482,17 @@ fn run_probe(p: &Probe) {
         assert_eq!(height([34, 204, 68]), read_word, "{name}: long read");
         assert_eq!(height([255, 68, 204]), write_word, "{name}: long write");
         assert!(height([68, 204, 255]) > read_word, "{name}: long register");
+    }
+    if p.program == "busprobe-chipsplit.bin" {
+        let one_cycle = height([255, 255, 255]);
+        let two_cycles = height([34, 204, 68]);
+        assert!(one_cycle > 0, "{name}: no bands");
+        assert!(two_cycles > one_cycle, "{name}: long across longwords");
+        assert_eq!(height([255, 204, 34]), one_cycle, "{name}: word inside");
+        assert_eq!(height([255, 68, 204]), two_cycles, "{name}: word across");
+        let cached = height([68, 204, 255]);
+        assert!(cached > 0, "{name}: no cached loop");
+        assert!(height([255, 136, 34]) > cached, "{name}: uncached loop");
     }
     if matches!(p.machine, Machine::AgaNtsc) {
         // Require the source probe's visible 4:4:2:1 sprite staircase even
@@ -780,6 +791,10 @@ probe_tests! {
     // its 16-bit ECS Agnus included: a long access costs what a word does.
     golden_busprobe_chipport => Probe { name: "busprobe-chipport", program: "busprobe-chipport.bin", seconds: 10.0, machine: Machine::A4000 };
     golden_busprobe_chipport_a3000 => Probe { name: "busprobe-chipport-a3000", program: "busprobe-chipport.bin", seconds: 16.0, machine: Machine::A3000 };
+    // A cycle for each longword an operand touches, and one longword of
+    // fetched opcodes held with the instruction cache off.
+    golden_busprobe_chipsplit => probe_aga("busprobe-chipsplit", "busprobe-chipsplit.bin", 16.0);
+    golden_busprobe_chipsplit_a3000 => Probe { name: "busprobe-chipsplit-a3000", program: "busprobe-chipsplit.bin", seconds: 16.0, machine: Machine::A3000 };
     // The registers are a 16-bit CPU port beside Alice's 32-bit chip RAM
     // port: a long register access takes two cycles, a long RAM access one.
     golden_busprobe_reglong => probe_aga("busprobe-reglong", "busprobe-reglong.bin", 16.0);
