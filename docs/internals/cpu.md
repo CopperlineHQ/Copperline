@@ -239,8 +239,10 @@ The timing contract is deliberately approximate
   state afterwards, down to the bytes of a save state. (The registers the
   core sets aside for fault recovery are the possible exception: with or
   without a transfer, they depend on whether the last instructions ran
-  from a compiled trace.) These take the ordinary path: the first and the
-  last word of each block; every word of a copy to or from chip RAM, whose
+  from a compiled trace.) These take the ordinary path: the last word of
+  each block; the first word of the next while the INTRQ raised between
+  them has yet to reach Paula, which the device tick of that access delivers
+  (`Bus::ide_interrupt_in_flight`); every word of a copy to or from chip RAM, whose
   chip-bus cycles must find the beam where it is; and all of them while a
   watch, the frame analyzer or another observer follows the bus, a Buster
   bus master or a cartridge is fitted, or a device's state depends on how

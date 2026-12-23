@@ -318,7 +318,10 @@ impl CpuBus {
     /// an IDE port's data register and that its DRQ block goes on, so the
     /// batch path may move the block's next words itself
     /// ([`Self::jit_data_port_cycle`]). Anything that has to see each access
-    /// or could answer the address in the drive's place declines.
+    /// or could answer the address in the drive's place declines, and so does
+    /// an interrupt still on its way to Paula: the word may have ended one
+    /// block and opened the next, and a data run would hold back the device
+    /// tick that delivers the INTRQ raised between them.
     pub(super) fn latch_jit_data_port(&mut self, addr: u32) {
         if !matches!(self.jit_batch, Some(JitBatchTiming::Multiple(_)))
             || !self.jit_windows_allowed()
@@ -326,6 +329,7 @@ impl CpuBus {
             || !self.bus.cpu_progress_unobserved()
             || self.bus.mmio_watch_armed()
             || self.bus.mem_watches_armed()
+            || self.bus.ide_interrupt_in_flight()
             || crate::envcfg::flag("COPPERLINE_DIAG_GAYLE")
             || !self
                 .bus

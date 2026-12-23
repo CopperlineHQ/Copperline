@@ -6547,6 +6547,22 @@ impl Bus {
         self.ide_a4000.as_mut()?.data_port(addr)
     }
 
+    /// Whether a motherboard IDE port asserts INT2 and Paula has yet to
+    /// latch it. A data-register access brings the devices up to date
+    /// before it reads the register, so an INTRQ raised by a block's last
+    /// word waits for the next device tick.
+    pub(crate) fn ide_interrupt_in_flight(&self) -> bool {
+        self.paula.intreq & INT_PORTS == 0
+            && (self
+                .gayle
+                .as_ref()
+                .is_some_and(crate::gayle::Gayle::int2_line)
+                || self
+                    .ide_a4000
+                    .as_ref()
+                    .is_some_and(crate::ide_a4000::IdeA4000::int2_line))
+    }
+
     /// Move the host-side resources that a save state does not capture from
     /// the currently live Bus into this freshly deserialized one: the Paula
     /// audio/serial sinks, serial observer, and the open blitter trace file.

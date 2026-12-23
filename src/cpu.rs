@@ -12023,8 +12023,9 @@ mod tests {
 
     /// Whole transfers through the data register leave the machine in the
     /// state they leave it in when every word is an ordinary access: the
-    /// same data, beam position, device state and drive light, and timer and
-    /// vertical-blank interrupts taken at the same word of the transfer.
+    /// same data, beam position, device state and drive light, and drive,
+    /// timer and vertical-blank interrupts taken at the same word of the
+    /// transfer.
     #[test]
     fn jit_data_runs_leave_the_state_of_ordinary_accesses() -> Result<()> {
         const READ_SECTORS: u8 = 0x20;
@@ -12044,6 +12045,8 @@ mod tests {
             body: Vec<u16>,
             repeats: u16,
             chip_buffer: bool,
+            // Read the status register before each sector.
+            poll: bool,
         }
         let case = |name, command, body: Vec<u16>, repeats, chip_buffer| Case {
             name,
@@ -12051,6 +12054,13 @@ mod tests {
             body,
             repeats,
             chip_buffer,
+            poll: true,
+        };
+        // From the last word of a sector straight to the first of the next:
+        // the interrupt the drive raises between them finds no other access.
+        let unpolled = |name, command, body: Vec<u16>, repeats| Case {
+            poll: false,
+            ..case(name, command, body, repeats, false)
         };
         let cases = [
             // MOVE.W (A0),(A1)+ sixteen times.
@@ -12082,6 +12092,11 @@ mod tests {
             case("write words", WRITE_SECTORS, vec![0x3099; 16], 16, false),
             case("write longs", WRITE_SECTORS, vec![0x2099; 8], 16, false),
             case("write one word", WRITE_SECTORS, vec![0x3099], 256, false),
+            unpolled("read on, words", READ_SECTORS, vec![0x32D0; 16], 16),
+            unpolled("read on, longs", READ_SECTORS, vec![0x22D0; 8], 16),
+            unpolled("read on, one word", READ_SECTORS, vec![0x32D0], 256),
+            unpolled("write on, words", WRITE_SECTORS, vec![0x3099; 16], 16),
+            unpolled("write on, longs", WRITE_SECTORS, vec![0x2099; 8], 16),
         ];
 
         let run = |case: &Case,
@@ -12105,13 +12120,12 @@ mod tests {
             }
             program.extend([0x47F9, (LOG_END >> 16) as u16, LOG_END as u16]); // LEA log,A3
             program.push(0x7400 | (SECTORS as u16 - 1)); // MOVEQ #SECTORS-1,D2
-            program.extend([
-                0x0812,
-                3,      // sector: BTST #3,(A2), wait for DRQ
-                0x67FA, // BEQ.S sector
-                0x323C,
-                case.repeats - 1, // MOVE.W #repeats-1,D1
-            ]);
+            program.extend(if case.poll {
+                [0x0812, 3, 0x67FA] // sector: BTST #3,(A2); BEQ.S sector
+            } else {
+                [0x4E71; 3] // sector: NOP
+            });
+            program.extend([0x323C, case.repeats - 1]); // MOVE.W #repeats-1,D1
             program.extend(&case.body);
             let body = 2 * case.body.len() as i16;
             program.extend([0x51C9, (-body - 2) as u16]); // DBF D1,body
@@ -12138,6 +12152,11 @@ mod tests {
                     0x4A39,
                     0x00BF,
                     0xED01, // TST.B CIA-A ICR
+                    0x4A12, // TST.B (A2): the drive drops INTRQ
+                    0x13FC,
+                    0,
+                    0x00DA,
+                    0x9000, // MOVE.B #0 to Gayle's interrupt latch
                     0x33FC,
                     INT_VERTB | INT_PORTS,
                     0x00DF,
@@ -12149,6 +12168,9 @@ mod tests {
             set_autovector(&mut bus, 3, HANDLER);
             bus.paula.intena = INT_MASTER | INT_VERTB | INT_PORTS;
             attach_test_ide(&mut bus, port, &path);
+            if let Some(gayle) = bus.gayle.as_mut() {
+                gayle.write(0x00DA_A000, 1, 0x80); // admit the IDE interrupt
+            }
             issue_ide_command(&mut bus, port, case.command, SECTORS as u8);
             let mut machine = M68kMachine::new(bus, CpuModel::M68030, false)?;
             machine.set_jit_enabled(true);
@@ -12231,7 +12253,9 @@ mod tests {
                 assert!(ordinary.5 == fast.5, "{what}: machine state");
                 assert!(fast.1 > 12, "{what}: interrupts during the transfer");
                 assert_eq!(ordinary.2, 0, "{what}: the reference has no latch");
-                if chunk < 1000 && !case.chip_buffer && !case.body.contains(&TO_CHIP) {
+                // The latch is looked at between slices, so only short ones
+                // are sure to catch it.
+                if chunk < 100 && !case.chip_buffer && !case.body.contains(&TO_CHIP) {
                     assert!(fast.2 > 0, "{what}: the data run was used");
                 }
                 let inverted: Vec<u8> = image.iter().map(|byte| !byte).collect();
