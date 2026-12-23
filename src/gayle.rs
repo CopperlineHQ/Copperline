@@ -419,6 +419,15 @@ impl Gayle {
         self.latch_ide_irq();
     }
 
+    /// The cable behind the gate array when `addr` selects the drives' data
+    /// register, for a caller that moves words through it without the
+    /// per-access side effects of [`Self::read`] and [`Self::write`]: only
+    /// inside a DRQ block, where no interrupt edge can need latching.
+    pub(crate) fn data_port(&mut self, addr: u32) -> Option<&mut AtaBus> {
+        ((0x00DA_0000..0x00DA_8000).contains(&addr) && Self::ide_reg(addr) == Some(IdeReg::Data))
+            .then_some(&mut self.ata)
+    }
+
     fn register_read(&mut self, addr: u32) -> u8 {
         match addr & 0xFFFF_F000 {
             0x00DA_8000 => {

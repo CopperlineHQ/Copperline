@@ -14,6 +14,12 @@ for the earlier release notes.
   protection on the mounted image. A padlock marks protected disks
   ([#1183](https://github.com/CopperlineHQ/Copperline/issues/1183)).
 
+### Changed
+
+- With `[cpu] jit`, reading and writing a hard disk on the A600, A1200 or
+  A4000 IDE port takes less host CPU: about a quarter fewer cycles for a
+  benchmark of small-file work on an A1200. Emulated timing is unchanged.
+
 ### Fixed
 
 - After a disc change, an ATAPI CD-ROM drive keeps reporting the medium

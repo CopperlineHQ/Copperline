@@ -1040,6 +1040,66 @@ impl AtaBus {
         }
     }
 
+    /// The sector-buffer range the next `len` bytes through the data
+    /// register occupy, when they lie strictly inside the DRQ block the
+    /// selected drive has open in the given direction.
+    ///
+    /// Until the word that ends the block, a data-register cycle only steps
+    /// the drive's buffer pointer: ATA lets INTRQ, BSY, DRQ and the rest of
+    /// the task file change at a block boundary alone. Neither the value
+    /// nor the drive's state depends on when within the block the cycle
+    /// runs. The last word is not covered: it can complete the command,
+    /// start the next media transfer and raise INTRQ.
+    fn within_block(&self, len: usize, to_host: bool) -> Option<std::ops::Range<usize>> {
+        let direction = match self.transfer {
+            Transfer::PioIn { .. } | Transfer::PacketDataIn { .. } => to_host,
+            Transfer::PioOut { .. } | Transfer::PacketCmd | Transfer::PacketDataOut { .. } => {
+                !to_host
+            }
+            Transfer::None => false,
+        };
+        let end = self.buf_pos + len;
+        (direction
+            && end < self.buf.len()
+            && self.status & (ST_BSY | ST_DRQ) == ST_DRQ
+            && self.pending.is_none()
+            && self.drives[self.selected()].is_some())
+        .then_some(self.buf_pos..end)
+    }
+
+    /// Whether another word can pass through the data register, in either
+    /// direction, without ending the current DRQ block.
+    pub(crate) fn inside_data_block(&self) -> bool {
+        self.within_block(2, true).is_some() || self.within_block(2, false).is_some()
+    }
+
+    /// Read `size` bytes (whole words) through the data register if that
+    /// stays inside the DRQ block (see [`Self::within_block`]); `None`, with
+    /// nothing changed, otherwise. The caller owns the activity light: the
+    /// `activity` latch is not set.
+    #[inline]
+    pub(crate) fn read_within_block(&mut self, size: usize) -> Option<u32> {
+        let range = self.within_block(size, true)?;
+        self.buf_pos = range.end;
+        Some(
+            self.buf[range]
+                .iter()
+                .fold(0, |value, &byte| (value << 8) | u32::from(byte)),
+        )
+    }
+
+    /// Write counterpart of [`Self::read_within_block`]; false when nothing
+    /// was written.
+    #[inline]
+    pub(crate) fn write_within_block(&mut self, size: usize, value: u32) -> bool {
+        let Some(range) = self.within_block(size, false) else {
+            return false;
+        };
+        self.buf_pos = range.end;
+        self.buf[range].copy_from_slice(&value.to_be_bytes()[4 - size..]);
+        true
+    }
+
     /// Pad an odd-length PACKET data-phase chunk to an even word count: the
     /// data port always moves whole words, so an odd byte count (a plausible
     /// REQUEST SENSE allocation length, for instance) needs one pad byte the
@@ -2555,6 +2615,111 @@ mod tests {
             u32::from(DH_LBA) | ((lba >> 24) & 0x0F),
         );
         bus.write_reg(Some(IdeReg::StatusCommand), 1, u32::from(cmd));
+    }
+
+    /// Words strictly inside a DRQ block can be moved without the register
+    /// path: same bytes, same buffer position. The word that ends the block
+    /// is refused, as is any access the drive would not answer with data.
+    #[test]
+    fn words_inside_a_drq_block_match_the_data_register() {
+        let path = temp_disk_image(3);
+        let image: Vec<u8> = (0..3 * SECTOR_SIZE).map(|i| (i * 13 + 5) as u8).collect();
+        std::fs::write(&path, &image).unwrap();
+        let open = || {
+            let mut bus = AtaBus::new();
+            bus.attach_drive(
+                0,
+                IdeDrive::open(&path, 0, None, 0, crate::diskimage::FileSystem::FFS).unwrap(),
+            );
+            bus.reset();
+            bus
+        };
+        let (mut plain, mut direct) = (open(), open());
+
+        // No command: DRQ is clear.
+        assert!(!direct.inside_data_block());
+        assert_eq!(direct.read_within_block(2), None);
+        assert!(!direct.write_within_block(2, 0));
+
+        issue(&mut plain, 0x20, 0, 2);
+        issue(&mut direct, 0x20, 0, 2);
+        for sector in 0..2 {
+            assert!(direct.inside_data_block());
+            assert!(!direct.write_within_block(2, 0), "wrong direction");
+            let mut pos = 0;
+            for size in [2, 4, 4, 2].into_iter().cycle() {
+                if pos + size >= SECTOR_SIZE {
+                    break;
+                }
+                let expected = if size == 4 {
+                    plain.read_reg(Some(IdeReg::Data), 2) << 16
+                        | plain.read_reg(Some(IdeReg::Data), 2)
+                } else {
+                    plain.read_reg(Some(IdeReg::Data), 2)
+                };
+                assert_eq!(direct.read_within_block(size), Some(expected));
+                pos += size;
+                assert_eq!(direct.buf_pos, plain.buf_pos);
+            }
+            // What is left ends the block, whichever way it is split.
+            while pos < SECTOR_SIZE - 2 {
+                assert_eq!(
+                    direct.read_within_block(2),
+                    Some(plain.read_reg(Some(IdeReg::Data), 2))
+                );
+                pos += 2;
+            }
+            assert!(!direct.inside_data_block());
+            assert_eq!(direct.read_within_block(2), None);
+            assert_eq!(direct.read_within_block(4), None);
+            assert_eq!(
+                direct.read_reg(Some(IdeReg::Data), 2),
+                plain.read_reg(Some(IdeReg::Data), 2)
+            );
+            assert_eq!(direct.status & ST_DRQ != 0, sector == 0);
+        }
+
+        issue(&mut direct, 0x30, 1, 1);
+        assert_eq!(direct.read_within_block(2), None, "wrong direction");
+        for i in 0..SECTOR_SIZE as u32 / 4 - 1 {
+            assert!(direct.write_within_block(4, i * 0x0101_0203));
+        }
+        assert!(!direct.write_within_block(4, 0), "would end the block");
+        assert!(direct.write_within_block(2, 0xCAFE));
+        assert!(!direct.write_within_block(2, 0));
+        assert_eq!(std::fs::read(&path).unwrap(), image, "nothing written yet");
+        direct.write_reg(Some(IdeReg::Data), 2, 0xF00D);
+        assert_eq!(direct.status & (ST_DRQ | ST_ERR), 0);
+        drop((plain, direct));
+        let written = std::fs::read(&path).unwrap();
+        for i in 0..SECTOR_SIZE / 4 - 1 {
+            let at = SECTOR_SIZE + i * 4;
+            assert_eq!(written[at..at + 4], (i as u32 * 0x0101_0203).to_be_bytes());
+        }
+        assert_eq!(
+            written[2 * SECTOR_SIZE - 4..][..4],
+            [0xCA, 0xFE, 0xF0, 0x0D]
+        );
+        std::fs::remove_file(&path).ok();
+    }
+
+    /// The master holds its block open while the slave is addressed, but
+    /// the data register then answers for the slave.
+    #[test]
+    fn an_absent_selected_drive_has_no_data_block() {
+        let path = temp_disk_image(1);
+        let mut bus = AtaBus::new();
+        bus.attach_drive(
+            0,
+            IdeDrive::open(&path, 0, None, 0, crate::diskimage::FileSystem::FFS).unwrap(),
+        );
+        bus.reset();
+        issue(&mut bus, 0x20, 0, 1);
+        assert!(bus.inside_data_block());
+        bus.write_reg(Some(IdeReg::DriveHead), 1, u32::from(DH_LBA | 0x10));
+        assert!(!bus.inside_data_block());
+        assert_eq!(bus.read_within_block(2), None);
+        std::fs::remove_file(&path).ok();
     }
 
     /// Tick until BSY drops; returns the colour clocks it took.

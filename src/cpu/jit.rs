@@ -48,6 +48,95 @@ pub(super) struct JitTiming {
     /// only `jit_bus_boundary` to look at. Cleared with every
     /// `stop_state_stale`.
     quiet: bool,
+    /// Instruction budget the batch was started with.
+    budget: u32,
+    /// Colour clocks a run of IDE data-register cycles has used, and the
+    /// CPU clocks billed between them, that the chipset has not been given
+    /// yet (`CpuBus::jit_data_port_cycle`). Whatever could observe the
+    /// difference settles them first (`CpuBus::settle_jit_data_port`).
+    owed_cck: u32,
+    /// The part of `owed_cck` after the run's last data cycle.
+    owed_since_data: u32,
+    /// The data cycles' colour clocks not yet set against the clocks of the
+    /// instruction that made them, as `bus_checkpoint` does for cycles the
+    /// bus has advanced.
+    data_cck: u32,
+    /// A data cycle landed since the last instruction boundary, which has
+    /// to check that the batch may go on.
+    data_cycle: bool,
+    /// The batch made a data cycle, or left the register latched for one.
+    data_port_used: bool,
+}
+
+impl JitTiming {
+    /// Bill the instructions completed since the last call, up to
+    /// `retired`, against `on_bus` colour clocks their accesses have already
+    /// used. Returns the colour clocks left to advance.
+    fn bill(&mut self, retired: u32, on_bus: u32, bus: &mut Bus) -> u32 {
+        let instructions = retired.saturating_sub(self.retired);
+        let total =
+            u64::from(instructions) * u64::from(self.divisor_q16) + u64::from(self.carry_q16);
+        let clocks = (total >> 16) as u32;
+        self.carry_q16 = (total & 0xffff) as u32;
+        self.clocks += clocks;
+        let overlap = bus.take_cpu_bus_overlap_clocks();
+        let clocks = clocks.saturating_sub(overlap) + self.clock_carry;
+        let cck = clocks / self.clocks_per_cck;
+        self.clock_carry = clocks % self.clocks_per_cck;
+        self.cck += cck;
+        self.retired = retired;
+        if self.sync {
+            cck.saturating_sub(on_bus)
+        } else {
+            0
+        }
+    }
+
+    /// [`Self::bill`] inside a data run: the clocks join those owed.
+    fn bill_owed(&mut self, retired: u32, bus: &mut Bus) {
+        if retired <= self.retired {
+            return;
+        }
+        let bus_cck = bus.slice_bus_advanced_cck();
+        let on_bus =
+            bus_cck.saturating_sub(self.bus_checkpoint) + std::mem::take(&mut self.data_cck);
+        self.bus_checkpoint = bus_cck;
+        let cck = self.bill(retired, on_bus, bus);
+        self.owed_cck += cck;
+        self.owed_since_data += cck;
+    }
+
+    /// Whether the rest of the batch's instruction budget still starts its
+    /// last instruction before the deadline, as the budget did when
+    /// `M68kMachine::jit_batch_budget` derived it. The core may retire all
+    /// of it without another boundary call, so a batch whose data cycles
+    /// have used up that margin has to end here.
+    fn budget_meets_deadline(&self, now: u64) -> bool {
+        let now = now + u64::from(self.owed_cck);
+        if now >= self.deadline {
+            return false;
+        }
+        let clocks = (self.deadline - now).saturating_mul(u64::from(self.clocks_per_cck))
+            - u64::from(self.clock_carry);
+        let before_last = u64::from(self.budget.saturating_sub(self.retired).saturating_sub(1))
+            * u64::from(self.divisor_q16)
+            + u64::from(self.carry_q16);
+        before_last >> 16 < clocks
+    }
+}
+
+#[cfg(test)]
+impl JitTiming {
+    pub(super) fn set_test_deadline(&mut self, deadline: u64, budget: u32) {
+        self.deadline = deadline;
+        self.budget = budget;
+    }
+
+    /// Bill every instruction one colour clock.
+    pub(super) fn set_test_clock(&mut self) {
+        self.clocks_per_cck = 1;
+        self.sync = true;
+    }
 }
 
 /// What a bus access under the batch path is doing.
@@ -149,6 +238,7 @@ impl CpuBus {
             JitAccess::Read | JitAccess::Fetch => self.jit_plain_access(address, size),
         } {
             self.flush_jit_batch_prefix();
+            self.jit_data_port = None;
             if let Some(JitBatchTiming::Multiple(timing)) = self.jit_batch.as_mut() {
                 // The access itself can raise interrupts or move the beam.
                 timing.stop_state_stale = true;
@@ -185,7 +275,7 @@ impl CpuBus {
         }
         Self::pending_jit_boundary(
             timing,
-            &self.bus,
+            &mut self.bus,
             self.jit_bus_boundary,
             retired,
             ((sr >> 8) & 7) as u8,
@@ -197,7 +287,7 @@ impl CpuBus {
     #[inline(never)]
     fn pending_jit_boundary(
         timing: &mut JitTiming,
-        bus: &Bus,
+        bus: &mut Bus,
         bus_boundary: bool,
         retired: u32,
         interrupt_mask: u8,
@@ -210,6 +300,12 @@ impl CpuBus {
         if bus_boundary || timing.fetch_retired.is_some_and(|at| retired > at) {
             return true;
         }
+        if std::mem::take(&mut timing.data_cycle) {
+            timing.bill_owed(retired, bus);
+            if !timing.budget_meets_deadline(bus.emulated_cck()) {
+                return true;
+            }
+        }
         if timing.stop_state_stale {
             (timing.irq_level, timing.host_stop) = jit_stop_state(bus, timing.deadline);
             timing.stop_state_stale = false;
@@ -218,40 +314,153 @@ impl CpuBus {
         timing.host_stop || timing.irq_level > interrupt_mask
     }
 
+    /// Remember that the ordinary decode of `addr` just moved a word through
+    /// an IDE port's data register and that its DRQ block goes on, so the
+    /// batch path may move the block's next words itself
+    /// ([`Self::jit_data_port_cycle`]). Anything that has to see each access
+    /// or could answer the address in the drive's place declines, and so does
+    /// an interrupt still on its way to Paula: the word may have ended one
+    /// block and opened the next, and a data run would hold back the device
+    /// tick that delivers the INTRQ raised between them.
+    pub(super) fn latch_jit_data_port(&mut self, addr: u32) {
+        if !matches!(self.jit_batch, Some(JitBatchTiming::Multiple(_)))
+            || !self.jit_windows_allowed()
+            || self.bus.buster.wired
+            || !self.bus.cpu_progress_unobserved()
+            || self.bus.mmio_watch_armed()
+            || self.bus.mem_watches_armed()
+            || self.bus.ide_interrupt_in_flight()
+            || crate::envcfg::flag("COPPERLINE_DIAG_GAYLE")
+            || !self
+                .bus
+                .ide_data_port(addr)
+                .is_some_and(|port| port.inside_data_block())
+        {
+            return;
+        }
+        self.jit_data_port = Some(addr);
+        if let Some(JitBatchTiming::Multiple(timing)) = self.jit_batch.as_mut() {
+            timing.data_port_used = true;
+        }
+    }
+
+    #[inline(always)]
+    pub(super) fn jit_data_port_read(&mut self, address: u32, size: usize) -> Option<u32> {
+        if self.jit_data_port != Some(self.mask(address)) {
+            return None;
+        }
+        self.jit_data_port_cycle(size, None)
+    }
+
+    #[inline(always)]
+    pub(super) fn jit_data_port_write(&mut self, address: u32, size: usize, value: u32) -> bool {
+        self.jit_data_port == Some(self.mask(address))
+            && self.jit_data_port_cycle(size, Some(value)).is_some()
+    }
+
+    /// One CPU cycle on the latched IDE data register that neither ends the
+    /// batch nor advances the chipset yet.
+    ///
+    /// The access is off the chip bus, and inside a DRQ block it does no
+    /// more than step the drive's buffer pointer: INTRQ, the status register
+    /// and the drive's next action change only with the word that ends the
+    /// block (`AtaBus::within_block`), which takes the ordinary path. No
+    /// device event is due before the batch's deadline either. So nothing
+    /// can tell whether the beam and the timed devices moved at this cycle
+    /// or later, as long as they have moved by the next access that reads
+    /// or disturbs them and by the deadline. The cycle's colour clocks are
+    /// therefore owed, with the CPU clocks billed between the run's cycles,
+    /// at exactly the counts the ordinary path would have advanced; the
+    /// boundary after the instruction ends the batch where the ordinary path
+    /// would have noticed the deadline.
+    fn jit_data_port_cycle(&mut self, size: usize, write: Option<u32>) -> Option<u32> {
+        let addr = self.jit_data_port?;
+        if size == 4 && addr & 2 != 0 {
+            // The registers are four bytes apart: the second word of this
+            // access is for the next one.
+            return None;
+        }
+        let Some(JitBatchTiming::Multiple(timing)) = self.jit_batch.as_ref() else {
+            return None;
+        };
+        if timing.owed_cck == 0 {
+            // Start of a run: bring the devices up to date the way the
+            // ordinary access does.
+            self.sample_ipl();
+            self.flush_jit_batch_prefix();
+            if self.bus.take_devices_wrote_memory() {
+                if let Some(dcache) = self.dcache.as_deref_mut() {
+                    dcache.clear_all();
+                }
+            }
+        }
+        let port = self.bus.ide_data_port(addr)?;
+        let value = match write {
+            Some(value) => port.write_within_block(size, value).then_some(0),
+            None => port.read_within_block(size),
+        }?;
+        self.note_wait_impure();
+        let Some(JitBatchTiming::Multiple(timing)) = self.jit_batch.as_mut() else {
+            unreachable!("the batch is still running");
+        };
+        timing.bill_owed(timing.observed_retired, &mut self.bus);
+        let cck = Self::access_words(size) * 2;
+        timing.owed_cck += cck;
+        timing.owed_since_data = 0;
+        timing.data_cck += cck;
+        timing.data_cycle = true;
+        timing.data_port_used = true;
+        timing.quiet = false;
+        Some(value)
+    }
+
+    /// Give the chipset the colour clocks a data run still owes it. The CPU
+    /// clocks not billed yet stay with the batch.
+    pub(super) fn settle_jit_data_port(&mut self) {
+        let Some(JitBatchTiming::Multiple(timing)) = self.jit_batch.as_mut() else {
+            return;
+        };
+        let owed = std::mem::take(&mut timing.owed_cck);
+        if owed == 0 {
+            return;
+        }
+        let since_data = std::mem::take(&mut timing.owed_since_data);
+        // Cycles the unbilled instructions have used stay set against them.
+        let on_bus = std::mem::take(&mut timing.data_cck)
+            + self
+                .bus
+                .slice_bus_advanced_cck()
+                .saturating_sub(timing.bus_checkpoint);
+        timing.stop_state_stale = true;
+        timing.quiet = false;
+        self.bus.advance_cpu_internal_cycles(owed);
+        timing.bus_checkpoint = self.bus.slice_bus_advanced_cck().saturating_sub(on_bus);
+        let data_end = self.bus.emulated_cck() - u64::from(since_data);
+        self.bus.note_hdd_activity_at(data_end);
+        self.flush_timed_devices_dcache_coherent();
+    }
+
     pub(super) fn flush_jit_batch_prefix(&mut self) {
         if let Some(JitBatchTiming::Multiple(timing)) = self.jit_batch.as_ref() {
-            if timing.observed_retired > timing.retired {
+            if timing.observed_retired > timing.retired || timing.owed_cck != 0 {
                 self.sync_jit_batch(timing.observed_retired, self.diag_current_pc);
             }
         }
     }
 
     pub(super) fn sync_jit_batch(&mut self, retired: u32, pc: u32) {
+        self.settle_jit_data_port();
         let Some(JitBatchTiming::Multiple(mut timing)) = self.jit_batch.take() else {
             return;
         };
-        let instructions = retired.saturating_sub(timing.retired);
-        if instructions != 0 {
-            let total = u64::from(instructions) * u64::from(timing.divisor_q16)
-                + u64::from(timing.carry_q16);
-            let clocks = (total >> 16) as u32;
-            timing.carry_q16 = (total & 0xffff) as u32;
-            timing.clocks += clocks;
-            let overlap = self.bus.take_cpu_bus_overlap_clocks();
-            let clocks = clocks.saturating_sub(overlap) + timing.clock_carry;
-            let cck = clocks / timing.clocks_per_cck;
-            timing.clock_carry = clocks % timing.clocks_per_cck;
-            timing.cck += cck;
-            if timing.sync {
-                let on_bus = self
-                    .bus
-                    .slice_bus_advanced_cck()
-                    .saturating_sub(timing.bus_checkpoint);
-                self.bus
-                    .advance_cpu_internal_cycles(cck.saturating_sub(on_bus));
-            }
+        if retired > timing.retired {
+            let on_bus = self
+                .bus
+                .slice_bus_advanced_cck()
+                .saturating_sub(timing.bus_checkpoint);
+            let cck = timing.bill(retired, on_bus, &mut self.bus);
+            self.bus.advance_cpu_internal_cycles(cck);
             timing.bus_checkpoint = self.bus.slice_bus_advanced_cck();
-            timing.retired = retired;
             self.flush_timed_devices_dcache_coherent();
             timing.stop_state_stale = true;
             timing.quiet = false;
@@ -284,6 +493,12 @@ impl CpuBus {
             host_stop: false,
             stop_state_stale: true,
             quiet: false,
+            budget: u32::MAX,
+            owed_cck: 0,
+            owed_since_data: 0,
+            data_cck: 0,
+            data_cycle: false,
+            data_port_used: false,
         }));
     }
 }
@@ -345,6 +560,7 @@ impl M68kMachine {
         // Host-side memory replacement and state adoption happen between
         // slices; cache exclusions must be derived from their new mappings.
         self.bus.jit_cache_exclusions_current = false;
+        self.bus.jit_data_port = None;
         self.bus.bus.begin_cpu_slice();
         self.bus.bus.slice_preempted = false;
         self.bus.bus.set_cpu_bus_arbitration_enabled(true);
@@ -382,7 +598,25 @@ impl M68kMachine {
             let local_code = remaining > 1 && self.bus.jit_plain_access(self.cpu.pc, 2);
             let (budget, horizon) = if local_code {
                 let horizon = self.bus.bus.jit_event_horizon_cck();
-                (self.jit_batch_budget(remaining, horizon) as u32, horizon)
+                if self.bus.jit_data_port.is_some()
+                    && self.bus.bus.device_batch_limit_cck().is_some()
+                {
+                    // The state of some device depends on how its time is
+                    // divided into ticks.
+                    self.bus.jit_data_port = None;
+                }
+                let budget = if self.bus.jit_data_port.is_some() {
+                    // Leave most of the time to the data cycles this batch
+                    // is expected to make: each one that lands has to leave
+                    // the rest of the budget fitting before the deadline.
+                    self.jit_batch_budget(
+                        remaining.min(JIT_DATA_RUN_INSTRUCTIONS),
+                        (horizon / 4).max(1),
+                    )
+                } else {
+                    self.jit_batch_budget(remaining, horizon)
+                };
+                (budget as u32, horizon)
             } else if self.jit_clock_divisor_q16 == 0 || self.bus.bus.buster.wired {
                 // With a master fitted, an MMIO strobe can raise a request.
                 // Shared-code lumps have no per-instruction boundary hook.
@@ -419,6 +653,12 @@ impl M68kMachine {
                     host_stop: false,
                     stop_state_stale: true,
                     quiet: false,
+                    budget,
+                    owed_cck: 0,
+                    owed_since_data: 0,
+                    data_cck: 0,
+                    data_cycle: false,
+                    data_port_used: false,
                 })
             });
             let cpu_was_stopped = self.cpu.is_stopped();
@@ -427,6 +667,7 @@ impl M68kMachine {
             // entry, interrupt service and the precise loop never use it.
             self.bus.jit_local.clear();
             if !deferred {
+                self.bus.jit_data_port = None;
                 // There is no completed prefix within a single instruction,
                 // and a lump defers none. Avoid constructing/copying deferred
                 // timing state and running its boundary checks; bill the
@@ -460,6 +701,11 @@ impl M68kMachine {
                 let Some(JitBatchTiming::Multiple(timing)) = self.bus.jit_batch.take() else {
                     unreachable!("active multi-instruction JIT batch");
                 };
+                if !timing.data_port_used {
+                    // The transfer has stopped or moved on: the next batch
+                    // gets its whole budget again.
+                    self.bus.jit_data_port = None;
+                }
                 self.cpu_clock_carry = timing.clock_carry;
                 self.jit_clock_carry_q16 = timing.carry_q16;
                 cpu_cycles = cpu_cycles.saturating_add(timing.clocks);

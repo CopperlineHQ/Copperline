@@ -6572,9 +6572,40 @@ impl Bus {
     /// of emulated time (transfers complete synchronously, so without a
     /// hold the LED would never be visibly on).
     pub fn note_hdd_activity(&mut self) {
+        self.note_hdd_activity_at(self.emulated_cck);
+    }
+
+    /// [`Self::note_hdd_activity`] for activity that ended at colour clock
+    /// `cck`.
+    pub(crate) fn note_hdd_activity_at(&mut self, cck: u64) {
         // ~100 ms of emulated time per activity burst.
         const HDD_LED_HOLD_CCK: u64 = (PAULA_CLOCK_HZ / 10) as u64;
-        self.hdd_led_until_cck = self.emulated_cck + HDD_LED_HOLD_CCK;
+        self.hdd_led_until_cck = cck + HDD_LED_HOLD_CCK;
+    }
+
+    /// The motherboard IDE port whose data register answers at `addr`:
+    /// Gayle's on an A600/A1200, or the A4000's own.
+    pub(crate) fn ide_data_port(&mut self, addr: u32) -> Option<&mut crate::ata::AtaBus> {
+        if let Some(gayle) = self.gayle.as_mut() {
+            return gayle.data_port(addr);
+        }
+        self.ide_a4000.as_mut()?.data_port(addr)
+    }
+
+    /// Whether a motherboard IDE port asserts INT2 and Paula has yet to
+    /// latch it. A data-register access brings the devices up to date
+    /// before it reads the register, so an INTRQ raised by a block's last
+    /// word waits for the next device tick.
+    pub(crate) fn ide_interrupt_in_flight(&self) -> bool {
+        self.paula.intreq & INT_PORTS == 0
+            && (self
+                .gayle
+                .as_ref()
+                .is_some_and(crate::gayle::Gayle::int2_line)
+                || self
+                    .ide_a4000
+                    .as_ref()
+                    .is_some_and(crate::ide_a4000::IdeA4000::int2_line))
     }
 
     /// Move the host-side resources that a save state does not capture from
