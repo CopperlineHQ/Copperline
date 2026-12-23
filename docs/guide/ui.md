@@ -200,16 +200,32 @@ left to right it holds:
   the pin itself, so the **Audio Filter** menu override changes what you
   hear, never the LED.
 - **Per-drive floppy controls.** Every connected drive gets a disk button
-  (marked with the drive number) that opens a file dialog -- multi-select
-  several images to queue a swap playlist for that drive -- plus a swap
-  button that cycles to the next queued disk and an eject button. When
-  replacing a disk, the new name appears right away and the drive stays
-  empty for two emulated seconds so the Amiga can detect the change.
-  Eject during that interval cancels the replacement. Swap and
-  eject grey out when there is nothing to swap to or eject. With the menu
-  and panels closed, hover over a numbered disk button or move keyboard or
-  gamepad focus to it to see the mounted filename or whether the drive is
-  empty. Long filenames wrap in the readout and in insert and swap notices.
+  marked with the drive number. Left-click it to open the file dialog and
+  select one or more images. **Right-click the numbered disk button** to
+  toggle write protection on the mounted image. A padlock marks a protected
+  disk, and a message at the bottom left confirms each change. Unlocking
+  a plain or UAE extended ADF lets the Amiga write to the image file.
+  Copperline checks the file against the mounted image before unlocking.
+  If the file changed on the host, reload it first.
+  Compressed images, DMS, IPF and SCP stay locked. The toggle is unavailable
+  in netplay and on physical drives. If an older save state lacks the
+  original image format, load the image again before unlocking it.
+
+  The swap button cycles through the selected images, and the eject button
+  removes the disk. Each new load or swap uses the drive's configured
+  protection. Replacing a disk or changing its tab leaves the drive empty
+  for two emulated seconds so the Amiga can detect the change. The name
+  and padlock update immediately. Changing the tab during a swap keeps
+  the original insertion time. Eject cancels the insertion. Swap and
+  eject grey out when there is nothing to swap to or eject.
+
+  Rewind and save states restore each disk's tab setting. The restore
+  message lists drives that can write to host files.
+
+  With the menu and panels closed, hover over a numbered disk button or
+  move keyboard or gamepad focus to it to see the mounted filename or
+  whether the drive is empty. Long filenames wrap in the readout and in
+  insert and swap notices.
   The disk button's label turns amber while the drive's motor runs, including
   the seconds trackdisk.device leaves it on after an access. Two drives light
   together during a disk copy. With three or four drives the clusters stack two-up.
@@ -1538,18 +1554,18 @@ scheduled emulated time (see [](headless.md#capturing-gif-clips)).
 ## Recording input
 
 `Cmd+Shift+R` on macOS or `Alt+Shift+R` on Linux/Windows (or the menu's
-"Record Input") starts logging every input event that reaches the emulated
-machine -- key presses with their hold times (typed on the host keyboard
-or clicked on the [on-screen one](#on-screen-keyboard), which reaches the
-machine by the same path), mouse buttons and motion, joystick / CD32-pad
-controls, analogue pot positions, and floppy inserts and ejects, on
-whichever port carries each device -- each stamped with its emulated time. Pressing it
-again stops the recording and writes
+"Record Input") starts recording key presses and hold times from the host
+and [on-screen keyboard](#on-screen-keyboard), mouse buttons and motion,
+joystick / CD32-pad controls, analogue pot positions, and floppy inserts
+and ejects. Each event includes its emulated time and the port or drive
+it used. Press the shortcut again to stop recording and write
 `copperline-input-<YYYYMMDDHHmmSS>.clscript` in the
-[recordings folder](#where-files-go): a plain text file of scripted-input
-directives that `copperline --script FILE` replays exactly, because the
-core is deterministic and the events re-fire at the same emulated
-timestamps.
+[recordings folder](#where-files-go). Run `copperline --script FILE` to
+replay the recorded events at their original emulated timestamps.
+
+Recordings omit changes to floppy write protection. Recorded inserts
+replay with the disk protected, so a session that writes to a floppy
+after unlocking it can play out differently.
 
 This is the direct way to turn "I can reproduce it by hand" into a
 regression: play the sequence once while recording, then keep the script

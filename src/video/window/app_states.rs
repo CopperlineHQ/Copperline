@@ -174,10 +174,10 @@ impl App {
                 // browser back up with the reason on its status line.
                 self.ui.panel = None;
                 self.suspend_live_audio_for_host_io();
-                let loaded = self.load_state_from_path(&entry.path);
+                let loaded = self
+                    .load_state_with_notice(&entry.path, Some(format!("Loaded {}", entry.label)));
                 self.finish_host_io_pause();
                 if loaded {
-                    self.show_osd(format!("Loaded {}", entry.label));
                     if let Some(event_loop) = event_loop {
                         event_loop.set_control_flow(ControlFlow::Poll);
                     }

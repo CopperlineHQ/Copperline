@@ -650,6 +650,17 @@ even when deselected. Save states preserve both. An explicit eject cancels
 the countdown, so separate eject and insert operations retain their own
 timing.
 
+Moving the write-protect tab uses the same empty interval and retains
+the mounted image. A tab change during a swap leaves its countdown alone.
+Writes are blocked while the drive is empty. Once the disk seats, CIA-A
+reports the new tab position after the usual settling delay.
+
+The decoder records whether the source file supports write-back separately
+from the tab, since a packed ADF has the same decoded sectors as a writable
+one. Unlocking checks the host file against the mounted bytes. Extended
+ADF decoding can discard padding, so the check uses the original length
+and SHA-256 until the first track write re-encodes the whole image.
+
 The window's drop handler checks ZIP member names through `package::list`
 before routing an archive. A `.slave` or `.slav` member selects WHDLoad;
 otherwise the archive goes to the floppy loader, as it does through the
