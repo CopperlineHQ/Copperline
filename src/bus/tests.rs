@@ -2321,6 +2321,75 @@ fn cia_b_tod_alarm_deadline_tracks_hsync() {
     assert_ne!(bus.cia_b.read(REG_ICR) & 0x04, 0);
 }
 
+/// CIA-B's TOD pin is the horizontal sync, so the counter gains one per
+/// line from wherever in the frame software loads it, whatever the length
+/// of the fields it runs across.
+#[test]
+fn cia_b_tod_gains_one_per_line_from_a_mid_frame_load() {
+    const START: u32 = 0x01_23F0;
+    for (standard, lace) in [
+        (VideoStandard::Pal, false),
+        (VideoStandard::Pal, true),
+        (VideoStandard::Ntsc, false),
+        (VideoStandard::Ntsc, true),
+    ] {
+        let mut bus = empty_bus();
+        bus.set_video_standard(standard);
+        if lace {
+            bus.denise.bplcon0 |= 0x0004;
+            bus.agnus.set_lace(true);
+        }
+        bus.agnus.vpos = 100;
+        bus.agnus.hpos = 50;
+        let addr = |reg: usize| (reg as u64) << 8;
+        let _ = bus.cia_b_write(addr(REG_TODHI), 1, u64::from(START >> 16));
+        let _ = bus.cia_b_write(addr(REG_TODMID), 1, u64::from(START >> 8 & 0xFF));
+        let _ = bus.cia_b_write(addr(REG_TODLO), 1, u64::from(START & 0xFF));
+
+        let mut lines = 0;
+        let mut frames = 0;
+        while frames < 3 {
+            let tick = bus.advance_devices(1_000);
+            lines += tick.new_lines;
+            frames += tick.new_frames;
+            let count = u32::from(bus.cia_b.read(REG_TODHI)) << 16
+                | u32::from(bus.cia_b.read(REG_TODMID)) << 8
+                | u32::from(bus.cia_b.read(REG_TODLO));
+            assert_eq!(
+                count,
+                START + lines,
+                "{standard:?} lace={lace}: {lines} lines and {frames} frames after the load"
+            );
+        }
+    }
+}
+
+/// The long-frame latch alone sets the field length, so a scan running
+/// short fields without interlace also describes itself that way to the
+/// renderer.
+#[test]
+fn a_non_laced_short_field_is_312_lines_in_the_beam_and_the_geometry() {
+    let mut bus = empty_bus();
+    assert_eq!(bus.frame_lines(), 313);
+    assert!(!bus.write_custom_word_from(0x02A, 0x0000, BeamWriteSource::Cpu));
+    let mut wraps = Vec::new();
+    let mut lines = 0;
+    while wraps.len() < 3 {
+        let tick = bus.advance_devices(COLORCLOCKS_PER_LINE);
+        lines += tick.new_lines;
+        if tick.new_frames != 0 {
+            wraps.push(std::mem::take(&mut lines));
+            assert_eq!(bus.current_frame_geometry.frame_lines, 312);
+            assert!(!bus.current_frame_geometry.lace);
+        }
+    }
+    assert_eq!(wraps[1..], [312, 312]);
+    // Setting the latch again restores long fields.
+    assert!(!bus.write_custom_word_from(0x02A, 0x8000, BeamWriteSource::Cpu));
+    bus.advance_devices(313 * COLORCLOCKS_PER_LINE);
+    assert_eq!(bus.current_frame_geometry.frame_lines, 313);
+}
+
 #[test]
 fn cia_b_mask_enable_propagates_latched_timer_interrupt_to_paula() {
     let mut bus = empty_bus();
@@ -2679,6 +2748,53 @@ fn audio_irq_deadline_accounts_for_pending_audio_time() {
 
     bus.audio_pending_cck = 15;
     assert_eq!(bus.next_audio_irq_cck(), Some(5));
+}
+
+/// Until a channel plays, its next interrupt or output start comes with
+/// the word its DMA slot delivers. The horizon must reach that slot's
+/// colour clock and not pass it, from any beam position and on any channel.
+#[test]
+fn audio_irq_deadline_ends_at_a_starting_channels_dma_slot() {
+    for standard in [VideoStandard::Pal, VideoStandard::Ntsc] {
+        for channel in 0..4u16 {
+            let slot = 0x00D + 2 * u32::from(channel);
+            for hpos in [0, slot - 1, slot, slot + 1, 200, 226] {
+                let mut bus = empty_bus();
+                bus.set_video_standard(standard);
+                bus.agnus.vpos = 60;
+                bus.agnus.hpos = hpos;
+                assert_eq!(bus.next_audio_irq_cck(), None, "an idle channel");
+                let regs = 0x00DF_F0A0 + 0x10 * u64::from(channel);
+                let _ = bus.custom_write(regs + 4, 2, 1); // AUDxLEN
+                let _ = bus.custom_write(regs + 6, 2, 124); // AUDxPER
+                let _ = bus.custom_write(0x00DF_F096, 2, 0x8200 | 1 << channel);
+                let irq = 0x0080 << channel;
+
+                // The two start-up words arrive in the channel's slots on
+                // the next two lines.
+                for (line, raises) in [(61, true), (62, false)] {
+                    let mut promised_end = None;
+                    while (bus.agnus.vpos, bus.agnus.hpos) != (line, slot + 1) {
+                        assert_eq!(bus.paula.intreq & irq, 0);
+                        let end = bus.emulated_cck()
+                            + u64::from(bus.next_audio_irq_cck().expect("a slot is due"));
+                        assert_eq!(*promised_end.get_or_insert(end), end);
+                        bus.advance_devices(1);
+                    }
+                    assert_eq!(
+                        promised_end,
+                        Some(bus.emulated_cck()),
+                        "{standard:?} AUD{channel} enabled at hpos {hpos}, line {line}"
+                    );
+                    assert_eq!(bus.paula.intreq & irq != 0, raises);
+                    let _ = bus.custom_write(0x00DF_F09C, 2, irq.into());
+                }
+                // Playing now: the period counter carries the bound.
+                assert!(bus.paula.audio_start_request(channel.into()).is_none());
+                assert!(bus.next_audio_irq_cck().is_some());
+            }
+        }
+    }
 }
 
 #[test]

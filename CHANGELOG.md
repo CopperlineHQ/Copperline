@@ -32,6 +32,16 @@ for the earlier release notes.
   longword that crosses a boundary of the port, and with the instruction
   cache off it fetches a short loop from Chip RAM again on every pass. Both
   were free on the A1200, A4000 and CD32, so such code ran too fast.
+- With `[cpu] jit` on, a CPU halted in `STOP` wakes at the next
+  interrupt. It could sleep dozens of raster lines past it.
+- A CPU halted in `STOP` while an audio channel starts playing wakes at
+  the channel's first interrupt instead of a later event.
+- The CIA-B TOD clock counts one per raster line from the value software
+  loads. Loading it partway down the screen could make it jump by up to
+  a frame's worth of lines.
+- Clearing the long-frame bit in `VPOSW` with interlace off now gives
+  short frames: 312 lines on PAL and 262 on NTSC. The bit was ignored
+  and every frame stayed long.
 
 ## 1.5.0 - 2026-12-19
 

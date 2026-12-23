@@ -965,6 +965,32 @@ mod cia_migration_tests {
     }
 
     #[test]
+    fn a_state_with_the_retired_tod_frame_anchor_keeps_counting_lines() -> Result<()> {
+        use crate::chipset::cia::{REG_TODHI, REG_TODLO, REG_TODMID};
+        // Builds up to 1.5.0 saved the count a frame-wide TOD correction
+        // worked from. The counter itself is the state; the field is dropped.
+        let mut cia = Cia::new(Which::B);
+        cia.write(REG_TODHI, 0);
+        cia.write(REG_TODMID, 0x12);
+        cia.write(REG_TODLO, 0x34);
+        let old = old_payload(&cia, Which::B, |entries| {
+            entries.push((
+                "tod_frame_anchor".into(),
+                rmpv::Value::Map(vec![
+                    ("count_at_write".into(), 0x1234.into()),
+                    ("line_phase".into(), 0.into()),
+                    ("frames".into(), 3.into()),
+                ]),
+            ));
+        })?;
+        let mut restored = restore(&upgrade(&CIAB, CIAB.version, old, MIGRATIONS)?)?;
+        restored.tick_tod();
+        assert_eq!(restored.read(REG_TODMID), 0x12);
+        assert_eq!(restored.read(REG_TODLO), 0x35);
+        Ok(())
+    }
+
+    #[test]
     fn cia_v1_pulse_migration_preserves_saved_pin_then_expires() -> Result<()> {
         for which in [Which::A, Which::B] {
             for pin_high in [false, true] {

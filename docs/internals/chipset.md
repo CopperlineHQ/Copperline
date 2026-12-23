@@ -292,7 +292,10 @@ of propagation to the CPU IPL pins (see [interrupt-recognition latency](timing.m
   playing from DMA that is the end of its block: `Paula::next_audio_irq_cck`
   places it from the words the length counter still has to count, so a
   nap that starts anywhere in a block ends at the block-end interrupt
-  rather than running through it.
+  rather than running through it. A channel that is starting up has no
+  block to count yet. Its interrupt comes with the first DMA word, so the
+  deadline is the channel's next DMA slot that can serve the request it
+  has posted (`Bus::next_audio_irq_cck`).
 
 The rest of Paula:
 
@@ -513,8 +516,13 @@ and falls back to level tests only when no DMA rows were fetched
 The interlace long-frame latch (VPOSR bit 15) auto-toggles only while
 BPLCON0 LACE is set; outside interlace it holds its value -- the power-on
 state is set, so progressive fields normally read LOF=1, and a value
-written through VPOSW persists until the next laced toggle. Non-laced
-frame timing always uses the long frame length regardless of the latch.
+written through VPOSW persists until the next laced toggle. The latch
+alone selects the frame length: 313 lines set and 312 clear on PAL, 263
+and 262 on NTSC, with LACE on or off. A progressive display therefore
+runs short frames after software clears LOF through VPOSW, or switches
+LACE off during a short field, until something sets the latch again
+(`posprobe-lof`, verified against vAmiga). LACE only makes the latch
+toggle at the end of each field.
 A programmable scan (BEAMCON0.VARBEAMEN) replaces the fixed counts with
 VTOTAL + 1 lines, and under interlace its long field runs VTOTAL + 2
 lines, as the AA register list describes VTOTAL. WinUAE extends the
@@ -536,6 +544,11 @@ and the ICR with its read-clears behaviour. The /IRQ pin follows an
 INT-flag edge one E-clock later, armed per interrupt source (timers land
 on the same E-cycle their underflow was observed; the other sources take
 the extra cycle), matching the CIASetInt latency observable from the CPU.
+
+CIA-B TOD counts one per raster line from whatever value software loads,
+wherever in the frame the load lands. It has no link to the frame, so
+its value says nothing about the beam line unless software loaded it at a
+known one.
 
 CIA-A carries /OVL (the reset-time ROM overlay at `$0`), the keyboard
 serial port (SDR/ICR with the KDAT handshake and an emulated

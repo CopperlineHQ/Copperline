@@ -7,12 +7,12 @@
 use crate::chipset::agnus::{
     bitplane_dma_planes_for_fmode, sprite_ctl_vstart_high, sprite_dma_disabled_by_bitplane_ddf,
     sprite_vstart_from_words, sprite_vstop_from_ctl, wide_fetch_word_address, Agnus, AgnusRevision,
-    AgnusTick, VideoStandard, BEAMCON0_DUAL, COLORCLOCKS_PER_LINE, NTSC_LINES,
-    NTSC_LONG_COLORCLOCKS_PER_LINE, PAL_LINES,
+    AgnusTick, VideoStandard, BEAMCON0_DUAL, COLORCLOCKS_PER_LINE, NTSC_LONG_COLORCLOCKS_PER_LINE,
+    PAL_LINES,
 };
 use crate::chipset::blitter::{BlitBusAccess, Blitter};
 use crate::chipset::cia::{
-    reg_from_addr, Cia, CiaSideEffect, Which, REG_DDRA, REG_DDRB, REG_PRA, REG_PRB, REG_TODLO,
+    reg_from_addr, Cia, CiaSideEffect, Which, REG_DDRA, REG_DDRB, REG_PRA, REG_PRB,
 };
 use crate::chipset::copper::{Copper, CopperSlotAction, CopperWait, DMACON_COPEN};
 use crate::chipset::denise::{
@@ -20,8 +20,8 @@ use crate::chipset::denise::{
 };
 use crate::chipset::keyboard::KeyboardMcu;
 use crate::chipset::paula::{
-    pending_ipl, Paula, PotPins, DMACON_DMAEN, INT_BLIT, INT_COPER, INT_DSKBLK, INT_DSKSYNC,
-    INT_EXTER, INT_PORTS, INT_VERTB, PAULA_CLOCK_HZ,
+    pending_ipl, AudioStartRequest, Paula, PotPins, DMACON_DMAEN, INT_BLIT, INT_COPER, INT_DSKBLK,
+    INT_DSKSYNC, INT_EXTER, INT_PORTS, INT_VERTB, PAULA_CLOCK_HZ,
 };
 use crate::floppy::FloppyController;
 use crate::gayle::Gayle;
@@ -3877,18 +3877,6 @@ impl PollStats {
     }
 }
 
-fn fixed_standard_frame_lines(video_standard: VideoStandard, lace: bool, long_field: bool) -> u32 {
-    let long_lines = match video_standard {
-        VideoStandard::Pal => PAL_LINES,
-        VideoStandard::Ntsc => NTSC_LINES,
-    };
-    if lace && !long_field {
-        long_lines.saturating_sub(1)
-    } else {
-        long_lines
-    }
-}
-
 impl Bus {
     pub fn new(mem: Memory, paula: Paula, floppy: FloppyController) -> Self {
         let current_frame_chip_ram = mem.chip_ram.clone();
@@ -3975,7 +3963,11 @@ impl Bus {
             irq_software_request_mask: 0,
             irq_cia_request_mask: 0,
             irq_latency_setting: irq_latency_setting_from_env(),
-            current_frame_render_base: RenderRegisterSnapshot::default(),
+            // The long-frame latch powers up set (see `Agnus::new`).
+            current_frame_render_base: RenderRegisterSnapshot {
+                long_field: true,
+                ..RenderRegisterSnapshot::default()
+            },
             last_frame_render_base: None,
             current_frame_render_events: Vec::new(),
             next_field_render_events: Vec::new(),
@@ -5350,16 +5342,10 @@ impl Bus {
 
     pub fn set_video_standard(&mut self, video_standard: VideoStandard) {
         self.agnus.set_video_standard(video_standard);
-        self.current_frame_geometry.frame_lines = fixed_standard_frame_lines(
-            video_standard,
-            self.current_frame_geometry.lace,
-            self.current_frame_render_base.long_field,
-        );
-        self.last_frame_geometry.frame_lines = fixed_standard_frame_lines(
-            video_standard,
-            self.last_frame_geometry.lace,
-            self.frame_render_base().long_field,
-        );
+        self.current_frame_geometry.frame_lines =
+            video_standard.field_lines(self.current_frame_render_base.long_field);
+        self.last_frame_geometry.frame_lines =
+            video_standard.field_lines(self.frame_render_base().long_field);
     }
 
     /// Preset entry point: an OCS Agnus pairs with an OCS Denise, an ECS
@@ -5754,7 +5740,10 @@ impl Bus {
         self.irq_cia_request_mask = 0;
         self.trace_cia_irq_pins = (false, false);
         self.trace_intreq = 0;
-        self.current_frame_render_base = RenderRegisterSnapshot::default();
+        self.current_frame_render_base = RenderRegisterSnapshot {
+            long_field: self.agnus.lof,
+            ..RenderRegisterSnapshot::default()
+        };
         self.current_frame_render_events.clear();
         self.next_field_render_events.clear();
         self.current_frame_collision_events.clear();
@@ -8429,9 +8418,46 @@ impl Bus {
         self.agnus.cck_until_line_ticks(1)
     }
 
+    /// Colour clocks before which no audio channel can raise its interrupt:
+    /// the earlier of the playing channels' period-counter bound and the
+    /// DMA slot that moves a silent channel's start-up along.
     pub fn next_audio_irq_cck(&self) -> Option<u32> {
-        let cck = self.paula.next_audio_irq_cck(self.agnus.dmacon)?;
-        Some(cck.saturating_sub(self.audio_pending_cck).max(1))
+        let playing = self
+            .paula
+            .next_audio_irq_cck(self.agnus.dmacon)
+            .map(|cck| cck.saturating_sub(self.audio_pending_cck).max(1));
+        [playing, self.next_audio_start_slot_cck()]
+            .into_iter()
+            .flatten()
+            .min()
+    }
+
+    /// Colour clocks until a DMA slot delivers the word that a channel not
+    /// yet playing has asked for. The first start-up word raises the
+    /// channel's interrupt and the second starts the output, whose length
+    /// and period only then place the block-end interrupt; a request that
+    /// outlived its DMACON bit raises one too, as the word starts CPU-mode
+    /// output. A stopped CPU's nap therefore ends at each such slot and the
+    /// next one is bounded from the state the word left behind.
+    ///
+    /// A request Agnus holds is served at the channel's next slot. One still
+    /// in Paula is handed over at the end of this line, so it waits for the
+    /// slot on the next.
+    fn next_audio_start_slot_cck(&self) -> Option<u32> {
+        (0..4)
+            .filter_map(|channel| {
+                let request = self.paula.audio_start_request(channel)?;
+                let slot = Self::audio_dma_slot_hpos(channel);
+                let until_slot = if request == AudioStartRequest::InAgnus && self.agnus.hpos <= slot
+                {
+                    slot - self.agnus.hpos
+                } else {
+                    self.agnus.cck_until_line_ticks(1)?.saturating_add(slot)
+                };
+                // The word lands as the slot's own colour clock elapses.
+                Some(until_slot.saturating_add(1))
+            })
+            .min()
     }
 
     pub(crate) fn gary_interrupts_disabled(&self) -> bool {
@@ -8776,8 +8802,7 @@ impl Bus {
                 lace,
             };
         }
-        let frame_lines =
-            fixed_standard_frame_lines(self.agnus.video_standard(), lace, self.agnus.lof);
+        let frame_lines = self.agnus.video_standard().field_lines(self.agnus.lof);
         FrameGeometry::standard(self.current_frame_visible_start_vpos, frame_lines, lace)
     }
 
@@ -8785,7 +8810,7 @@ impl Bus {
         if geometry.programmable {
             self.agnus.current_frame_lines()
         } else {
-            fixed_standard_frame_lines(self.agnus.video_standard(), geometry.lace, long_field)
+            self.agnus.video_standard().field_lines(long_field)
         }
     }
 
@@ -9172,19 +9197,6 @@ impl Bus {
             if self.cia_b.tick_tod() && dbg_cia {
                 log::info!(
                     "cia B TOD alarm (tick) secs={:.5} f={}",
-                    self.emulated_seconds(),
-                    self.emulated_frames,
-                );
-            }
-        }
-        for _ in 0..agnus_tick.new_frames {
-            if self
-                .cia_b
-                .sync_tod_to_frame(self.agnus.nominal_frame_lines())
-                && dbg_cia
-            {
-                log::info!(
-                    "cia B TOD alarm (frame sync) secs={:.5} f={}",
                     self.emulated_seconds(),
                     self.emulated_frames,
                 );
@@ -10603,12 +10615,8 @@ impl Bus {
         if let Some(cartridge) = self.cartridge.as_mut() {
             cartridge.note_cia_write(true, reg, byte);
         }
-        let anchor_tod = reg == REG_TODLO && !self.cia_b.tod_writes_alarm();
         let eff = self.cia_b.write(reg, byte);
         self.sync_cia_irq_trace_after_access(true);
-        if anchor_tod {
-            self.cia_b.anchor_tod_to_frame(0);
-        }
         if reg == REG_PRB || reg == REG_DDRB {
             let prb = self.cia_b.port_b_pins();
             self.floppy.write_prb(prb);

@@ -1297,11 +1297,12 @@ executes `STOP`, the frame loop fast-forwards device time to the next
 event that can raise an interrupt instead of spinning -- behaviour the
 debugger's Step control inherits. It naps to the CPU's event horizon
 (`Bus::cpu_event_horizon`, shared with `[cpu] jit` batches), then to the
-frame wrap and the frame's display-start line. The horizon is the earliest
-moment any device can raise an interrupt, write guest memory by DMA or
-request the bus without the CPU touching it. Each device reports its own;
-an expansion board through `ZorroDevice::next_deadline`, the CD32's Akiko
-from its command, DMA and CD-frame countdowns.
+frame wrap and the frame's display-start line. A `[cpu] jit` batch that
+runs into `STOP` naps the same way from its next slice. The horizon is the
+earliest moment any device can raise an interrupt, write guest memory by
+DMA or request the bus without the CPU touching it. Each device reports its
+own; an expansion board through `ZorroDevice::next_deadline`, the CD32's
+Akiko from its command, DMA and CD-frame countdowns.
 
 Some sources cannot be predicted, and the horizon fails safe for them
 rather than treating them as idle:

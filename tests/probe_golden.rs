@@ -905,6 +905,10 @@ probe_tests! {
     // A 68000 long read of a custom register pair returns its first word
     // from that word's own bus cycle, two colour clocks before the second.
     golden_posprobe_long => probe("posprobe-long", "posprobe-long.bin", 16.0);
+    // The long-frame latch alone selects the field length: 312 lines with
+    // LOF clear, with or without LACE. Read back as the highest beam line
+    // and as CIA-B TOD ticks from a mid-field load.
+    golden_posprobe_lof => probe("posprobe-lof", "posprobe-lof.bin", 16.0);
     // DMA sprite vertical reuse + attached pair placement (the sprite
     // register-FSM regression class).
     golden_ddfprobe_sprmulti => probe("ddfprobe-sprmulti", "ddfprobe-sprmulti.bin", 16.0);

@@ -112,7 +112,7 @@ impl Bus {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::chipset::cia::{REG_CRA, REG_ICR, REG_TAHI, REG_TALO};
+    use crate::chipset::cia::{REG_CRA, REG_ICR, REG_TAHI, REG_TALO, REG_TODLO};
 
     #[test]
     fn keyboard_cnt_timer_uses_the_common_cia_input_pipeline() {
