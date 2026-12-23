@@ -627,6 +627,15 @@ impl FaultPolicySet {
         self.policies.is_empty()
     }
 
+    /// A reorder window still owns guest writes that may be released.
+    #[cfg(any(feature = "frontend", test))]
+    pub(crate) fn has_held_writes(&self) -> bool {
+        self.policies
+            .iter()
+            .flat_map(|policy| &policy.rules)
+            .any(|rule| !rule.state.reorder_queue.is_empty())
+    }
+
     /// Returns the policy's id and, when `set` *replaces* an existing
     /// policy at that id, the old policy's held reorder-queue writes the
     /// caller must replay onto the image (same `on_clear` semantics as

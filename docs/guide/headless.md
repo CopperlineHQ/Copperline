@@ -271,7 +271,7 @@ timestamps. Every flag repeats:
 | `--freeze-after SECS` | Press the fitted freezer cartridge's button at SECS |
 | `--expect-screenshot SECS PATH [TOLERANCE]` | Compare the frame at SECS with a PNG ([above](#screenshot-expectations)) |
 | `--script FILE` | Read scripted-input directives from FILE ([below](#input-recording-and-script-files)) |
-| `--record-input PATH` | Record all machine-bound input for the whole run and write it as a script to PATH on exit |
+| `--record-input PATH` | Record input for the whole run and write it as a script to PATH on exit |
 
 KEY is a raw key code in decimal, `0x45` or `$45` form, or a name:
 letters, digits, `space`, `return`, `tab`, `esc`, `del`, `backspace`, `help`,
@@ -437,6 +437,10 @@ To record an interactive session to a script file:
 Mouse motion is recorded as relative `mouse-after` counts. Light-pen moves
 are recorded as `pen-after` lines in `--screenshot-after` pixels, so a
 replay holds the pen over the same picture position.
+
+Floppy inserts replay with write protection enabled. The recorder omits
+changes to the write-protect tab and logs a warning if you toggle it
+during recording.
 
 ## Battery-backed memory between runs
 

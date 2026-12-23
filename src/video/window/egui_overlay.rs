@@ -1316,22 +1316,22 @@ mod tests {
         use crate::bus::FrontPanelStatus;
         use crate::config::JoystickInputMode;
         let gpu = super::super::crt_shader::test_gpu("egui_bar").expect("hardware GPU required");
-        let drive = |inserted, multi, bridged| DriveBar {
+        let drive = |write_protected, multi, bridged| DriveBar {
             connected: true,
-            inserted,
+            write_protected,
             multi,
             bridged,
         };
         let none = DriveBar::default();
         let medias = [
             MediaBar {
-                drives: [drive(true, false, false), none, none, none],
+                drives: [drive(Some(true), false, false), none, none, none],
                 cd: None,
             },
             MediaBar {
                 drives: [
-                    drive(true, true, false),
-                    drive(false, false, true),
+                    drive(Some(false), true, false),
+                    drive(None, false, true),
                     none,
                     none,
                 ],
@@ -1339,10 +1339,10 @@ mod tests {
             },
             MediaBar {
                 drives: [
-                    drive(true, true, false),
-                    drive(true, false, false),
-                    drive(false, false, false),
-                    drive(true, false, true),
+                    drive(Some(true), true, false),
+                    drive(Some(false), false, false),
+                    drive(None, false, false),
+                    drive(None, false, true),
                 ],
                 cd: Some(true),
             },

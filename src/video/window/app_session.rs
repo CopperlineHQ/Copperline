@@ -1319,8 +1319,7 @@ impl App {
             return;
         }
         self.suspend_live_audio_for_host_io();
-        if self.load_state_from_path(&path) {
-            self.show_osd(format!("Slot {slot} loaded"));
+        if self.load_state_with_notice(&path, Some(format!("Slot {slot} loaded"))) {
             if let Some(event_loop) = event_loop {
                 event_loop.set_control_flow(ControlFlow::Poll);
             }
@@ -1352,6 +1351,14 @@ impl App {
     }
 
     pub(super) fn load_state_from_path(&mut self, path: &std::path::Path) -> bool {
+        self.load_state_with_notice(path, None)
+    }
+
+    pub(super) fn load_state_with_notice(
+        &mut self,
+        path: &std::path::Path,
+        notice: Option<String>,
+    ) -> bool {
         // The restored machine carries its own keyboard state, so the
         // strip lets go of its holds against the machine that is still
         // here. Done before the attempt rather than after a success: a
@@ -1400,14 +1407,15 @@ impl App {
                     // status bar; the restored drives keep whatever disks
                     // the state embedded.
                     self.disk_playlists = std::array::from_fn(|_| Vec::new());
-                    self.show_osd(format!(
-                        "Loaded {} (reconfigured to {})",
-                        display_file_name(path),
-                        outcome.summary
-                    ));
-                } else {
-                    self.show_osd(format!("Loaded {}", display_file_name(path)));
                 }
+                self.show_restore_osd(notice.unwrap_or_else(|| {
+                    let name = display_file_name(path);
+                    if outcome.reconfigured {
+                        format!("Loaded {name} (reconfigured to {})", outcome.summary)
+                    } else {
+                        format!("Loaded {name}")
+                    }
+                }));
                 self.refresh_window_title();
                 self.request_redraw();
                 true
@@ -2294,6 +2302,25 @@ impl App {
         self.show_osd(text);
         if let Some(osd) = self.osd.as_mut() {
             osd.short = Some(short.to_string());
+        }
+    }
+
+    /// A restore brings back the saved tabs along with the disks. Keep
+    /// writable host files visible even across repeated rewind steps.
+    pub(super) fn show_restore_osd(&mut self, text: String) {
+        let floppy = &self.emu.bus().floppy;
+        let writable = (0..4)
+            .filter(|&i| {
+                floppy.inserted_disk_path(i).is_some()
+                    && floppy.disk_image_write_protected(i) == Some(false)
+            })
+            .map(|i| format!("DF{i}"))
+            .collect::<Vec<_>>();
+        if writable.is_empty() {
+            self.show_osd(text);
+        } else {
+            let notice = format!("{} writable", writable.join(", "));
+            self.show_osd_with_short(format!("{text} - {notice}"), &notice);
         }
     }
 

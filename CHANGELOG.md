@@ -8,6 +8,12 @@ for the earlier release notes.
 
 ## Unreleased
 
+### Added
+
+- Right-click a numbered floppy button in the status bar to toggle write
+  protection on the mounted image. A padlock marks protected disks
+  ([#1183](https://github.com/CopperlineHQ/Copperline/issues/1183)).
+
 ### Changed
 
 - With `[cpu] jit`, reading and writing a hard disk on the A600, A1200 or

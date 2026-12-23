@@ -842,6 +842,38 @@ impl App {
         self.ui.menu_nav.reset();
     }
 
+    pub(super) fn press_status_bar(&mut self, button: MouseButton, pos: (i32, i32)) {
+        let Some(control) = control_at(pos, &bar_layout(&self.media_bar())) else {
+            if button == MouseButton::Left {
+                self.christmas.click(pos);
+            }
+            return;
+        };
+        if button == MouseButton::Right {
+            if let BarControl::DriveLoad(idx) = control {
+                self.nav
+                    .follow_pointer(crate::video::nav::NavTarget::Bar(control));
+                self.toggle_disk_write_protection(idx);
+            }
+            return;
+        }
+        if button != MouseButton::Left {
+            return;
+        }
+        self.nav
+            .follow_pointer(crate::video::nav::NavTarget::Bar(control));
+        if control == BarControl::Volume {
+            if volume_mute_hit_rect().contains(pos) {
+                self.toggle_output_mute();
+            } else {
+                self.volume_dragging = true;
+                self.set_output_volume_from_pos(pos);
+            }
+        } else {
+            self.activate_bar_control(control);
+        }
+    }
+
     /// Run the action behind a clicked status-bar control (volume is
     /// handled separately because it starts a drag).
     pub(super) fn activate_bar_control(&mut self, control: BarControl) {

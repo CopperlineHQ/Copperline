@@ -1021,6 +1021,151 @@ fn write_protect_line_settles_after_inserted_disk_change() -> Result<()> {
 }
 
 #[test]
+fn live_write_protection_survives_step_then_sample_and_blocks_writes() -> Result<()> {
+    let path = temp_adf()?;
+    let mut ctrl = FloppyController::default();
+    ctrl.insert_disk_image(0, path.clone(), true)?;
+    ctrl.write_prb(!CIAB_DSKSEL0);
+    pulse_step(&mut ctrl, !CIAB_DSKSEL0);
+    ctrl.tick(DISK_STATUS_SETTLE_CCK, 0, &mut []);
+    assert_ne!(ctrl.cia_a_status_bits() & CIAA_DSKCHANGE, 0);
+    assert_eq!(ctrl.cia_a_status_bits() & CIAA_DSKPROT, 0);
+
+    assert!(!ctrl.toggle_disk_image_write_protection(0)?);
+    assert_eq!(ctrl.runahead_block_reason(), Some("writable floppy image"));
+    assert_eq!(ctrl.cia_a_status_bits() & CIAA_DSKPROT, 0);
+    // Some guests step before sampling /CHNG, even within the settle time.
+    pulse_step(&mut ctrl, !CIAB_DSKSEL0);
+    ctrl.tick(DISK_STATUS_SETTLE_CCK, 0, &mut []);
+    assert_ne!(ctrl.cia_a_status_bits() & CIAA_DSKPROT, 0);
+    assert_eq!(ctrl.cia_a_status_bits() & CIAA_DSKCHANGE, 0);
+    ctrl.tick(PAULA_CLOCK_HZ - DISK_STATUS_SETTLE_CCK, 0, &mut []);
+    pulse_step(&mut ctrl, !CIAB_DSKSEL0);
+    assert_eq!(ctrl.cia_a_status_bits() & CIAA_DSKCHANGE, 0);
+
+    let words = |byte| encode_amigados_track(0, &[byte; SECTORS_PER_TRACK * BYTES_PER_SECTOR]);
+    ctrl.finish_write_words(0, 0, &words(0x55), 0, 0, false);
+    assert_eq!(fs::read(&path)?[0], 0);
+    ctrl.tick(DISK_SWAP_CCK - PAULA_CLOCK_HZ, 0, &mut []);
+    assert!(ctrl.drives[0].has_media());
+    pulse_step(&mut ctrl, !CIAB_DSKSEL0);
+    ctrl.tick(DISK_STATUS_SETTLE_CCK, 0, &mut []);
+    assert_ne!(ctrl.cia_a_status_bits() & CIAA_DSKCHANGE, 0);
+    ctrl.finish_write_words(0, 0, &words(0xa5), 0, 0, false);
+    let written = fs::read(&path)?;
+    assert_eq!(written[0], 0xa5);
+
+    ctrl.write_prb(0xff);
+    ctrl.tick(MOTOR_READY_CCK, 0, &mut []);
+    ctrl.tick(1, 0, &mut []);
+    assert!(ctrl.is_idle_cached());
+    assert!(ctrl.toggle_disk_image_write_protection(0)?);
+    assert!(!ctrl.is_idle_cached());
+    assert_eq!(ctrl.runahead_block_reason(), None);
+    ctrl.tick(DISK_SWAP_CCK + DISK_STATUS_SETTLE_CCK, 0, &mut []);
+    ctrl.write_prb(!CIAB_DSKSEL0);
+    assert_eq!(ctrl.cia_a_status_bits() & CIAA_DSKPROT, 0);
+    ctrl.finish_write_words(0, 0, &words(0x55), 0, 0, false);
+    assert_eq!(
+        ctrl.drive_write_held_sector(0, 0, &[0; BYTES_PER_SECTOR]),
+        None
+    );
+    assert_eq!(ctrl.export_disk_image(0)?, written);
+    assert_eq!(fs::read(&path)?, written);
+    assert!(!ctrl.toggle_disk_image_write_protection(0)?);
+    fs::remove_file(path)?;
+    Ok(())
+}
+
+#[test]
+fn write_protection_refuses_to_unlock_a_changed_host_file() -> Result<()> {
+    let path = temp_adf()?;
+    let mut ctrl = FloppyController::default();
+    ctrl.insert_disk_image(0, path.clone(), true)?;
+    let mounted = fs::read(&path)?;
+    let mut rebuilt = mounted.clone();
+    rebuilt[ADF_SIZE - 1] = 1;
+    for replacement in [rebuilt, vec![0x1f, 0x8b, 0x08]] {
+        fs::write(&path, &replacement)?;
+        assert!(ctrl.toggle_disk_image_write_protection(0).is_err());
+        assert_eq!(ctrl.disk_image_write_protected(0), Some(true));
+        assert!(ctrl.drives[0].has_media());
+        let words = encode_amigados_track(0, &[0xa5; SECTORS_PER_TRACK * BYTES_PER_SECTOR]);
+        ctrl.finish_write_words(0, 0, &words, 0, 0, false);
+        assert_eq!(fs::read(&path)?, replacement);
+        assert_eq!(ctrl.export_disk_image(0)?, mounted);
+    }
+    fs::write(&path, mounted)?;
+    assert!(!ctrl.toggle_disk_image_write_protection(0)?);
+    fs::remove_file(path)?;
+    Ok(())
+}
+
+#[test]
+fn write_protection_checks_the_original_extended_adf_bytes() -> Result<()> {
+    let path = temp_ext2_raw(&[0x4489, 0x2aaa])?;
+    let mut original = fs::read(&path)?;
+    original[8] = 1; // Reserved byte, lost on re-encoding.
+    fs::write(&path, &original)?;
+    let mut ctrl = FloppyController::default();
+    ctrl.insert_disk_image(0, path.clone(), true)?;
+    let mut ctrl: FloppyController = rmp_serde::from_slice(&rmp_serde::to_vec_named(&ctrl)?)?;
+    let encoded = ctrl.export_disk_image(0)?;
+    assert_ne!(encoded, original);
+    fs::write(&path, encoded)?;
+    assert!(ctrl.toggle_disk_image_write_protection(0).is_err());
+    fs::write(&path, original)?;
+    assert!(!ctrl.toggle_disk_image_write_protection(0)?);
+    fs::remove_file(path)?;
+    Ok(())
+}
+
+#[test]
+fn write_protection_waits_for_held_writes_to_be_released() -> Result<()> {
+    let path = temp_adf()?;
+    let mut ctrl = FloppyController::default();
+    ctrl.insert_disk_image(0, path.clone(), false)?;
+    let fault = ctrl.drive_fault_mut(0).unwrap();
+    let policy = serde_json::json!({
+        "rules": [{"op": "write", "action": "reorder", "window": 4}]
+    });
+    fault.set(None, &policy, 1).unwrap();
+    let sector = [0x42; BYTES_PER_SECTOR];
+    fault.on_write(0, &sector, BYTES_PER_SECTOR, &[]);
+    assert!(ctrl.toggle_disk_image_write_protection(0).is_err());
+    assert_eq!(ctrl.disk_image_write_protected(0), Some(false));
+    assert!(ctrl.drives[0].has_media());
+    let (_, held) = ctrl.drive_fault_mut(0).unwrap().clear(None);
+    assert_eq!(held.len(), 1);
+    ctrl.drive_write_held_sector(0, held[0].lba, &held[0].data)
+        .unwrap();
+    assert_eq!(fs::read(&path)?[..BYTES_PER_SECTOR], sector);
+    assert!(ctrl.toggle_disk_image_write_protection(0)?);
+    assert!(!ctrl.toggle_disk_image_write_protection(0)?);
+    fs::remove_file(path)?;
+    Ok(())
+}
+
+#[test]
+fn write_protect_during_swap_waits_for_the_new_disk_to_seat() -> Result<()> {
+    let path = temp_ext2_raw(&[0x4489, 0x2aaa])?;
+    let mut ctrl = FloppyController::default();
+    ctrl.insert_disk_image(0, path.clone(), false)?;
+    ctrl.insert_disk_image(0, path.clone(), false)?;
+    ctrl.write_prb(!CIAB_DSKSEL0);
+    ctrl.tick(DISK_SWAP_CCK / 2, 0, &mut []);
+    assert!(ctrl.toggle_disk_image_write_protection(0)?);
+    assert_eq!(ctrl.disk_image_write_protected(0), Some(true));
+    ctrl.tick(DISK_SWAP_CCK - DISK_SWAP_CCK / 2, 0, &mut []);
+    assert_ne!(ctrl.cia_a_status_bits() & CIAA_DSKPROT, 0);
+    ctrl.tick(DISK_STATUS_SETTLE_CCK, 0, &mut []);
+    assert_eq!(ctrl.cia_a_status_bits() & CIAA_DSKPROT, 0);
+    assert!(!ctrl.toggle_disk_image_write_protection(0)?);
+    fs::remove_file(path)?;
+    Ok(())
+}
+
+#[test]
 fn cia_status_reflects_write_protect_track0_and_ready() -> Result<()> {
     let path = temp_adf()?;
     let cfg = FloppyConfig {
@@ -5594,6 +5739,8 @@ fn extended_adf_write_back_replaces_the_file_instead_of_truncating_it() -> Resul
 
     let after = fs::read(&path)?;
     assert!(after != before, "the track write reached the image");
+    assert!(ctrl.toggle_disk_image_write_protection(0)?);
+    assert!(!ctrl.toggle_disk_image_write_protection(0)?);
     assert!(
         fs::read(&old_name)? == before,
         "the old image was overwritten in place"
@@ -7445,6 +7592,8 @@ fn netplay_track_transfer_preserves_legacy_multi_revolution_and_empty_metadata()
             }),
         ]),
         write_protected: false,
+        can_write_back: true,
+        original_extended_adf: None,
         legacy_extended_adf: true,
         backing: FloppyImageBacking::File,
         fault: crate::diskfault::FaultPolicySet::default(),
