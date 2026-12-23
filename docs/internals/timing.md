@@ -25,7 +25,7 @@ register starting at the same position returns it, and its second word two
 colour clocks later. A MOVE.L from VPOSR therefore pairs a V8 that is two
 colour clocks older than the VHPOSR half, and the pair tears when the
 counter steps in between, as on hardware. The 68020+ data-return path and
-the A1200's one-grant longword are unchanged. Test:
+the one-grant longword of a 32-bit chip RAM port are unchanged. Test:
 `long_read_returns_its_first_word_when_that_word_cycle_completes`; golden
 probe `posprobe-long` (vAmiga-verified).
 
@@ -258,16 +258,41 @@ and ROM are external-bus accesses billed at the CPU clock without chip-bus
 arbitration -- so an accelerated CPU speeds up exactly what a real
 accelerator would.
 
-The A1200's 32-bit Alice path moves an aligned longword in one granted CPU
-slot, but the slot is not the complete latency of a read. A 68020 chip-RAM
+The width of the CPU's port onto chip RAM belongs to the board. The AGA
+boards and the A3000 have a 32-bit port, on which one granted CPU slot moves
+an aligned longword; the other OCS and ECS boards share the chips' 16-bit bus
+and take one slot a word. On the A3000 only the ECS Agnus is on a 16-bit bus:
+chip RAM is 32 bits wide behind four 74F646 transceivers onto D31-D0
+(schematic 313311, chip RAM sheet), and Fat Gary ends the cycle with both
+DSACKs (Fat Gary specification, "Chip RAM"). Real 68030 boards show the
+difference: [bustest logs](http://www.megaburken.net/~patrik/amigabenchmarks/bustest/)
+give 573 ns for a word write and 572 ns for a longword on an A3000, and 574 and
+1149 ns on an A2000 with an A2630. Tests:
+`fat_gary_makes_ecs_chip_ram_a_32_bit_cpu_port`,
+`a3000_chip_long_is_one_cycle_and_register_long_is_two`; golden probes
+`busprobe-chipport` and `busprobe-chipport-a3000`.
+
+An operand takes one slot for each aligned port unit it touches
+(`PortCycles`; MC68020 User's Manual, Table 5-6, and MC68030 User's Manual,
+Table 7-6). On a 32-bit port a longword that is not longword-aligned takes
+two, and so does a word at an address ending in binary 11; on the 16-bit bus
+a word at an odd address takes two and a longword there three. The 68040 and
+68060 instead split a misaligned operand into aligned bytes, words and
+longwords, up to three cycles on a 32-bit port, which is not modelled. Test:
+`misaligned_operands_take_a_bus_cycle_for_each_port_unit_they_touch`; golden
+probes `busprobe-chipsplit` and `busprobe-chipsplit-a3000`.
+
+On a 32-bit port the slot is not the complete latency of a read. A 68020 chip-RAM
 read, instruction-cache fill, or custom-register read waits one more CCK for
 the chipset data-return phase; a write can be posted after the 020's shorter
-three-clock local-bus cycle. Sequential instruction words from the same
-aligned longword use the AGA fetch latch and do not request or wait for the
-same value twice. This read/write asymmetry is covered by
+three-clock local-bus cycle. The second instruction word of the longword the
+CPU fetched last comes from its cache holding register and does not request
+or wait for the same value twice; a loop of two longwords with the
+instruction cache off fetches both on every pass
+(`a_loop_over_two_longwords_fetches_both_on_every_pass`). This read/write asymmetry is covered by
 `aga_68020_chip_reads_wait_for_data_but_writes_are_posted`.
 
-The custom registers stay a 16-bit port on those boards. Gayle and Fat Gary
+The custom registers are a 16-bit port on every board. Gayle and Fat Gary
 end a register cycle with DSACK1 alone (Fat Gary specification, "Chip
 Registers"), so the CPU runs a long register access as two word cycles and
 takes two granted slots, as on a 68000 board, where a long chip-RAM access
@@ -278,10 +303,10 @@ each word where a word write of that register would. Tests:
 `aga_long_register_access_is_two_separately_decoded_word_cycles`; golden
 probe `busprobe-reglong`.
 
-The 16-bit boards run a long register access as the same two word cycles
-(see "Custom-register read sampling"). A 68020 or faster on one of them,
-the A3000's 68030 or an accelerator, pays the register data wait once per
-word cycle, as beside Alice.
+The OCS and ECS boards run a long register access as the same two word
+cycles (see "Custom-register read sampling"). A 68020 or faster on one of
+them, the A3000's 68030 or an accelerator, pays the register data wait once
+per word cycle, as beside Alice.
 
 ### Buster and Super Buster
 

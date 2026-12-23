@@ -99,7 +99,12 @@ precise mode a ROM read is billed that way on both profiles; other boards
 keep the generic external cycle of four CPU clocks a word, and JIT bills
 ROM nothing. The CIA cycle on these boards (Fat Gary shortens ECLK's high
 time during a CIA access) is not modelled: it still follows the 68000 E
-clock rule. Golden probe `fatgary-romcycle`. [Commodore Fat Gary specification](https://github.com/nonarkitten/amiga_replacement_project/blob/143ad5f1b5acae093ea66186e832a8ab4fb1bc0f/FatGary/390540-02_FatGary_specification.pdf)
+clock rule. Golden probe `fatgary-romcycle`.
+
+Gary ends a chip RAM cycle with both DSACKs and a register cycle with DSACK1
+alone. Chip RAM is therefore a 32-bit port for the CPU on both boards, the
+A3000 with its 16-bit ECS Agnus included, and the registers a 16-bit one
+([Chip-bus arbitration](timing.md#chip-bus-arbitration)). [Commodore Fat Gary specification](https://github.com/nonarkitten/amiga_replacement_project/blob/143ad5f1b5acae093ea66186e832a8ab4fb1bc0f/FatGary/390540-02_FatGary_specification.pdf)
 
 Beyond Ramsey's four banks the big-box memory map reserves
 `$04000000`-`$06FFFFFF` for motherboard RAM expansion; on the A4000
