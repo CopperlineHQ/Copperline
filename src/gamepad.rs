@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Generic USB gamepad support: bundled controller-database defaults with a
+//! USB and Bluetooth gamepad support with controller database defaults and a
 //! one-time guided calibration as the per-pad override.
 //!
 //! gilrs is built with its bundled SDL_GameControllerDB mappings (and the
