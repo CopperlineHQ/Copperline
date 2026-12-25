@@ -16,12 +16,18 @@ for the earlier release notes.
 
 ### Changed
 
+- Gamepad mappings now honour the SDL `~` flag for inverted axes. If a
+  previously calibrated stick moves in the wrong direction, run
+  **Calibrate Gamepad...** again.
 - With `[cpu] jit`, reading and writing a hard disk on the A600, A1200 or
   A4000 IDE port takes less host CPU: about a quarter fewer cycles for a
   benchmark of small-file work on an A1200. Emulated timing is unchanged.
 
 ### Fixed
 
+- On macOS, a standard Sony DualSense now responds over Bluetooth when
+  it sends enhanced reports. Previously it connected but the joystick
+  stayed neutral ([#1189](https://github.com/CopperlineHQ/Copperline/issues/1189)).
 - After a disc change, an ATAPI CD-ROM drive keeps reporting the medium
   change until the guest issues REQUEST SENSE. It was cleared after
   failing a single command, so a driver could miss it.

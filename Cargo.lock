@@ -2351,8 +2351,7 @@ dependencies = [
 [[package]]
 name = "gilrs"
 version = "0.11.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "902fb00d3f6398e635be22e5c837b303c501835cca7ac11a47bba138f7aafdd8"
+source = "git+https://gitlab.com/harri.tikkanen/gilrs?rev=8c2b15defee6c0fbb8db2091ec70d44351019b01#8c2b15defee6c0fbb8db2091ec70d44351019b01"
 dependencies = [
  "fnv",
  "gilrs-core",
@@ -2364,15 +2363,14 @@ dependencies = [
 [[package]]
 name = "gilrs-core"
 version = "0.6.8"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dc7f0ce6237abcc0523f2a5502b1e3fe5802daaae47ac14e166fe49551301ea9"
+source = "git+https://gitlab.com/harri.tikkanen/gilrs?rev=8c2b15defee6c0fbb8db2091ec70d44351019b01#8c2b15defee6c0fbb8db2091ec70d44351019b01"
 dependencies = [
  "inotify",
  "js-sys",
  "libc",
  "libudev-sys",
  "log",
- "nix 0.31.4",
+ "nix 0.32.0",
  "objc2-core-foundation",
  "objc2-io-kit",
  "uuid",
@@ -3930,6 +3928,18 @@ name = "nix"
 version = "0.31.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2bc81ce8148d3b4f3274da811f11cdd824ae661ee4ef732cdb229825cf5be7f7"
+dependencies = [
+ "bitflags 2.13.2",
+ "cfg-if",
+ "cfg_aliases",
+ "libc",
+]
+
+[[package]]
+name = "nix"
+version = "0.32.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "77730ed34f01f4990cb2ea67fec715ecebc6fab9a6396cf83c5529b13f581bdc"
 dependencies = [
  "bitflags 2.13.2",
  "cfg-if",

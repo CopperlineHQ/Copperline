@@ -1843,8 +1843,8 @@ Enable *Middle to release* on the launcher's *Input* tab, or set
 mouse button. It defaults to off, so middle click reaches the guest.
 When enabled, the click that releases capture is consumed.
 
-A USB gamepad drives the emulated digital joystick on whichever port one is
-plugged into: directions through JOYxDAT, fire through /FIRx, and a second
+A USB or Bluetooth gamepad drives the emulated digital joystick on its
+assigned port. Directions go through JOYxDAT, fire through /FIRx, and a second
 button through POTxY/POTGOR. A `cd32` device speaks the CD32 serial button
 protocol instead, including the red/blue/green/yellow and transport
 buttons, on either port. An `analogue` device presents pot resistances on
@@ -1969,6 +1969,11 @@ forward. Select/Back and the guide button -- which no emulated control
 uses -- open the pop-up menu, and Select *held* quits (both below).
 Personal SDL mapping strings in the standard `SDL_GAMECONTROLLERCONFIG`
 environment variable are honoured too.
+
+On macOS, the standard Sony DualSense uses this layout over USB and
+Bluetooth, including when it switches to enhanced Bluetooth reports.
+With **Gamepad** input and **Joystick** on port 2, hold Cross to fire
+while steering with the D-pad or left stick.
 
 Calibration is the per-pad override, and the only path for controllers
 the database does not cover: push each control when prompted. This
