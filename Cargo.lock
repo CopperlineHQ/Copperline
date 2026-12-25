@@ -2351,8 +2351,7 @@ dependencies = [
 [[package]]
 name = "gilrs"
 version = "0.11.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "902fb00d3f6398e635be22e5c837b303c501835cca7ac11a47bba138f7aafdd8"
+source = "git+https://github.com/CopperlineHQ/gilrs?rev=98f76ca29f2885e1986e39908c0e758ecf98dd21#98f76ca29f2885e1986e39908c0e758ecf98dd21"
 dependencies = [
  "fnv",
  "gilrs-core",
@@ -2364,8 +2363,7 @@ dependencies = [
 [[package]]
 name = "gilrs-core"
 version = "0.6.8"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dc7f0ce6237abcc0523f2a5502b1e3fe5802daaae47ac14e166fe49551301ea9"
+source = "git+https://github.com/CopperlineHQ/gilrs?rev=98f76ca29f2885e1986e39908c0e758ecf98dd21#98f76ca29f2885e1986e39908c0e758ecf98dd21"
 dependencies = [
  "inotify",
  "js-sys",
