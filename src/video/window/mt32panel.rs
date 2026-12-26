@@ -488,7 +488,7 @@ fn dial_value_at(panel: Rect, pos: (i32, i32)) -> Option<f32> {
     let angle = (pos.1 as f32 - cy).atan2(pos.0 as f32 - cx);
     // Measured from the start of the travel, going the way it turns.
     let from_start = (angle - DIAL_START).rem_euclid(std::f32::consts::TAU);
-    (from_start <= DIAL_SWEEP).then(|| from_start / DIAL_SWEEP)
+    (from_start <= DIAL_SWEEP).then_some(from_start / DIAL_SWEEP)
 }
 
 /// What holding MASTER VOLUME and pressing `control` reaches, if anything.
@@ -1094,386 +1094,6 @@ fn scaled(rect: Rect, scale: usize) -> Rect {
         y: rect.y * scale,
         w: rect.w * scale,
         h: rect.h * scale,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Everything fits inside the panel, in the order the unit has it:
-    /// LCD, lamp, parts, functions, dial.
-    #[test]
-    fn the_panel_lays_out_left_to_right_and_fits() {
-        let panel = panel_rect(500);
-        let lcd = lcd_rect(panel);
-        let led = led_rect(panel);
-        let first_part = part_rect(panel, 0);
-        let first_fn = function_rect(panel, Function::SoundGroup);
-        let dial = dial_rect(panel);
-
-        assert!(lcd.x + lcd.w <= led.x, "the lamp sits right of the LCD");
-        assert!(
-            led.x + led.w <= first_part.x,
-            "the parts sit right of the lamp"
-        );
-        assert!(
-            part_rect(panel, 2).x + SQUARE_W <= first_fn.x,
-            "the functions sit right of the parts"
-        );
-        assert!(
-            function_rect(panel, Function::Volume).x + RECT_W <= dial.x,
-            "the dial sits right of the functions"
-        );
-        assert!(
-            dial.x + dial.w <= panel.x + panel.w,
-            "the whole block fits the panel width"
-        );
-
-        for n in 0..6 {
-            let r = part_rect(panel, n);
-            assert!(r.y >= panel.y && r.y + r.h <= panel.y + panel.h, "part {n}");
-        }
-        assert!(dial.y >= panel.y && dial.y + dial.h <= panel.y + panel.h);
-    }
-
-    /// Renders the panel to `target/ui-preview-mt32-panel.png` under
-    /// COPPERLINE_UI_PREVIEW, for looking at while the design settles.
-    #[test]
-    fn the_panel_draws_itself() {
-        use crate::video::window::{present_height, texture_height, texture_width};
-
-        // The drawing helpers clamp against the presentation texture, so the
-        // panel is drawn where it really sits and the strip cropped out.
-        crate::video::set_mt32_panel_shown(true);
-        let scale = 2;
-        let (w, h) = (texture_width(scale), texture_height(scale));
-        let present_h = present_height();
-        let panel = panel_rect(present_h);
-        let (px, py) = (panel.x * scale, panel.y * scale);
-        let (pw, ph) = (panel.w * scale, panel.h * scale);
-
-        for (style, name) in [
-            (crate::config::Mt32Lcd::Oled, "oled"),
-            (crate::config::Mt32Lcd::Mt32, "mt32"),
-            (crate::config::Mt32Lcd::SuperJv, "superjv"),
-            (crate::config::Mt32Lcd::SSeries, "sseries"),
-        ] {
-            crate::video::set_mt32_lcd(style);
-            // Once lit, once not: the styles differ in how they go dark.
-            for powered in [true, false] {
-                let mut frame = vec![0u8; w * h * 4];
-                let view = Mt32PanelView {
-                    // Parts 1 and 4 sounding, so the preview shows the
-                    // filled cell the engine asks for as well as the
-                    // characters.
-                    lcd: format!("{a} 2 3 {a} 5 R |vol:100", a = crate::mt32::ACTIVE_PART),
-                    led: powered,
-                    parts_lit: [true, false, false, false, false, false],
-                    functions_lit: [false, false, false, true],
-                    dial: 1.0,
-                    powered,
-                    // Part 2 under the pointer, so the preview shows a
-                    // hover beside a press and a button at rest.
-                    hover: Some(Mt32Control::Part(1)),
-                };
-                draw(&mut frame, &view, present_h, scale);
-
-                let mut strip = Vec::with_capacity(pw * ph * 4);
-                for row in 0..ph {
-                    let start = ((py + row) * w + px) * 4;
-                    strip.extend_from_slice(&frame[start..start + pw * 4]);
-                }
-                // The fascia was painted, rather than the strip staying
-                // transparent.
-                assert_ne!(&strip[0..4], &[0, 0, 0, 0], "{name} should be drawn");
-
-                if !crate::envcfg::flag("COPPERLINE_UI_PREVIEW") {
-                    continue;
-                }
-                let suffix = if powered { "" } else { "-off" };
-                let path = format!("target/ui-preview-mt32-panel-{name}{suffix}.png");
-                let file = std::fs::File::create(&path).unwrap();
-                let mut enc =
-                    png::Encoder::new(std::io::BufWriter::new(file), pw as u32, ph as u32);
-                enc.set_color(png::ColorType::Rgba);
-                enc.set_depth(png::BitDepth::Eight);
-                enc.write_header()
-                    .unwrap()
-                    .write_image_data(&strip)
-                    .unwrap();
-                eprintln!("saved {path}");
-            }
-        }
-        crate::video::set_mt32_lcd(crate::config::Mt32Lcd::Oled);
-        crate::video::set_mt32_panel_shown(false);
-    }
-
-    /// The two-button functions are the ones the manual documents, each on
-    /// the button MASTER VOLUME is held with.
-    #[test]
-    fn the_chords_are_the_ones_the_manual_documents() {
-        assert_eq!(
-            chord_for(Mt32Control::Function(Function::SoundGroup)),
-            Some(Chord::MasterTune)
-        );
-        assert_eq!(
-            chord_for(Mt32Control::Function(Function::Volume)),
-            Some(Chord::ReverbMode)
-        );
-        assert_eq!(
-            chord_for(Mt32Control::Function(Function::Sound)),
-            Some(Chord::UnitNumber)
-        );
-        assert_eq!(chord_for(Mt32Control::Part(5)), Some(Chord::AllReset));
-
-        // Buttons 1-3 reach parts 6-8, which have no buttons of their own.
-        for (button, part) in [(0, 5), (1, 6), (2, 7)] {
-            assert_eq!(
-                chord_for(Mt32Control::Part(button)),
-                Some(Chord::ShowPart(part))
-            );
-        }
-        // The three that want a further press before they do anything.
-        assert_eq!(chord_for(Mt32Control::Part(3)), Some(Chord::OverflowAssign));
-        assert_eq!(chord_for(Mt32Control::Part(4)), Some(Chord::MidiChannels));
-        for chord in [Chord::OverflowAssign, Chord::MidiChannels, Chord::AllReset] {
-            assert!(chord.needs_confirming(), "{chord:?}");
-        }
-        for chord in [Chord::MasterTune, Chord::ReverbMode, Chord::UnitNumber] {
-            assert!(!chord.needs_confirming(), "{chord:?}");
-        }
-
-        // MASTER VOLUME is the button being held, not one to hold it with.
-        assert_eq!(
-            chord_for(Mt32Control::Function(Function::MasterVolume)),
-            None
-        );
-        assert_eq!(chord_for(Mt32Control::Power), None);
-
-        // Every chord names the button it is reached through, and that
-        // button leads back to it.
-        for chord in [
-            Chord::MasterTune,
-            Chord::ReverbMode,
-            Chord::UnitNumber,
-            Chord::ShowPart(5),
-            Chord::OverflowAssign,
-            Chord::MidiChannels,
-            Chord::AllReset,
-        ] {
-            assert_eq!(chord_for(chord.partner()), Some(chord), "{chord:?}");
-        }
-    }
-
-    /// A pair is two buttons held together, so it takes two right clicks
-    /// The unit's buttons are momentary micro-switches: a plain click
-    /// presses one and it comes straight back out. Only right-clicking
-    /// latches one down, which is how its combinations are made.
-    #[test]
-    fn the_buttons_are_momentary_and_only_a_right_click_latches_one() {
-        let rect = panel_rect(500);
-        let master = Mt32Control::Function(Function::MasterVolume);
-        let group = Mt32Control::Function(Function::SoundGroup);
-        let press = |p: &mut Mt32Panel, c, left| p.press(c, left, (0, 0), rect, true, None);
-
-        // Right, then right: the pair, and reaching it lets go of both.
-        let mut panel = Mt32Panel::default();
-        press(&mut panel, master, false);
-        press(&mut panel, group, false);
-        assert_eq!(panel.mode, Mode::Chord(Chord::MasterTune));
-        assert!(panel.holding.is_empty(), "reaching it let go of them");
-        assert_eq!(panel.functions_lit(), [false; 4], "nothing left down");
-
-        // A plain click lights its button only while the mouse is on it,
-        // and the display is what says where the unit got to.
-        let mut panel = Mt32Panel::default();
-        press(&mut panel, group, true);
-        assert_eq!(panel.functions_lit(), [true, false, false, false], "down");
-        panel.release_press();
-        assert_eq!(panel.functions_lit(), [false; 4], "and back out again");
-        assert_eq!(panel.mode, Mode::Function(Function::SoundGroup), "it acted");
-
-        // A plain click mid-combination drops what was latched.
-        let mut panel = Mt32Panel::default();
-        press(&mut panel, master, false);
-        assert_eq!(panel.holding.len(), 1, "latched");
-        press(&mut panel, group, true);
-        assert!(panel.holding.is_empty(), "the plain click let it go");
-
-        // Right-clicking a latched button lets it go again.
-        let mut panel = Mt32Panel::default();
-        press(&mut panel, group, false);
-        press(&mut panel, group, false);
-        assert!(panel.holding.is_empty(), "the second let it go");
-
-        // Three is the most; a fourth is a change of mind.
-        let mut panel = Mt32Panel::default();
-        for n in 0..HOLD_LIMIT {
-            press(&mut panel, Mt32Control::Part(n), false);
-        }
-        assert_eq!(panel.holding.len(), HOLD_LIMIT);
-        press(&mut panel, Mt32Control::Part(3), false);
-        assert!(panel.holding.is_empty(), "a fourth drops the lot");
-    }
-
-    /// Holding buttons on a unit that is off, then switching it on, is how
-    /// its start-up screens are reached -- and holding the wrong ones just
-    /// starts it normally.
-    #[test]
-    fn buttons_held_through_a_power_on_ask_for_a_screen() {
-        let rect = panel_rect(500);
-        let master = Mt32Control::Function(Function::MasterVolume);
-        let vol = Mt32Control::Function(Function::Volume);
-        // The unit is off: right-clicking holds, and any number at once.
-        let start = |held: &[Mt32Control]| {
-            let mut panel = Mt32Panel::default();
-            panel.set_version("MT-32 v2.07 90-05-23".to_string());
-            for &b in held {
-                // Right-clicking is what latches one, running or not.
-                panel.press(b, false, (0, 0), rect, false, None);
-            }
-            assert_eq!(panel.holding().len(), held.len(), "all of them are down");
-            // And they light while they are held, so the chord can be seen
-            // being made rather than felt for.
-            let (parts, functions) = (panel.parts_lit(), panel.functions_lit());
-            for &b in held {
-                match b {
-                    Mt32Control::Part(n) => assert!(parts[n], "PART {} is lit", n + 1),
-                    Mt32Control::Function(f) => assert!(functions[f.index()], "{f:?} is lit"),
-                    _ => {}
-                }
-            }
-            // The switch takes what is held and lets go of it.
-            let action = panel.press(Mt32Control::Power, true, (0, 0), rect, false, None);
-            assert!(matches!(action, PanelAction::Power(true)), "it switches on");
-            assert!(panel.holding().is_empty(), "the hand came off the panel");
-            panel.reset();
-            panel
-        };
-
-        // PART 1 + PART 3 + MASTER VOLUME: what the ROM calls itself.
-        let version = start(&[Mt32Control::Part(0), Mt32Control::Part(2), master]);
-        assert_eq!(version.lcd().as_deref(), Some("MT-32 v2.07 90-05-23"));
-        assert_eq!(
-            (version.parts_lit(), version.functions_lit()),
-            ([false; 6], [false; 4]),
-            "nothing is lit on it"
-        );
-
-        // MASTER VOLUME on its own: the songs in the ROM. Which one it is
-        // showing is the window's to fill in, so it asks for one.
-        let mut demo = start(&[master]);
-        assert!(demo.playing_demo(), "it came up on ROM Play");
-        assert!(
-            demo.lcd().unwrap_or_default().starts_with("Chain Play"),
-            "offering the chain: {:?}",
-            demo.lcd()
-        );
-        assert_eq!(demo.demo_want(), None, "and waiting to be told");
-
-        // The numbers skip straight to a song; VOLUME replays the one it
-        // is on. SOUND GROUP stops, and it offers the chain again.
-        let press = |p: &mut Mt32Panel, c| p.press(c, true, (0, 0), rect, true, None);
-        press(&mut demo, Mt32Control::Part(2));
-        assert_eq!(demo.demo_want(), Some(DemoWant::Play(2)), "the third song");
-        demo.set_track_title("Adjarre".to_string());
-        assert_eq!(
-            demo.lcd().as_deref(),
-            Some("3:Adjarre       |100"),
-            "numbered as the manual numbers them"
-        );
-        press(&mut demo, vol);
-        assert_eq!(
-            demo.demo_want(),
-            Some(DemoWant::Play(2)),
-            "VOLUME replays it"
-        );
-
-        // A song that runs out rests a moment, then hands on to the next,
-        // round and round.
-        assert!(!demo.chain_ran_out(false), "resting between the two");
-        demo.ended_at = std::time::Instant::now().checked_sub(BETWEEN_SONGS);
-        assert!(demo.chain_ran_out(false), "it moved on");
-        assert_eq!(demo.demo_want(), Some(DemoWant::Play(3)));
-
-        press(&mut demo, Mt32Control::Function(Function::SoundGroup));
-        assert_eq!(demo.demo_want(), Some(DemoWant::Stop));
-        assert!(
-            demo.lcd().unwrap_or_default().starts_with("Chain Play"),
-            "back to offering the chain: {:?}",
-            demo.lcd()
-        );
-
-        // Nothing else on the panel answers while it is playing to itself.
-        press(&mut demo, Mt32Control::Function(Function::MasterVolume));
-        assert_eq!(demo.demo_want(), None, "MASTER VOLUME does nothing here");
-        demo.press(master, false, (0, 0), rect, true, None);
-        assert!(demo.holding.is_empty(), "and nothing latches");
-
-        // Nothing held, or a set that means nothing: it just starts. Only
-        // the buttons the screens use answer at all when it is off.
-        for held in [vec![], vec![Mt32Control::Part(0)]] {
-            assert_eq!(start(&held).lcd(), None, "starts normally for {held:?}");
-        }
-    }
-
-    /// A start-up screen holds until the unit is asked for something else.
-    #[test]
-    fn the_next_press_puts_the_start_up_screen_away() {
-        let rect = panel_rect(500);
-        let mut panel = Mt32Panel::default();
-        panel.set_version("MT-32 v2.07 90-05-23".to_string());
-        for b in [
-            Mt32Control::Part(0),
-            Mt32Control::Part(2),
-            Mt32Control::Function(Function::MasterVolume),
-        ] {
-            panel.press(b, false, (0, 0), rect, false, None);
-        }
-        panel.press(Mt32Control::Power, true, (0, 0), rect, false, None);
-        panel.reset();
-        assert!(panel.lcd().is_some(), "showing the version");
-
-        panel.press(Mt32Control::Part(1), true, (0, 0), rect, true, None);
-        assert_eq!(panel.lcd(), None, "back to the engine's own display");
-    }
-
-    /// The pointer finds each control where it is drawn.
-    #[test]
-    fn every_control_is_hit_where_it_is_drawn() {
-        let panel = panel_rect(500);
-        let middle = |r: Rect| ((r.x + r.w / 2) as i32, (r.y + r.h / 2) as i32);
-        for n in 0..6 {
-            assert_eq!(
-                control_at(panel, middle(part_rect(panel, n))),
-                Some(Mt32Control::Part(n))
-            );
-        }
-        for f in [
-            Function::SoundGroup,
-            Function::Volume,
-            Function::Sound,
-            Function::MasterVolume,
-        ] {
-            assert_eq!(
-                control_at(panel, middle(function_rect(panel, f))),
-                Some(Mt32Control::Function(f))
-            );
-        }
-        assert_eq!(
-            control_at(panel, middle(dial_rect(panel))),
-            Some(Mt32Control::Dial)
-        );
-        assert_eq!(
-            control_at(panel, middle(power_rect(panel))),
-            Some(Mt32Control::Power)
-        );
-        assert_eq!(
-            control_at(panel, (2, 2)),
-            None,
-            "the fascia is not a control"
-        );
     }
 }
 
@@ -2217,5 +1837,385 @@ impl Mt32Panel {
                 )
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Everything fits inside the panel, in the order the unit has it:
+    /// LCD, lamp, parts, functions, dial.
+    #[test]
+    fn the_panel_lays_out_left_to_right_and_fits() {
+        let panel = panel_rect(500);
+        let lcd = lcd_rect(panel);
+        let led = led_rect(panel);
+        let first_part = part_rect(panel, 0);
+        let first_fn = function_rect(panel, Function::SoundGroup);
+        let dial = dial_rect(panel);
+
+        assert!(lcd.x + lcd.w <= led.x, "the lamp sits right of the LCD");
+        assert!(
+            led.x + led.w <= first_part.x,
+            "the parts sit right of the lamp"
+        );
+        assert!(
+            part_rect(panel, 2).x + SQUARE_W <= first_fn.x,
+            "the functions sit right of the parts"
+        );
+        assert!(
+            function_rect(panel, Function::Volume).x + RECT_W <= dial.x,
+            "the dial sits right of the functions"
+        );
+        assert!(
+            dial.x + dial.w <= panel.x + panel.w,
+            "the whole block fits the panel width"
+        );
+
+        for n in 0..6 {
+            let r = part_rect(panel, n);
+            assert!(r.y >= panel.y && r.y + r.h <= panel.y + panel.h, "part {n}");
+        }
+        assert!(dial.y >= panel.y && dial.y + dial.h <= panel.y + panel.h);
+    }
+
+    /// Renders the panel to `target/ui-preview-mt32-panel.png` under
+    /// COPPERLINE_UI_PREVIEW, for looking at while the design settles.
+    #[test]
+    fn the_panel_draws_itself() {
+        use crate::video::window::{present_height, texture_height, texture_width};
+
+        // The drawing helpers clamp against the presentation texture, so the
+        // panel is drawn where it really sits and the strip cropped out.
+        crate::video::set_mt32_panel_shown(true);
+        let scale = 2;
+        let (w, h) = (texture_width(scale), texture_height(scale));
+        let present_h = present_height();
+        let panel = panel_rect(present_h);
+        let (px, py) = (panel.x * scale, panel.y * scale);
+        let (pw, ph) = (panel.w * scale, panel.h * scale);
+
+        for (style, name) in [
+            (crate::config::Mt32Lcd::Oled, "oled"),
+            (crate::config::Mt32Lcd::Mt32, "mt32"),
+            (crate::config::Mt32Lcd::SuperJv, "superjv"),
+            (crate::config::Mt32Lcd::SSeries, "sseries"),
+        ] {
+            crate::video::set_mt32_lcd(style);
+            // Once lit, once not: the styles differ in how they go dark.
+            for powered in [true, false] {
+                let mut frame = vec![0u8; w * h * 4];
+                let view = Mt32PanelView {
+                    // Parts 1 and 4 sounding, so the preview shows the
+                    // filled cell the engine asks for as well as the
+                    // characters.
+                    lcd: format!("{a} 2 3 {a} 5 R |vol:100", a = crate::mt32::ACTIVE_PART),
+                    led: powered,
+                    parts_lit: [true, false, false, false, false, false],
+                    functions_lit: [false, false, false, true],
+                    dial: 1.0,
+                    powered,
+                    // Part 2 under the pointer, so the preview shows a
+                    // hover beside a press and a button at rest.
+                    hover: Some(Mt32Control::Part(1)),
+                };
+                draw(&mut frame, &view, present_h, scale);
+
+                let mut strip = Vec::with_capacity(pw * ph * 4);
+                for row in 0..ph {
+                    let start = ((py + row) * w + px) * 4;
+                    strip.extend_from_slice(&frame[start..start + pw * 4]);
+                }
+                // The fascia was painted, rather than the strip staying
+                // transparent.
+                assert_ne!(&strip[0..4], &[0, 0, 0, 0], "{name} should be drawn");
+
+                if !crate::envcfg::flag("COPPERLINE_UI_PREVIEW") {
+                    continue;
+                }
+                let suffix = if powered { "" } else { "-off" };
+                let path = format!("target/ui-preview-mt32-panel-{name}{suffix}.png");
+                let file = std::fs::File::create(&path).unwrap();
+                let mut enc =
+                    png::Encoder::new(std::io::BufWriter::new(file), pw as u32, ph as u32);
+                enc.set_color(png::ColorType::Rgba);
+                enc.set_depth(png::BitDepth::Eight);
+                enc.write_header()
+                    .unwrap()
+                    .write_image_data(&strip)
+                    .unwrap();
+                eprintln!("saved {path}");
+            }
+        }
+        crate::video::set_mt32_lcd(crate::config::Mt32Lcd::Oled);
+        crate::video::set_mt32_panel_shown(false);
+    }
+
+    /// The two-button functions are the ones the manual documents, each on
+    /// the button MASTER VOLUME is held with.
+    #[test]
+    fn the_chords_are_the_ones_the_manual_documents() {
+        assert_eq!(
+            chord_for(Mt32Control::Function(Function::SoundGroup)),
+            Some(Chord::MasterTune)
+        );
+        assert_eq!(
+            chord_for(Mt32Control::Function(Function::Volume)),
+            Some(Chord::ReverbMode)
+        );
+        assert_eq!(
+            chord_for(Mt32Control::Function(Function::Sound)),
+            Some(Chord::UnitNumber)
+        );
+        assert_eq!(chord_for(Mt32Control::Part(5)), Some(Chord::AllReset));
+
+        // Buttons 1-3 reach parts 6-8, which have no buttons of their own.
+        for (button, part) in [(0, 5), (1, 6), (2, 7)] {
+            assert_eq!(
+                chord_for(Mt32Control::Part(button)),
+                Some(Chord::ShowPart(part))
+            );
+        }
+        // The three that want a further press before they do anything.
+        assert_eq!(chord_for(Mt32Control::Part(3)), Some(Chord::OverflowAssign));
+        assert_eq!(chord_for(Mt32Control::Part(4)), Some(Chord::MidiChannels));
+        for chord in [Chord::OverflowAssign, Chord::MidiChannels, Chord::AllReset] {
+            assert!(chord.needs_confirming(), "{chord:?}");
+        }
+        for chord in [Chord::MasterTune, Chord::ReverbMode, Chord::UnitNumber] {
+            assert!(!chord.needs_confirming(), "{chord:?}");
+        }
+
+        // MASTER VOLUME is the button being held, not one to hold it with.
+        assert_eq!(
+            chord_for(Mt32Control::Function(Function::MasterVolume)),
+            None
+        );
+        assert_eq!(chord_for(Mt32Control::Power), None);
+
+        // Every chord names the button it is reached through, and that
+        // button leads back to it.
+        for chord in [
+            Chord::MasterTune,
+            Chord::ReverbMode,
+            Chord::UnitNumber,
+            Chord::ShowPart(5),
+            Chord::OverflowAssign,
+            Chord::MidiChannels,
+            Chord::AllReset,
+        ] {
+            assert_eq!(chord_for(chord.partner()), Some(chord), "{chord:?}");
+        }
+    }
+
+    /// A pair is two buttons held together, so it takes two right clicks
+    /// The unit's buttons are momentary micro-switches: a plain click
+    /// presses one and it comes straight back out. Only right-clicking
+    /// latches one down, which is how its combinations are made.
+    #[test]
+    fn the_buttons_are_momentary_and_only_a_right_click_latches_one() {
+        let rect = panel_rect(500);
+        let master = Mt32Control::Function(Function::MasterVolume);
+        let group = Mt32Control::Function(Function::SoundGroup);
+        let press = |p: &mut Mt32Panel, c, left| p.press(c, left, (0, 0), rect, true, None);
+
+        // Right, then right: the pair, and reaching it lets go of both.
+        let mut panel = Mt32Panel::default();
+        press(&mut panel, master, false);
+        press(&mut panel, group, false);
+        assert_eq!(panel.mode, Mode::Chord(Chord::MasterTune));
+        assert!(panel.holding.is_empty(), "reaching it let go of them");
+        assert_eq!(panel.functions_lit(), [false; 4], "nothing left down");
+
+        // A plain click lights its button only while the mouse is on it,
+        // and the display is what says where the unit got to.
+        let mut panel = Mt32Panel::default();
+        press(&mut panel, group, true);
+        assert_eq!(panel.functions_lit(), [true, false, false, false], "down");
+        panel.release_press();
+        assert_eq!(panel.functions_lit(), [false; 4], "and back out again");
+        assert_eq!(panel.mode, Mode::Function(Function::SoundGroup), "it acted");
+
+        // A plain click mid-combination drops what was latched.
+        let mut panel = Mt32Panel::default();
+        press(&mut panel, master, false);
+        assert_eq!(panel.holding.len(), 1, "latched");
+        press(&mut panel, group, true);
+        assert!(panel.holding.is_empty(), "the plain click let it go");
+
+        // Right-clicking a latched button lets it go again.
+        let mut panel = Mt32Panel::default();
+        press(&mut panel, group, false);
+        press(&mut panel, group, false);
+        assert!(panel.holding.is_empty(), "the second let it go");
+
+        // Three is the most; a fourth is a change of mind.
+        let mut panel = Mt32Panel::default();
+        for n in 0..HOLD_LIMIT {
+            press(&mut panel, Mt32Control::Part(n), false);
+        }
+        assert_eq!(panel.holding.len(), HOLD_LIMIT);
+        press(&mut panel, Mt32Control::Part(3), false);
+        assert!(panel.holding.is_empty(), "a fourth drops the lot");
+    }
+
+    /// Holding buttons on a unit that is off, then switching it on, is how
+    /// its start-up screens are reached -- and holding the wrong ones just
+    /// starts it normally.
+    #[test]
+    fn buttons_held_through_a_power_on_ask_for_a_screen() {
+        let rect = panel_rect(500);
+        let master = Mt32Control::Function(Function::MasterVolume);
+        let vol = Mt32Control::Function(Function::Volume);
+        // The unit is off: right-clicking holds, and any number at once.
+        let start = |held: &[Mt32Control]| {
+            let mut panel = Mt32Panel::default();
+            panel.set_version("MT-32 v2.07 90-05-23".to_string());
+            for &b in held {
+                // Right-clicking is what latches one, running or not.
+                panel.press(b, false, (0, 0), rect, false, None);
+            }
+            assert_eq!(panel.holding().len(), held.len(), "all of them are down");
+            // And they light while they are held, so the chord can be seen
+            // being made rather than felt for.
+            let (parts, functions) = (panel.parts_lit(), panel.functions_lit());
+            for &b in held {
+                match b {
+                    Mt32Control::Part(n) => assert!(parts[n], "PART {} is lit", n + 1),
+                    Mt32Control::Function(f) => assert!(functions[f.index()], "{f:?} is lit"),
+                    _ => {}
+                }
+            }
+            // The switch takes what is held and lets go of it.
+            let action = panel.press(Mt32Control::Power, true, (0, 0), rect, false, None);
+            assert!(matches!(action, PanelAction::Power(true)), "it switches on");
+            assert!(panel.holding().is_empty(), "the hand came off the panel");
+            panel.reset();
+            panel
+        };
+
+        // PART 1 + PART 3 + MASTER VOLUME: what the ROM calls itself.
+        let version = start(&[Mt32Control::Part(0), Mt32Control::Part(2), master]);
+        assert_eq!(version.lcd().as_deref(), Some("MT-32 v2.07 90-05-23"));
+        assert_eq!(
+            (version.parts_lit(), version.functions_lit()),
+            ([false; 6], [false; 4]),
+            "nothing is lit on it"
+        );
+
+        // MASTER VOLUME on its own: the songs in the ROM. Which one it is
+        // showing is the window's to fill in, so it asks for one.
+        let mut demo = start(&[master]);
+        assert!(demo.playing_demo(), "it came up on ROM Play");
+        assert!(
+            demo.lcd().unwrap_or_default().starts_with("Chain Play"),
+            "offering the chain: {:?}",
+            demo.lcd()
+        );
+        assert_eq!(demo.demo_want(), None, "and waiting to be told");
+
+        // The numbers skip straight to a song; VOLUME replays the one it
+        // is on. SOUND GROUP stops, and it offers the chain again.
+        let press = |p: &mut Mt32Panel, c| p.press(c, true, (0, 0), rect, true, None);
+        press(&mut demo, Mt32Control::Part(2));
+        assert_eq!(demo.demo_want(), Some(DemoWant::Play(2)), "the third song");
+        demo.set_track_title("Adjarre".to_string());
+        assert_eq!(
+            demo.lcd().as_deref(),
+            Some("3:Adjarre       |100"),
+            "numbered as the manual numbers them"
+        );
+        press(&mut demo, vol);
+        assert_eq!(
+            demo.demo_want(),
+            Some(DemoWant::Play(2)),
+            "VOLUME replays it"
+        );
+
+        // A song that runs out rests a moment, then hands on to the next,
+        // round and round.
+        assert!(!demo.chain_ran_out(false), "resting between the two");
+        demo.ended_at = std::time::Instant::now().checked_sub(BETWEEN_SONGS);
+        assert!(demo.chain_ran_out(false), "it moved on");
+        assert_eq!(demo.demo_want(), Some(DemoWant::Play(3)));
+
+        press(&mut demo, Mt32Control::Function(Function::SoundGroup));
+        assert_eq!(demo.demo_want(), Some(DemoWant::Stop));
+        assert!(
+            demo.lcd().unwrap_or_default().starts_with("Chain Play"),
+            "back to offering the chain: {:?}",
+            demo.lcd()
+        );
+
+        // Nothing else on the panel answers while it is playing to itself.
+        press(&mut demo, Mt32Control::Function(Function::MasterVolume));
+        assert_eq!(demo.demo_want(), None, "MASTER VOLUME does nothing here");
+        demo.press(master, false, (0, 0), rect, true, None);
+        assert!(demo.holding.is_empty(), "and nothing latches");
+
+        // Nothing held, or a set that means nothing: it just starts. Only
+        // the buttons the screens use answer at all when it is off.
+        for held in [vec![], vec![Mt32Control::Part(0)]] {
+            assert_eq!(start(&held).lcd(), None, "starts normally for {held:?}");
+        }
+    }
+
+    /// A start-up screen holds until the unit is asked for something else.
+    #[test]
+    fn the_next_press_puts_the_start_up_screen_away() {
+        let rect = panel_rect(500);
+        let mut panel = Mt32Panel::default();
+        panel.set_version("MT-32 v2.07 90-05-23".to_string());
+        for b in [
+            Mt32Control::Part(0),
+            Mt32Control::Part(2),
+            Mt32Control::Function(Function::MasterVolume),
+        ] {
+            panel.press(b, false, (0, 0), rect, false, None);
+        }
+        panel.press(Mt32Control::Power, true, (0, 0), rect, false, None);
+        panel.reset();
+        assert!(panel.lcd().is_some(), "showing the version");
+
+        panel.press(Mt32Control::Part(1), true, (0, 0), rect, true, None);
+        assert_eq!(panel.lcd(), None, "back to the engine's own display");
+    }
+
+    /// The pointer finds each control where it is drawn.
+    #[test]
+    fn every_control_is_hit_where_it_is_drawn() {
+        let panel = panel_rect(500);
+        let middle = |r: Rect| ((r.x + r.w / 2) as i32, (r.y + r.h / 2) as i32);
+        for n in 0..6 {
+            assert_eq!(
+                control_at(panel, middle(part_rect(panel, n))),
+                Some(Mt32Control::Part(n))
+            );
+        }
+        for f in [
+            Function::SoundGroup,
+            Function::Volume,
+            Function::Sound,
+            Function::MasterVolume,
+        ] {
+            assert_eq!(
+                control_at(panel, middle(function_rect(panel, f))),
+                Some(Mt32Control::Function(f))
+            );
+        }
+        assert_eq!(
+            control_at(panel, middle(dial_rect(panel))),
+            Some(Mt32Control::Dial)
+        );
+        assert_eq!(
+            control_at(panel, middle(power_rect(panel))),
+            Some(Mt32Control::Power)
+        );
+        assert_eq!(
+            control_at(panel, (2, 2)),
+            None,
+            "the fascia is not a control"
+        );
     }
 }

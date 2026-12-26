@@ -518,7 +518,7 @@ fn dial_value_at(panel: Rect, pos: (i32, i32)) -> Option<f32> {
     let cy = dial.y as f32 + dial.h as f32 / 2.0;
     let angle = (pos.1 as f32 - cy).atan2(pos.0 as f32 - cx);
     let from_start = (angle - DIAL_START).rem_euclid(std::f32::consts::TAU);
-    (from_start <= DIAL_SWEEP).then(|| from_start / DIAL_SWEEP)
+    (from_start <= DIAL_SWEEP).then_some(from_start / DIAL_SWEEP)
 }
 
 /// The glass and everything on it.
