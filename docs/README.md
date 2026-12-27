@@ -68,8 +68,10 @@ The individual custom-register reference pages are available in the HTML manual
 and embedded debugger help; they are not included in the PDF.
 
 The helper runs `myst build --pdf` (passing on its own arguments, such as
-`--ci --strict`), rewrites the generated Typst sources to use native Typst
-tables, and compiles them with `typst`. This avoids the legacy `tablex`
+`--ci --strict`), configures the Typst manual header and inserts a clickable
+table of contents, rewrites the generated Typst sources to use native Typst
+tables, compiles them with `typst`, and cleans up the temporary build
+directory. This avoids the legacy `tablex`
 helper's layout-convergence failures and incorrect page counts in long
 manuals. It also corrects menu arrows emitted as literal `arrow.r` text by
 MyST 1.10+. Markdown sources and the downloaded templates are left unchanged.

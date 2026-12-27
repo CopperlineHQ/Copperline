@@ -58,7 +58,8 @@
 }
 
 :root {
-  /* Palette lifted from copperline.dev's style.css. */
+  /* Palette lifted from copperline.dev's style.css, plus light-mode inks
+     tuned for WCAG AA (>= 4.5:1) contrast on white surfaces. */
   --cl-bg: #080b13;
   --cl-surface: #11151f;
   --cl-surface-2: #161b29;
@@ -68,8 +69,38 @@
   --cl-copper: #e89154;
   --cl-copper-hi: #f7b878;
   --cl-copper-dp: #b9622c;
+  --cl-copper-light-ink: #9a4e1f;
   --cl-blue: #54a6ff;
-  --cl-blue-dp: #2e6dc4;
+  --cl-blue-dp: #255ca8;
+
+  /* Light-mode semantic tokens for MyST book-theme. */
+  --myst-color-link: var(--cl-blue-dp);
+  --myst-color-link-hover: var(--cl-copper-light-ink);
+  --myst-color-code: var(--cl-copper-light-ink);
+  --myst-color-active: var(--cl-copper-light-ink);
+  --myst-color-focus-ring: var(--cl-blue-dp);
+  --myst-color-focus-outline: var(--cl-blue-dp);
+}
+
+html.dark {
+  /* Dark-mode semantic tokens: deep blue-black surfaces across sidebars,
+     search bar, callouts, tables, and cards instead of default stone gray. */
+  --myst-color-bg: var(--cl-bg);
+  --myst-color-bg-secondary: var(--cl-surface);
+  --myst-color-surface: var(--cl-surface);
+  --myst-color-surface-hover: var(--cl-surface-2);
+  --myst-color-border: var(--cl-line);
+  --myst-color-border-strong: #323c56;
+  --myst-color-text: var(--cl-ink);
+  --myst-color-prose-body: var(--cl-ink);
+  --myst-color-text-secondary: var(--cl-ink-soft);
+  --myst-color-link: var(--cl-blue);
+  --myst-color-link-hover: var(--cl-copper-hi);
+  --myst-color-code: var(--cl-copper-hi);
+  --myst-color-active: var(--cl-copper-hi);
+  --myst-color-active-bg: rgba(232, 145, 84, 0.14);
+  --myst-color-focus-ring: var(--cl-copper);
+  --myst-color-focus-outline: var(--cl-copper);
 }
 
 /* Typography: same three families as the website. ------------------------ */
@@ -108,46 +139,72 @@ code, kbd, pre, samp {
   );
 }
 
-/* Links: chrome blue, copper on hover, in both color schemes. ------------ */
-/* !important is needed to beat the theme's Tailwind utility classes. */
+/* Links: chrome blue, deep copper on hover in light mode, bright copper in
+   dark mode. Active TOC items keep their accent styling. ----------------- */
 
 article a,
-.myst-toc a {
+.myst-toc a:not(.active) {
   color: var(--cl-blue-dp) !important;
 }
 
 html.dark article a,
-html.dark .myst-toc a {
+html.dark .myst-toc a:not(.active) {
   color: var(--cl-blue) !important;
 }
 
 article a:hover,
-.myst-toc a:hover,
+.myst-toc a:hover {
+  color: var(--cl-copper-light-ink) !important;
+}
+
 html.dark article a:hover,
 html.dark .myst-toc a:hover {
   color: var(--cl-copper-hi) !important;
+}
+
+.myst-toc a.active,
+.myst-toc-item.active > a {
+  color: var(--cl-copper-light-ink) !important;
+  font-weight: 600;
+}
+
+html.dark .myst-toc a.active,
+html.dark .myst-toc-item.active > a {
+  color: var(--cl-copper-hi) !important;
+  font-weight: 600;
+}
+
+/* Keyboard focus visibility. --------------------------------------------- */
+
+a:focus-visible,
+button:focus-visible,
+summary:focus-visible {
+  outline: 2px solid var(--myst-color-focus-outline);
+  outline-offset: 2px;
+  border-radius: 3px;
 }
 
 /* Inline code: copper, as on the website. Fenced blocks keep the theme's
    syntax highlighting. */
 
 article code:not(pre code) {
-  color: var(--cl-copper-dp) !important;
+  color: var(--cl-copper-light-ink) !important;
 }
 
 html.dark article code:not(pre code) {
   color: var(--cl-copper-hi) !important;
 }
 
-/* Keyboard keys: little machined keycaps, as used heavily in the guide. -- */
+/* Keyboard keys: machined keycaps for shortcuts in the user guide. ------- */
 
 kbd {
-  padding: 0.1em 0.5em;
+  padding: 0.1em 0.45em;
   font-size: 0.85em;
   border: 1px solid #c2c9d6;
   border-bottom-width: 2px;
   border-radius: 5px;
   background: #f4f6fa;
+  color: #1c2434;
 }
 
 html.dark kbd {
@@ -168,7 +225,7 @@ html.dark body {
 }
 
 html.dark .myst-top-nav {
-  background-color: rgba(8, 11, 19, 0.85) !important;
+  background-color: rgba(8, 11, 19, 0.88) !important;
 }
 
 html.dark pre {

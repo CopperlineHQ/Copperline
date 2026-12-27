@@ -1,5 +1,11 @@
 # Security Policy
 
+## Supported versions
+
+Security fixes are applied to `main` and released in the latest stable release
+series. Older release series do not receive backports; upgrade to the current
+release for fixes.
+
 ## Reporting
 
 Report security issues privately. If the repository's **Security** tab offers
@@ -9,6 +15,9 @@ private contact path and omit exploit details.
 Do not attach copyrighted ROMs, disks, hard-disk images, CD images, or other
 third-party assets to a report. A minimal config, log excerpt, crash backtrace,
 or synthetic reproducer is preferred.
+
+Reports are reviewed on a best-effort basis by the project maintainers; please
+allow reasonable time to confirm and prepare a fix before public disclosure.
 
 ## Trust model
 
