@@ -101,4 +101,6 @@ allow-git = [
     "https://github.com/CopperlineHQ/plmpeg-rs",
     "https://github.com/CopperlineHQ/FluxBridge",
     "https://github.com/CopperlineHQ/pixels",
+    # macOS DualSense Bluetooth backport on gilrs-core 0.6.8 (#1189).
+    "https://github.com/CopperlineHQ/gilrs",
 ]
