@@ -22,7 +22,7 @@ guest-side and why.
   DiagArea. It is an I/O board: it adds nothing to the Exec free-memory
   list and never autoboots.
 - Manufacturer **5192** / `0x1448` (the Copperline manufacturer ID; see
-  [](../zorro)'s [manufacturer ID table](../zorro.md#the-copperline-manufacturer-id)),
+  [Zorro internals](zorro.md#the-copperline-manufacturer-id)),
   product **7** -- the next free product number after HostSocket (6).
 - The board is **not** a bus master at the guest-visible level: nothing in
   this protocol lets the guest program a live DMA pointer the board reads

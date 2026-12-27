@@ -180,7 +180,7 @@ tools/publish-web --manifest /path/to/game.toml
 ```
 
 This builds the browser bundle first (see
-[Building the WebAssembly package locally](#building-the-web-bundle)
+[Building the WebAssembly package locally](browser.md#building-the-web-bundle)
 for the prerequisites: the `wasm32-unknown-unknown` target and the pinned
 `wasm-bindgen` CLI; `wasm-opt` from binaryen is used when it is installed),
 then writes `target/publish/<id>.html`. Python 3.11 or newer is needed.
@@ -314,38 +314,8 @@ scripts, `blob:` scripts, `data:` for the worklet fallback, and
 
 ### Checking a packed page
 
-```sh
-node tools/check-web-kit.mjs target/publish/skyhawks.html
-node tools/check-web-kit-browser.mjs target/publish/skyhawks.html --seconds 30
-```
-
-The first needs only Node. It runs the page's own scripts against a stand-in
-for the page: the guard, the loader over the page's own embedded assets, and
-the shell the loader starts. It then drives the shell's controls on a
-synthetic clock: every About text opens, Start boots the machine, which after
-20 emulated seconds (`--seconds N`) must show a picture with at least
-`--min-colours` colours, and the save paths are exercised (an imported disk
-is stored, a loaded state takes its disk back, Erase saves stays erased, a
-Restart after a failure runs one frame loop). It has no layout, canvas or
-audio device, and imports the modules from `data:` instead of `blob:` URLs.
-The second covers those: it opens the file in a headless Chrome (`--chrome PATH` or
-`$CHROME` when it is not in a usual place), accepts the same `--seconds` and
-`--min-colours` options, clicks Start, and additionally
-fails if the page requested anything but itself; give it an `http://` URL to
-check a hosted copy, and `--screenshot OUT.png` to keep the picture.
-
-### How the file is put together
-
-Every asset is a `<script type="text/plain" data-cl-asset="NAME">` block whose
-text is base64 of a zlib stream, with its unpacked size alongside; one
-`<script type="application/json" id="cl-config">` block describes the title.
-Module import specifiers are resolved against the page directory only, so the
-packer refuses a module in a subdirectory that imports relative to itself
-(`wasm-bindgen` snippets under `pkg/`, should the bundle ever grow any).
-A small inline loader (`crates/copperline-web/www/kit-loader.js`) inflates the
-blocks with `DecompressionStream`, removes them from the document, turns the
-page's ES modules into Blob URLs (rewriting each relative import to the Blob
-URL of the module it names), and starts the shell
-(`kit-player.js`, laid out by `kit-shell.html`). The shell shares its input
-mapping, audio pacing and pointer scaling modules with the hosted
-[browser page](#using-the-hosted-page).
+Automated verification scripts (`tools/check-web-kit.mjs` and
+`tools/check-web-kit-browser.mjs`) are covered in
+[Testing and diagnostics](../internals/testing.md#frontend-and-netplay-smoke-checks).
+The bundled shell shares its input mapping, audio pacing, and pointer scaling
+modules with the hosted [browser page](browser.md#using-the-hosted-page).

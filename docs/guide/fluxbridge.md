@@ -16,14 +16,9 @@ emulated machine is otherwise unchanged: Paula's disk DMA,
 - A 3.5" PC or Shugart floppy drive and an appropriate data/power cable.
 - Standard double-density (DD) or high-density (HD) floppy disks.
 
-FluxBridge is compiled into Copperline by default. To build without physical
-drive support, leave out the `fluxbridge` feature (see
-[Cargo features](getting-started.md#cargo-features)):
-
-```sh
-cargo build --release --no-default-features \
-  --features "midi,frontend,wasm-boards,control,ctl-bin,converter-bin,import-uae-bin,net-nat,net-bridge,mt32,coppersynth,cpu-jit,profile-stats,game-library,update-check,mhi,cd-mp3,cd32-fmv,gdb,dap,netplay-internet,host-serial"
-```
+FluxBridge is compiled into Copperline by default. To build from source
+without physical drive support, omit the `fluxbridge` Cargo feature (see
+[Cargo features](getting-started.md#cargo-features)).
 
 ## Configuration
 

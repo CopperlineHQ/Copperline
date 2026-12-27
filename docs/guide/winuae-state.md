@@ -58,23 +58,21 @@ fail. Configure matching disks for continued use, and check the resumed
 scene before relying on its profile. The importer neither follows saved
 host filesystem paths nor reconstructs filesystem handles.
 
-## Compatibility assessment
+## What works and known limits
 
-The initial assessment used the 58 USS fixtures distributed with
-[Bartman's extension](https://github.com/BartmanAbyss/vscode-amiga-debug/tree/master/src/test/suite/data/uss).
-With matching local ROMs for 53 fixtures, 45 produced two-frame native
-captures; eight were rejected for active disk DMA (three), active blits
-(two), unsupported RAM ranges (two), or board ROM state (one). Five required
-a different local ROM and were not run. These are capture-completion
-counts, not 45 verified compatible titles.
+WinUAE `.uss` import is aimed primarily at **frame profiling self-contained
+demos and resident Amiga code** that already own the chipset in memory (for
+example, feeding a snapshot into `copperline-ctl profile --format bartman` for
+Bartman's VS Code profiler).
 
-Visual checks included the OCS `desertdream-dots` scene, ECS Workbench 2.0,
-and AGA `roots a1200 linetunnel`. The Gods fixture resumed to a mostly blank
-frame, so it is not validated as compatible. No comparison emulator was run,
-and this assessment does not claim pixel or cycle equivalence to WinUAE.
-The first useful target is frame analysis of self-contained demos; covering
-arbitrary titles also needs drive state, expansion devices and in-flight
-hardware operations.
+- **Works well:** Self-contained OCS, ECS, and AGA demo scenes and resident
+  code where disk DMA and blits are idle at the snapshot instant.
+- **Rejected cleanly at load:** States captured mid-blit or mid-disk-DMA,
+  states with active MMU/FPU state, unsupported expansion/board ROMs, or
+  mounted host filesystems / RTG / CD32 / CDTV hardware state.
+- **Not cycle-identical to WinUAE:** Copperline discards one warm-up frame and
+  resumes under its own hardware timing models, so verify the first captured
+  frame visually before relying on a profile.
 
 The wire format and field ordering follow
 [WinUAE's savestate implementation](https://github.com/BartmanAbyss/WinUAE/blob/master/savestate.cpp)

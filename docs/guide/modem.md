@@ -33,6 +33,27 @@ From the command line:
 copperline --model A1200 --serial modem KICK31.ROM
 ```
 
+## BBS quick-start
+
+To dial a telnet BBS from Workbench (for example in **Term**, **NComm**, or
+**JR-Comm**):
+
+1. Start Copperline with `[serial] mode = "modem"` (or `--serial modem`).
+2. In your Amiga terminal program, open serial settings and select **8N1**
+   (8 data bits, no parity, 1 stop bit), **RTS/CTS** flow control, and a baud
+   rate such as **19200** or **38400** (or **ANSI** emulation with 80×25).
+3. Type `AT` and press Return—the modem replies `OK`.
+4. For telnet BBSes that negotiate options, turn on Telnet NVT translation with
+   `AT*T1` (or set `telnet = true` in `copperline.toml`).
+5. Dial the BBS by hostname and port:
+
+   ```text
+   ATDTbbs.example.com:23
+   ```
+
+6. To hang up, pause 1 second, type `+++` (without Return) to return to command
+   mode, then type `ATH`.
+
 ## Dialling outbound connections
 
 In your Amiga terminal software, use standard AT dialling commands:

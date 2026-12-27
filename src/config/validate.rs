@@ -1189,7 +1189,7 @@ impl TryFrom<RawConfig> for Config {
                         return Err(anyhow!(
                             "[hostsocket] address/gateway don't apply to net = \"host\" (it \
                              has no interface address of its own -- sockets go out on the \
-                             host's own network identity, see docs/guide/configuration.md)"
+                             host's own network identity, see docs/guide/networking.md)"
                         ));
                     }
                     (

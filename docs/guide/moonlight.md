@@ -12,6 +12,15 @@ and handles encoding and input. Copperline opens its normal fullscreen
 window on that display and runs in real time. Leave off `--terminal`,
 `--noaudio` and [headless capture flags](headless.md).
 
+```text
+  Linux server (no desktop)                         Client device
+  +----------------------------------------+        +-------------------+
+  | Wolf (virtual Wayland + PulseAudio)    |  LAN   | Moonlight client  |
+  |   └── Copperline container (fullscreen)| =====> | video, audio,     |
+  |       └── /media/amiga (host mount)    | <===== | kbd/mouse/gamepad |
+  +----------------------------------------+        +-------------------+
+```
+
 ## Build the app image
 
 Use an x86-64 Linux host with Docker Engine and a Vulkan-capable GPU.
@@ -48,7 +57,8 @@ docker build -f packaging/wolf/Dockerfile -t localhost/copperline-wolf:local .
    **before the next profile**. Leave the pairing and encoder settings intact.
 3. Start Wolf and refresh the app list in Moonlight. Select **Copperline**.
    The first boot shows the AROS insert-disk screen. **Alt+Q** quits
-   Copperline. End the session before editing its files or rebuilding.
+   Copperline (see [Keyboard shortcuts](ui.md#keyboard-shortcuts) for all
+   in-session keys). End the session before editing its files or rebuilding.
 
 Wolf mounts a persistent home at `/home/retro`. The first launch copies the
 example `copperline.toml` there. On the host, edit

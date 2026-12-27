@@ -73,13 +73,17 @@ material lives in the repository:
   where assets are looked up, and how to obtain them legally.
 
 `COPPERHF-DEVICE-PLAN.md`
-: The M1-M6 milestone plan for `copperhf.device`, which its source
-  comments and test names refer to (see [](copperhf.md)).
+: Historical M1–M6 implementation plan for `copperhf.device` (completed; see
+  [](copperhf.md) for current internals).
+
+`HDD-TIMING-PLAN.md`
+: Design and verification plan for period hard-drive mechanics and drive
+  profiles (implemented; see [Drive timing](../guide/configuration.md#drive-timing)).
 
 `HARDWARE-RIG-PLAN.md`
-: The plan for a hardware-in-the-loop reference rig that runs the
-  `timing-test/` probe server on a real Amiga, with the status of the
-  tooling already built (`tools/hwrig/`).
+: Earlier plan for a hardware-in-the-loop reference rig (`tools/hwrig/`);
+  subsequent PAL A500 measurements in `docs/internals/a500-*.md` used the One
+  ROM probe workflow.
 
 ## Debugger ABI reference data
 

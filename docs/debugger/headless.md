@@ -13,18 +13,22 @@ RUST_LOG=info \
 COPPERLINE_DBG_BREAK=C033C2 \
 COPPERLINE_DBG_DUMP=C09580:4 \
 COPPERLINE_DBG_SHOT=/tmp/hit \
-./target/release/copperline --config copperline.example.toml --noaudio \
+copperline --config copperline.example.toml --noaudio \
   --screenshot-after 30 /tmp/out.png
 ```
 
-In the `COPPERLINE_DBG_*` variables, addresses are hexadecimal, with or
-without a `0x` or `$` prefix (`MEMW` and `FC` accept only a lower-case `0x`).
-The `COPPERLINE_DIAG_*` filters differ and are described with the table
-below.
-
-A variable this chapter shows as `=1`, or with no value, is a switch that
-is on whenever it is set at all: `=0`, `=false` and an empty value switch it on
-too. Unset the variable to turn it off.
+```{warning}
+**Switch and number-base pitfalls:**
+- Any `COPPERLINE_DBG_*` switch shown as `=1` (or with no value) is enabled
+  whenever the variable is **present** in the environment—even `=0`, `=false`,
+  or an empty string turns it ON. Unset the variable to disable it. (By
+  contrast, `COPPERLINE_WAIT_SKIP=0` parses boolean values.)
+- Addresses are hexadecimal (with or without `0x` or `$`; `MEMW` and `FC`
+  accept only lowercase `0x`). Length arguments differ by variable:
+  `COPPERLINE_DBG_WATCH` uses **decimal** `LEN`, `COPPERLINE_DBG_MMIO` uses
+  decimal unless prefixed `$`/`0x`, and `COPPERLINE_DBG_RAMDUMP` uses **hex**.
+  See [Debugging overview](overview.md#number-base-and-switch-pitfalls).
+```
 
 ## Timeline transparency
 
@@ -210,72 +214,6 @@ The reverse-debugging variables (`COPPERLINE_DBG_RWATCH`, `COPPERLINE_DBG_RR`,
 
 ## Subsystem diagnostic variables
 
-These log subsystem internals, mostly for emulator development. The table lists
-the most useful ones; the source has more (search for `COPPERLINE_DIAG_`).
-
-Numbers in these filters are not parsed like the debugger's addresses.
-`COPPERLINE_DIAG_CPU_BUS_ADDR`, `COPPERLINE_DIAG_CPU_SYNC_PC`,
-`COPPERLINE_DIAG_CAPROW` and `COPPERLINE_DIAG_PALETTE_ROW` read a number as
-decimal unless it has a `0x` prefix: write `0xDFF00E`, not `DFF00E` or
-`$DFF00E`. An entry that does not parse is dropped without a warning, and an
-address or PC filter left with no entries matches everything.
-`COPPERLINE_DUMP_BLITMEM`'s `START` and `END` are the opposite: bare
-hexadecimal with no prefix, and a prefixed value is read as zero.
-
-| Variable | Description |
-|---|---|
-| `COPPERLINE_DIAG_SLOTMAP` | Dumps the per-colour-clock chip-bus owner map for one frame's lines, once; `COPPERLINE_DIAG_SLOTMAP_AT=SECS` picks the frame and `COPPERLINE_DIAG_SLOTMAP_RANGE=V0:V1` (decimal) the lines. Without `_AT` the dump waits for a frame with heavy bitplane DMA (`> 50` bitplane slots on any line in 140-199), which may never come; without a valid `_RANGE` it covers lines 138-198 |
-| `COPPERLINE_DIAG_BLT_SLOTS` | Detailed blitter pipeline slot and bus ownership trace (printed directly to stderr) |
-| `COPPERLINE_DIAG_IPL` | Per-frame split of CPU cycles between main code and interrupt handlers |
-| `COPPERLINE_DIAG_PCSAMPLE` | Logs the PC and SR every 50 frames, to locate CPU hotspots |
-| `COPPERLINE_DIAG_PCHIST` | Counts executed instructions per PC over a 4-second emulated window starting at 38 s, then logs the 30 most frequent PCs with their share, cycles per instruction, and instruction words; `COPPERLINE_DIAG_PCHIST_START=SECS` moves the window start |
-| `COPPERLINE_DIAG_COPLEN=SECS` | Measures the Copper list length once, at `SECS` emulated seconds (52 when the value is not a number) |
-| `COPPERLINE_DIAG_COP_WRITES` | Logs exact landing colour-clock cycle for every Copper MOVE |
-| `COPPERLINE_DIAG_CPU_BUS` | Logs CPU chip-bus request, grant, and cycle wait states; `COPPERLINE_DIAG_CPU_BUS_ADDR=ADDR[,LO:HI...]` limits it to those addresses |
-| `COPPERLINE_DIAG_CPU_READS` | Logs CPU custom-register reads with bus slot and return value |
-| `COPPERLINE_DIAG_CPU_SYNC` | CPU internal cycle trace at synchronization points; `COPPERLINE_DIAG_CPU_SYNC_PC=PC[,LO:HI...]` limits it to those PCs |
-| `COPPERLINE_DIAG_CCK` | Logs, per CPU slice, the instructions run and the CPU core's colour clocks against the beam's actual advance |
-| `COPPERLINE_DIAG_VBI` | Logs the time and beam position at which each vertical-blank interrupt is raised |
-| `COPPERLINE_DIAG_CPU_WRITES` | Logs CPU custom-register writes with bus slot and beam coordinates |
-| `COPPERLINE_DIAG_DISPLAY` | Display register change log |
-| `COPPERLINE_DIAG_BPLPT` | Logs each bitplane pointer low-word write with frame, beam position, source and Copper pointers |
-| `COPPERLINE_DIAG_AUTOCROP` | Logs the autocrop content rectangle every frame, and the window layout when it changes |
-| `COPPERLINE_DIAG_CAPROW[=all\|V\|START:END]` | Per-line bitplane capture state at DDF start (empty/`1`/`all` for every line, single beam line `V`, or inclusive range `START:END`) |
-| `COPPERLINE_DIAG_PALETTE_ROW[=all\|V\|START:END]` | Logs beam-timed `COLORxx` writes for selected scanlines |
-| `COPPERLINE_DIAG_PALSTORE` | Logs `COLORxx` and `BPLCON3` writes at register store application |
-| `COPPERLINE_DIAG_HAM_PIXELS=BEAM_Y,X_START,X_STOP[,STEP]` | Samples DMA playfield HAM pixels on a specified beam line |
-| `COPPERLINE_DIAG_MANUAL_BPL_PIXELS=BEAM_Y,X_START,X_STOP[,STEP]` | Samples CPU/Copper `BPLDAT` replay pixels on a beam line |
-| `COPPERLINE_DIAG_FRAME_PIXELS=BEAM_Y,X_START,X_STOP[,STEP]` | Samples final framebuffer pixels after rendering pipeline |
-| `COPPERLINE_DIAG_SPRITES` | Per-frame sprite DMA state, logged only between 44.44 and 44.52 emulated seconds (a fixed window left from one investigation) |
-| `COPPERLINE_DIAG_SPRCAP` | Logs captured sprite DMA lines |
-| `COPPERLINE_DIAG_MANUAL_SPRITES=all\|BEAM_Y` | Logs manually replayed sprite intervals and register writes |
-| `COPPERLINE_DIAG_SPRITE_PIXELS=BEAM_Y[,STEP]` | Samples non-transparent sprite pixels on a beam line (`STEP` defaults to 32) |
-| `COPPERLINE_DIAG_BLITREGS[=START[:END]]` | Logs the full blitter register set at classic `BLTSIZE` and ECS `BLTSIZH` blit starts between `START` and `END` emulated seconds (note that `=1` starts at 1.0 s; leave empty for 0.0 s onward) |
-| `COPPERLINE_TRACE_BLITTER=PATH` | Writes a JSON-lines trace of blit starts, completions, and `DMACONR` polls to `PATH` |
-| `COPPERLINE_DIAG_POLLSTATS` | Reports most-read CIA and custom registers on screenshots/dumps |
-| `COPPERLINE_DIAG_DISK` | Disk DMA state transitions and DSKLEN writes |
-| `COPPERLINE_DIAG_FLUXBRIDGE` | Detailed physical floppy drive head stepping and MFM sector metrics |
-| `COPPERLINE_DIAG_STEP` | Logs each floppy step pulse with its direction and the colour clocks since the previous one |
-| `COPPERLINE_DIAG_HDTIMING` | Logs the hard-drive mechanics model's per-command timing ([Drive timing](../guide/configuration.md#drive-timing)) |
-| `COPPERLINE_DIAG_AUDIO_NOTES` | Logs Paula channel note on/off transitions |
-| `COPPERLINE_DIAG_CRASH` | CPU empty-RAM execution and low-memory write context |
-| `COPPERLINE_DIAG_GAYLE` / `COPPERLINE_DIAG_CDTV` | Gayle IDE and CDTV controller traffic |
-| `COPPERLINE_DIAG_A2091` | A2091 SCSI DMAC and WD33C93 register access trace |
-| `COPPERLINE_DIAG_A4091` | A4091 NCR53C710 SCRIPTS instruction trace |
-| `COPPERLINE_DIAG_LIDE` / `COPPERLINE_DIAG_SF2000SD` | Lide IDE board and SF2000 SD controller register access trace |
-| `COPPERLINE_DIAG_PICASSO` | Picasso II / Graffity RTG register and switcher trace |
-| `COPPERLINE_DIAG_TOASTER=1\|fields\|perf` | Video Toaster 4000 video-slot diagnostics (`fields` dumps per-line headers; `perf` logs per-second compositor throughput) |
-| `COPPERLINE_DIAG_FLYER` | NewTek Video Flyer SCSI and clip-playback trace |
-| `COPPERLINE_DIAG_GAMEPAD` | Logs host gamepad connection and mapping events |
-| `COPPERLINE_DIAG_CURSOR` | Host cursor mapping diagnostics |
-| `COPPERLINE_DUMP_BLITMEM=LO:HI:START:END` | Dumps chip RAM `START`-`END` (bare hex, no prefix) on each `BLTSIZE` or `BLTSIZH` write between `LO` and `HI` emulated seconds, into `COPPERLINE_DUMP_BLITMEM_DIR` (default: a `copperline-blitdump` folder in the system temporary directory) |
-| `COPPERLINE_DUMP_BUS_ACCOUNTING` | Per-frame chip-bus slot accounting summary |
-| `COPPERLINE_DUMP_RENDER_META` | Logs render metadata for each frame `--dump-frames` writes; with `COPPERLINE_DUMP_RENDER_META_VERBOSE` also set, the frame's render-event list |
-| `COPPERLINE_SHOT_RAW=1` | Writes screenshots and frame dumps as the unscaled 716x570 woven framebuffer instead of the presented image |
-
-Subsystem-specific debug and pacing-profile variables (`COPPERLINE_MIDI_DEBUG`,
-`COPPERLINE_MT32_DEBUG`, `COPPERLINE_SAMPLER_DEBUG`, `COPPERLINE_NETPLAY_DEBUG`,
-`COPPERLINE_AUDIO_PROFILE`, `COPPERLINE_PRESENT_PROFILE`,
-`COPPERLINE_REAL_PACING_PROFILE`, `COPPERLINE_TRACE_DISPLAY_PLAN`) are
-documented alongside their respective subsystems or inspectable via source
-search.
+Low-level emulator-developer diagnostic switches (`COPPERLINE_DIAG_*` and
+`COPPERLINE_DUMP_*`) are listed in
+[Testing and diagnostics](../internals/testing.md#internal-diagnostics).

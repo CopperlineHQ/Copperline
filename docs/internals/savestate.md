@@ -1,4 +1,4 @@
-# Save states (`savestate.rs`)
+# Save states
 
 A save state stores the emulated machine in a single file. With the same
 external media and repeatable inputs, restoring it reproduces the guest

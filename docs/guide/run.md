@@ -1,8 +1,9 @@
 # Direct executable launching (`--run`)
 
+*For Amiga developers cross-compiling with vasm, VBCC, or `m68k-amigaos-gcc`.*
+
 The `--run` flag boots Copperline straight into an Amiga executable on the
-host filesystem, with no disk image or Workbench installation to prepare. This
-suits development with an Amiga cross-compiler toolchain:
+host filesystem, with no disk image or Workbench installation to prepare:
 
 ```sh
 copperline --run build/hello
@@ -10,10 +11,25 @@ copperline --run build/hello --run-args "-level 2"
 copperline --run build/hello --run-stack 32768 --run-detach
 ```
 
+A typical cross-compile, test, and debug loop in a `Makefile`:
+
+```makefile
+build/hello: src/hello.c
+	m68k-amigaos-gcc -O2 -g -o $@ $<
+
+run: build/hello
+	copperline --factory --model A1200 --run build/hello --window-scale 2
+
+test: build/hello
+	copperline --factory --model A500 --noaudio --run build/hello --exit-on-return
+```
+
 Add `--window-scale 2` to open at twice the normal window width and height,
 or `--maximized` for a maximized window that keeps its title bar and the
 desktop taskbar visible. `--full-screen` opens borderless fullscreen.
 These also work with `--config`; see [Configuration](configuration.md).
+
+## Packaging an executable as a bootable floppy (`exe2adf`)
 
 To turn an already linked hunk executable into a standard 880 KiB floppy, use
 `copperline-ctl exe2adf PROG --boot [--out FILE]` (by default the output is
