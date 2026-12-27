@@ -62,7 +62,7 @@ src/
                     #   default keymap)
   uaelib.rs         # WinUAE-compatible uaelib trap at $F0FF60 (uaelib/debug_port.rs)
   cpu.rs            # m68k core wrapper and CPU-visible bus adapter (cpu/: jit.rs, ec030_acu.rs)
-  cache.rs          # 68020/030/040 on-chip instruction/data cache model
+  cache.rs          # 68020/030/040/060 on-chip instruction/data cache model
   bus.rs            # shared RAM, ROM, chipset, CIA, RTC, and I/O state
   bus/              # size-split impl Bus continuations + the bus test suite
     custom_regs.rs  #   custom-chip register read/write dispatch
@@ -92,6 +92,7 @@ src/
   drive_sounds.rs   # floppy-drive sound effects: synthesized, or a sample set
   drive_sounds/     # sample_set.rs: WinUAE-format drive sample sets
   gary.rs           # Gary motherboard address decode (big-box machines)
+  buster.rs         # A2000 Buster / A3000 & A4000 Super Buster expansion-bus arbitration
   ramsey.rs         # Ramsey memory controller registers (A3000/A4000)
   gayle.rs          # A600/A1200 Gayle gate array + IDE
   pcmcia.rs         # the card in the A600/A1200 PCMCIA slot
@@ -123,7 +124,7 @@ src/
   flyer_convert.rs  # Video Flyer clip import/export shared by flyerclip and MCP
   toccata.rs        # Toccata sound board (toccata/: AD1848 codec)
   mhi.rs            # MHI MPEG audio decoder board
-  cartridge.rs      # freezer cartridge (HRTMon), entered by NMI
+  cartridge.rs      # freezer cartridges (HRTMon, DeMoN II / Action Replay; cartridge/)
   cdrom.rs          # CD images: cue sheets (BINARY/WAVE/MP3), ISO, NRG, CHD (cdrom/)
   cdtv.rs           # CDTV DMAC + Matshita drive model
   akiko.rs          # CD32 Akiko (C2P, NVRAM, Chinon drive)

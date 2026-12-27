@@ -38,6 +38,25 @@ annotated:
   than as an error. It prints a summary of how many settings were approximated
   or not translated.
 
+Example generated output snippet:
+
+```toml
+rom = "KICK31.ROM"
+
+[machine]
+profile = "A1200"
+
+[memory]
+fast = "8M"
+
+[cpu]
+jit = true          # approximated: cachesize=8192 -> Copperline JIT
+
+# --- Settings not translated ---
+# gfx_width_windowed=720
+# sound_interpol=sinc
+```
+
 ## Mapped settings overview
 
 | UAE setting | Copperline equivalent |
@@ -75,17 +94,17 @@ raw `uae_cpu_model`, `uae_fpu_model`, `uae_mmu_model`,
 flagged as approximated); everything else in an FS-UAE file is listed as not
 translated.
 
-FS-UAE's `amiga_model` presets translate to the matching machine profile with
-the hardware FS-UAE gives them: the plain `A1200` (and `A1200/3.0`) and `CD32`
-have a 68EC020 and only `A1200/020` a full 68020, the `A3000` and `A4000` carry
-a 68882 and 8 MB of motherboard RAM (the `A4000` is the 68EC030 model, as
-FS-UAE runs it), and `CD32/FMV` fits the FMV module with Copperline's bundled
-open ROM, listed as approximated. `A2000` is the `A2000` profile with the ECS
-chipset. Copperline does not model the Blizzard
-boards, so `A1200/1230`, `A1200/1240` and `A1200/1260` (or an `accelerator`
-option naming one) bring the board's CPU and its 32 MB of board RAM, as
-`[memory] accelerator`, and are listed as approximated. The PowerPC presets
-and other models (`CDTV`, `A1000`, ...) are listed as not recognized.
+### FS-UAE `amiga_model` presets
+
+| FS-UAE `amiga_model` | Copperline mapping | Notes |
+|---|---|---|
+| `A500`, `A500+`, `A600` | Matching profile | Direct mapping |
+| `A2000` | `A2000` with ECS chipset | Direct mapping |
+| `A1200`, `A1200/3.0`, `CD32` | Matching profile with 68EC020 | Only `A1200/020` maps to full 68020 |
+| `CD32/FMV` | `CD32` + `fmv = true` (bundled open ROM) | Flagged as approximated |
+| `A3000`, `A4000` | Matching profile + 68882 + 8 MB motherboard RAM | `A4000` uses 68EC030 as in FS-UAE |
+| `A1200/1230`, `A1200/1240`, `A1200/1260` | `A1200` + matching CPU + 32 MB `[memory] accelerator` | Flagged as approximated (Blizzard hardware not modelled) |
+| PowerPC, `CDTV`, `A1000`, others | Listed as not recognized | Choose profile by hand in generated TOML |
 
 Drive sounds are chosen per drive in WinUAE and FS-UAE but once for every drive
 in Copperline, so the first drive the source configures decides and a drive

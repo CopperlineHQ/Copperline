@@ -27,11 +27,12 @@ labelled `internal` but still offered. CD and DVD drives are not host disks:
 `--list-cd-drives` lists them, and a CD slot takes them (see
 [Host CD and DVD drives](host-cd.md)).
 
-Safety protections:
-- **System disk protection:** The disk the host is running from is detected and
-  can never be opened (`cannot be used`); the launcher does not offer it.
-- **Raw medium access:** The physical medium is presented to the guest as-is.
-  Copperline does not synthesize an RDB for a disk that has none.
+```{warning}
+**Raw disk access can destroy data.** Always verify the target device with
+`--list-disks` and test with `--host-disk-read-only` (or **R/W** unticked in
+the launcher) before enabling writes. Copperline blocks the host system disk
+automatically, and presents the raw medium as-is without synthesizing an RDB.
+```
 
 ## Attaching a disk
 

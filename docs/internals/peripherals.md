@@ -1069,7 +1069,7 @@ argument queue and partial-word latch. See
 
 The freezer cartridge models an Action Replay-style system monitor mapped in
 memory and entered through a level-7 NMI (see
-[Configuration](../guide/configuration.md#freezer-cartridge)).
+[Expansion cards](../guide/expansion.md#freezer-cartridge)).
 
 DeMoN II decodes a 256 KiB EPROM at $A80000 and 1 MiB of SRAM at
 $AC0000. The board snoops CPU writes to $DFFxxx into $AFFxxx even in

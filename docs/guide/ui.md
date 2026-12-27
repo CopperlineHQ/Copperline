@@ -11,38 +11,11 @@ status line so the settings can be corrected. Command-line syntax errors
 and headless captures, benchmarks, debugger servers, and listing commands
 report to stderr without opening a dialog; their exit statuses are unchanged.
 
-The display defaults to buffered, synchronized presentation (strict FIFO
-vsync) on all desktop platforms. **Video Settings -> VSync** changes this
-immediately; it is also in the configuration screen's **A/V & Emu -> Display**
-category and saved as `[display] vsync`. PAL output is roughly 50 Hz, so
-motion can still have an uneven cadence on a fixed 60 Hz or 120 Hz display,
-where some Amiga frames stay on screen for an extra refresh. VSync prevents
-tearing, but it does not make those refresh rates match or change the
-emulated machine's speed.
-
-On native Wayland, redraws also follow compositor frame callbacks. This
-allows the compositor to throttle a hidden window and schedule visible
-updates, including when VSync is off.
-
-For display diagnostics, launch with `RUST_LOG=info` to log the selected
-presentation mode, supported modes, GPU, graphics backend, and window
-system. The window-system field distinguishes native Wayland from an X11
-window running through XWayland. Add `COPPERLINE_PRESENT_PROFILE=1` to log
-each presentation attempt: its emulated frame number, interval since the
-previous attempt, time acquiring/uploading the surface, time recording draw
-commands, and time submitting/presenting. `submitted=false` means no frame
-was submitted; `-1` marks a stage that was not reached. These are host CPU
-timings, not GPU execution or physical display timestamps. They complement
-the performance overlay, whose FPS measures emulated frames.
-
-On Windows, if the default graphics backend selects a CPU software renderer,
-Copperline tries OpenGL and uses it when its adapter is not reported as a CPU
-renderer. This avoids a slow software DirectX path on systems with accelerated
-OpenGL, including some virtual machines. If OpenGL cannot initialize or also
-selects a CPU renderer, Copperline rebuilds the renderer using the original
-backend. If that also fails to initialize, it reports the startup error.
-Setting `WGPU_BACKEND` or `WGPU_ADAPTER_NAME` disables this automatic fallback
-so explicit selections still apply. The startup log records any switch.
+The display defaults to VSync presentation on all desktop platforms; toggle it
+live under ***Video Settings -> VSync*** (saved as `[display] vsync`). For
+Wayland presentation profiling (`COPPERLINE_PRESENT_PROFILE=1`), Linux Vulkan
+setup, or Windows `WGPU_BACKEND` / `WGPU_ADAPTER_NAME` selection, see
+[Graphics, Vulkan, Wayland, and Windows backend issues](troubleshooting.md#graphics-vulkan-wayland-and-windows-backend-issues).
 
 ## Keyboard shortcuts
 
@@ -55,35 +28,35 @@ US key positions too.
 
 | macOS | Linux/Windows | Action |
 |---|---|---|
-| `Cmd+Q` | `Alt+Q` | Quit (also the [menu's](#and-last) last row; a [calibrated gamepad's](#gamepad-calibration) optional Quit hotkey, held, quits too) |
+| `Cmd+Q` | `Alt+Q` | Quit (also the [menu's](#and-last) last row; a [calibrated gamepad's](input.md#gamepad-calibration) optional Quit hotkey, held, quits too) |
 | `Cmd+E` | `Alt+E` | Open / close the menu (also the status bar's hamburger button); releases a captured mouse |
 | `Cmd+Option+S` | `Ctrl+Alt+S` | Save a native screenshot at the original pixel size |
 | `Cmd+S` | `Alt+S` | Save the displayed picture with its current effects (`copperline-screenshot-<YYYYMMDDHHmmSS>.png` in the [screenshots folder](#where-files-go); the on-screen confirmation overlay is not part of the saved image) |
 | `Cmd+R` | `Alt+R` | Start / stop a video-with-audio recording (below) |
 | `Cmd+Shift+R` | `Alt+Shift+R` | Start / stop an input recording (below) |
-| `Cmd+Shift+V` | `Alt+Shift+V` | Paste as keystrokes: type the host clipboard's text on the emulated keyboard (also *Input Settings -> Paste as Keystrokes*) |
-| `Cmd+Shift+G` | `Alt+Shift+G` | Save the last few seconds of the display as an animated GIF or APNG (`copperline-clip-<YYYYMMDDHHmmSS>.gif` or `.png` in the [recordings folder](#where-files-go); see [Saving a GIF clip](#saving-a-gif-clip)) |
+| `Cmd+Shift+V` | `Alt+Shift+V` | Paste as keystrokes: type the host clipboard's text on the emulated keyboard (also **Input Settings -> Paste as Keystrokes**) |
+| `Cmd+Shift+G` | `Alt+Shift+G` | Save the last few seconds of the display as an animated GIF or APNG (`copperline-clip-<YYYYMMDDHHmmSS>.gif` or `.png` in the [recordings folder](#where-files-go); see [Saving a GIF or APNG clip](#saving-a-gif-clip)) |
 | `Cmd+Shift+S` | `Alt+Shift+S` | Save a state (`copperline-state-<YYYYMMDDHHmmSS>.clstate` in the [states folder](#where-files-go)) |
 | `Cmd+Shift+L` | `Alt+Shift+L` | Open the [Load State browser](#load-state-browser) |
 | `Cmd+1`..`Cmd+9`, `Cmd+0` | `Alt+1`..`Alt+9`, `Alt+0` | Quick-save to numbered slot 1-10 |
 | `Cmd+Shift+1`..`Cmd+Shift+0` | `Alt+Shift+1`..`Alt+Shift+0` | Quick-load from that slot |
 | `Cmd+D` | `Alt+D` | Swap the first drive with a queued playlist to its next disk |
 | `Cmd+G` | `Alt+G` | Capture / release the host mouse (clicking the display also captures) |
-| `Cmd+B` | `Alt+B` | Toggle the [Debug layout](../debugger/window) |
-| `Cmd+Shift+B` | `Alt+Shift+B` | Press the freezer cartridge's button: enter its monitor (`[cartridge] model`, see [Configuration](configuration.md#freezer-cartridge)) |
-| `Cmd+K` | `Alt+K` | Toggle the [Console](../debugger/console) in Debug layout |
+| `Cmd+B` | `Alt+B` | Toggle the [Debug layout](../debugger/window.md) |
+| `Cmd+Shift+B` | `Alt+Shift+B` | Press the freezer cartridge's button: enter its monitor (`[cartridge] model`, see [Configuration](expansion.md#freezer-cartridge)) |
+| `Cmd+K` | `Alt+K` | Toggle the [Console](../debugger/console.md) in Debug layout |
 | `Cmd+J` | `Alt+J` | Toggle joystick input mode: gamepad / keyboard (also the status-bar icon) |
-| `Cmd+M` | `Alt+M` | Turn the monitor bezel off, or back on to the chosen front (*Video Settings -> Monitor Bezel* picks it; `[display] bezel` sets the start-up value) |
-| `Cmd+Shift+A` | `Alt+Shift+A` | Cycle the audio output: Default, each host device, then Disabled (also *Audio Settings -> Audio Output*) |
-| `Cmd+A` | `Alt+A` | Cycle Paula's audio filter: auto, on, off (also *Audio Settings -> Audio Filter*) |
-| `Cmd+Shift++` / `Cmd+Shift+-` | `Alt+Shift++` / `Alt+Shift+-` | Raise / lower the parallel-port sampler input gain (only when a sampler is attached; also *Parallel Port -> Sampler Gain*) |
+| `Cmd+M` | `Alt+M` | Turn the monitor bezel off, or back on to the chosen front (**Video Settings -> Monitor Bezel** picks it; `[display] bezel` sets the start-up value) |
+| `Cmd+Shift+A` | `Alt+Shift+A` | Cycle the audio output: Default, each host device, then Disabled (also **Audio Settings -> Audio Output**) |
+| `Cmd+A` | `Alt+A` | Cycle Paula's audio filter: auto, on, off (also **Audio Settings -> Audio Filter**) |
+| `Cmd+Shift++` / `Cmd+Shift+-` | `Alt+Shift++` / `Alt+Shift+-` | Raise / lower the parallel-port sampler input gain (only when a sampler is attached; also **Parallel Port -> Sampler Gain**) |
 | `Cmd+Shift+>` / `Cmd+Shift+<` | `Alt+Shift+>` / `Alt+Shift+<` | Raise / lower the host mouse sensitivity (also the launcher's Input tab) |
 | `Cmd+F` | `Alt+F` | Toggle fullscreen on / off |
 | `Cmd+Shift+F` | `Alt+Shift+F` | Show / hide the status bar |
 | `Cmd+P` | `Alt+P` | Toggle the [performance overlay](#performance-overlay) (`[display] perf_overlay` sets the start-up value) |
 | `Cmd+W` | `Alt+W` | Toggle Warp Speed (turbo) on / off; one press also ends every warp a control client, a GDB client, the guest, or a boot phase engaged |
 | `Cmd+Shift+W` | `Alt+Shift+W` | Cycle the Warp Speed limit: 2x, 4x, 8x, 16x, Max |
-| `Cmd+Z` | `Alt+Z` | Rewind the machine one step (needs `[emulation] rewind` or *Emulation Settings -> Rewind*) |
+| `Cmd+Z` | `Alt+Z` | Rewind the machine one step (needs `[emulation] rewind` or **Emulation Settings -> Rewind**) |
 | `Esc` | `Esc` | Close an open menu or overlay panel (in Debug controls, return to Play); otherwise passed through to the Amiga |
 | `Ctrl+Amiga+Amiga` | `Ctrl+Amiga+Amiga` | Keyboard reset (warm reboot) |
 
@@ -110,7 +83,7 @@ mouse buttons through the chord therefore opens Kickstart 2.0+'s *Early
 Startup Control* (the boot menu), as on a real Amiga. With the default
 `mouse_capture = "click"`, the click that captures the mouse is not
 passed to the Amiga, so capture the mouse first and then hold the
-buttons (see [Mouse capture](configuration.md#mouse-capture)).
+buttons (see [Mouse capture](input.md#mouse-capture)).
 
 During a netplay session only a few of these shortcuts apply; see
 [Netplay controls](netplay.md#netplay-controls).
@@ -159,7 +132,7 @@ focus is shown the pointer highlights nothing; moving the mouse hides the
 focus again.
 
 A controller drives all of this with its d-pad, fire and second button.
-Its [Menu button](#gamepad-calibration) is the way in from a running
+Its [Menu button](input.md#gamepad-calibration) is the way in from a running
 machine, and the way out too: the menu's last row is **Quit**, and the
 Menu button *held* quits -- unless the pad's calibration bound a
 separate Quit control, which then owns the hold instead.
@@ -172,7 +145,7 @@ second button closes the inspector in front.
 ## Status bar
 
 The status bar is a 44-pixel strip below the display. `Cmd+Shift+F` /
-`Alt+Shift+F` or *Video Settings -> Status Bar* hides it entirely. From
+`Alt+Shift+F` or **Video Settings -> Status Bar** hides it entirely. From
 left to right it holds:
 
 - **LED block.** PWR and FDD always. The FDD LED lights while any
@@ -187,7 +160,7 @@ left to right it holds:
   reads light the HDD LED with the rest of the SCSI bus. Small digital
   counters show the current floppy and CD tracks, in green and blue
   respectively. The floppy counter reads the track number, or with
-  *Video Settings -> Track Display -> Cyl.Side* the cylinder and side
+  **Video Settings -> Track Display -> Cyl.Side** the cylinder and side
   (`40.1` is cylinder 40, upper side). A machine with only one kind of removable drive gets one
   full-size counter; a machine with both gets two vertically stacked
   counters, and a zero-floppy CDTV/CD32 does not show an empty FDD
@@ -245,7 +218,7 @@ left to right it holds:
 - **Joystick toggle** (just left of the volume control): a gamepad or
   keyboard icon showing which source drives the joystick port. Click it to
   flip between gamepad-only and keyboard joystick emulation; see
-  [](#controller-ports).
+  [](input.md#controller-ports).
 - **Volume slider**: drag, or scroll the mouse wheel over it for 5% steps.
   Clicking the speaker beside it mutes; clicking it again restores the
   volume it muted from. Moving the slider while muted unmutes at the new
@@ -269,8 +242,8 @@ Set `COPPERLINE_XMAS=0` before launch to switch off the animation, or
 (on-screen-keyboard)=
 ## On-screen keyboard
 
-The keyboard button in the status bar, or *Input Settings -> On-Screen
-Keyboard*, draws an Amiga keyboard in a strip between the display and the
+The keyboard button in the status bar, or **Input Settings -> On-Screen
+Keyboard**, draws an Amiga keyboard in a strip between the display and the
 status bar. The window grows to make room for it: the picture keeps its
 size, the canvas gets taller, and hiding the keyboard gives the height
 back. A window you have resized yourself keeps its size, and the display
@@ -316,7 +289,7 @@ session entirely with the mouse.
 (performance-overlay)=
 ## Performance overlay
 
-`Cmd+P` (macOS) / `Alt+P` (Linux/Windows), *Video Settings -> Performance*, or
+`Cmd+P` (macOS) / `Alt+P` (Linux/Windows), **Video Settings -> Performance**, or
 `[display] perf_overlay = true` shows a live emulation-performance readout
 in the top-right corner of the display, one line per data point at the
 menu's font size (it follows *Menu Size*), refreshed twice a second:
@@ -491,7 +464,7 @@ the launcher's A/V & Emu page (Display category).
 
 A setting changed from the menu, its hotkey or the status bar is kept for
 the next launch: Copperline writes it into the
-[saved default](#machine-configuration-screen) configuration as soon as it
+[saved default](launcher.md#machine-configuration-screen) configuration as soon as it
 changes, creating that file if there is none yet. This covers the controller
 ports, the joystick input mode, autofire, mouse sensitivity, rewind, run
 ahead, the warp limit, floppy speed, clipboard sharing, the video
@@ -502,7 +475,7 @@ menu size, audio output and filter). Only the settings you change are
 written, so a value that comes from the machine profile -- the CD32 pad in a
 CD32's port 2, say -- is not copied into the default every machine starts
 from. The changes also show on the
-[machine configuration screen](#machine-configuration-screen) when it is
+[machine configuration screen](launcher.md#machine-configuration-screen) when it is
 opened during the session, so **Save**, **Save As** and **Save default**
 include them.
 
@@ -530,19 +503,19 @@ the guest. Overlay panels remain modal: their keys and clicks stay in the UI.
 ### Tools
 
 - **Machine Configuration...**: opens the configuration screen
-  ([below](#machine-configuration-screen)) to reconfigure the machine and
+  ([below](launcher.md#machine-configuration-screen)) to reconfigure the machine and
   relaunch it. The same screen opens automatically on a no-machine start.
-- **Debugger...** (also `Cmd+B` / `Alt+B`): opens the [Debug workspace](../debugger/window),
+- **Debugger...** (also `Cmd+B` / `Alt+B`): opens the [Debug workspace](../debugger/window.md),
   with the debugger, Frame Analyzer, and Console available from its selectors.
   The analyzer inspects captured chip-bus activity and registered resources;
-  the [Console](../debugger/console) provides the command line (`Cmd+K` / `Alt+K`
+  the [Console](../debugger/console.md) provides the command line (`Cmd+K` / `Alt+K`
   opens it directly).
 - **Freeze (HRTMon)** or **Freeze (DeMoN II)** (also `Cmd+Shift+B` / `Alt+Shift+B`): presses the
   freezer cartridge's button, so the machine runs on into the cartridge
   monitor on its own screen; the monitor's `x` command returns to the
   program. Greyed out unless a cartridge is fitted (`[cartridge] model`,
   or the configuration screen's *Freezer cartridge* row); see
-  [Configuration](configuration.md#freezer-cartridge).
+  [Configuration](expansion.md#freezer-cartridge).
 
 ### Emulation Settings
 
@@ -725,7 +698,7 @@ the guest. Overlay panels remain modal: their keys and clicks stay in the UI.
 - **Port 1 Device / Port 2 Device**: hot-plug the controller in a game
   port -- **Mouse**, **Gamepad Mouse** (port 1 only), **Joystick**,
   **CD32 Pad**, **Analogue**, **Light Pen**, or **None**; see
-  [](#controller-ports).
+  [](input.md#controller-ports).
 - **Joystick Input** (also `Cmd+J` / `Alt+J`, or the status-bar icon):
   Gamepad-only or Keyboard joystick emulation.
 - **Autofire**: the autofire rate (off, 3, 5, 8, 12, 16 Hz), which pulses a
@@ -757,7 +730,7 @@ the guest. Overlay panels remain modal: their keys and clicks stay in the UI.
 - **Calibrate Gamepad...**: the guided calibration flow, described below.
 - **Input Mapping...**: edits which host keys drive the controller controls,
   for both keyboard mappings, and which Amiga key each host key types; see
-  [](#input-mapping).
+  [](input.md#input-mapping).
 
 ### Warp Settings
 
@@ -875,7 +848,7 @@ in). Image files still load from the status bar's CD button. See
 - **Save Clip as GIF** (also `Cmd+Shift+G` / `Alt+Shift+G`): writes the
   last `[recording] clip_seconds` (ten by default) of the display as an
   animated GIF, or an animated PNG when Clip Format is APNG (the row then
-  reads **Save Clip as APNG**). See [Saving a GIF clip](#saving-a-gif-clip).
+  reads **Save Clip as APNG**). See [Saving a GIF or APNG clip](#saving-a-gif-clip).
 - **Clip Format**: what Save Clip writes, **GIF (256 colours)** (the
   default) or **APNG (lossless)** (`[recording] clip_format`).
 - **Save Native Screenshot (1:1)** (also `Cmd+Option+S` / `Ctrl+Alt+S`):
@@ -947,441 +920,22 @@ in). Image files still load from the status bar's CD button. See
 The Keyboard Shortcuts window.
 ```
 
-(machine-configuration-screen)=
-## Machine configuration screen
-
-Starting Copperline with no machine specified -- no `./copperline.toml` or
-`copperline.toml` beside the executable, no `--config`, no ROM or override,
-and not a headless run -- opens the
-configuration screen instead of booting. It is also available any time from the
-menu's **Machine Configuration...** item, seeded with the running machine's
-settings.
-
-```{figure} ../images/ui-preview-launcher.png
-:alt: The machine configuration screen
+```{figure} ../images/ui-preview-about.png
+:alt: The About panel showing version, machine summary, and update check
 :width: 75%
 
-The configuration screen: the machine selector across the top, category tabs
-down the left, settings on the right, and the action bar along the bottom. Here
-an A1200 is selected on the Memory tab; Zorro III RAM is greyed with the reason
-"needs 32-bit CPU" (the A1200's 68EC020 has a 24-bit bus).
+The About panel showing version identity, ROM summary, credits, and the
+manual update check button.
 ```
 
-The layout is:
+## Machine configuration screen and Create Image
 
-- **Machine selector** (top). Pick a machine -- A1000, A500 OCS, A500,
-  A2000, A500+, A600, A1200, A3000, A4000, CDTV, or CD32. With no profile chosen
-  the A500 is highlighted, since that is the machine the defaults describe.
-  Selecting a machine applies that profile's defaults (chipset, CPU, RAM,
-  gate array, RTC) to every tab; settings that no longer apply (an IDE
-  image on a machine with no IDE port, a CD image on a machine with no CD
-  drive) are dropped so they cannot block a launch.
-- **Category tabs** (left sidebar):
-  - *System*: chipset and Agnus/Denise overrides, video standard,
-    real-time clock, identify board, RTG card, and freezer cartridge.
-  - *CPU*: model, FPU, clock, caches, the experimental JIT mode, and JIT speed
-    (`fixed` or `fastest`, greyed until JIT is enabled; see `[cpu] jit` and
-    `[cpu] speed` in [Configuration](configuration.md)).
-  - *Memory*: chip, fast and slow RAM; the cold power-on fill (zero,
-    deterministic random, or a typed fixed 16-bit word); and motherboard,
-    accelerator and Zorro III RAM.
-  - *ROM*: Kickstart, extended ROM, and the CD32-only **FMV module ROM**.
-    The Kickstart row carries **Name**, **Version** and **Revision** lines
-    naming what the chosen image is, identified by checksum rather than by
-    file name -- blank for an image Copperline does not know, and read from
-    the image itself for the bundled AROS. The FMV row starts as an empty
-    cartridge slot on the CD32: its **Fit** button fits the module with the
-    bundled open ROM (saved as `fmv = true`), choosing a file fits it with
-    another 256 KiB module ROM, and **Remove** empties the slot again. It is
-    greyed on other profiles; see [Configuration](configuration.md).
-  - *Floppy*: the drive count, from zero to four (the CDTV and CD32 default
-    to zero), and the drive speed, then each wired drive as a greyed
-    **DFn:** heading with its indented disk image and write-protect box.
-    Drives that are not enabled are hidden rather than greyed. A drive
-    holding an image stays wired until that image is cleared, so reducing
-    the count cannot hide media that will still be present when the machine
-    starts. Each drive also carries a **Physical drive** tick box that hands
-    the bay to a physical floppy drive: its media row then names the
-    interface -- or `None` with nothing plugged in -- and a **Configure**
-    button opens that drive's own page. That page is headed with the
-    built-in FluxBridge library and its version, and sets the serial port,
-    drive select, density, read mode and replay speed, greying whatever the
-    chosen interface does not honour. See [](fluxbridge.md).
-  - *Storage*: IDE master and slave -- either can be a CD image instead of
-    a hard disk, attaching an ATAPI CD-ROM drive there -- and the SCSI
-    controller: A2091, A4091, or, on the A3000, its onboard SCSI. The
-    controller's boot ROM and unit rows appear once a controller is chosen
-    and are hidden with none, the same way disabled floppy drives are; a
-    unit can likewise be a CD image, attaching a SCSI CD-ROM drive. A block
-    of buttons at the top links to eight sub-pages, each with a **< Back**
-    button in that block that returns to Storage:
-    - **CD**: image, host CD drive (in place of the image: steps through
-      *Off* and the host's CD/DVD drives, see
-      [Host CD and DVD drives](host-cd.md)), insert delay, and CD32 NVRAM.
-    - **Host Folder**: host directories served live as AmigaDOS volumes --
-      up to four mounts, each with a boot priority and a
-      read-write/read-only **Access** field. The config file itself takes up
-      to eight `[[filesys]]` mounts, of which the screen edits the first
-      four.
-    - **Host Disk**: a real disk of this computer's (see [](host-disks.md)).
-    - **Lide**: the built-in `[lide]` Zorro II IDE board -- personality
-      (RIPPLE, RIDE or AT-Bus 2008), boot ROM(s), and up to four drives (two
-      on RIDE and AT-Bus 2008), any of which can likewise be a CD image.
-    - **Copperline HD**: the emulator's own virtual hardfile controller
-      (`copperhf.device`, configured as `[copperhf]` -- see
-      [](configuration.md)), with up to seven units. There is no real
-      hardware behind it, so the units are always shown, with no controller
-      or personality to pick first. They take hard disks only: unlike IDE,
-      SCSI, and Lide, a Copperline HD unit cannot be a CD image. A unit
-      configured here attaches at boot like any other drive. Swapping its
-      media while the machine runs is not a screen or menu action but a
-      [control-protocol](../debugger/control.md) call
-      (`copperhf.attach`/`copperhf.eject`), which the window reports with an
-      on-screen notice, as it does any other host-initiated media change.
-    - **SF2000 SD**: the SF2000 accelerator's Zorro II SD card controller
-      (`[sf2000sd]`) -- one card slot and an optional boot ROM.
-    - **Boot Priority**: each drive's synthesized-RDB boot priority (see
-      below).
-    - **Create Image...**: makes new ADF and HDF images (see
-      [below](#create-image)).
-  - *Input*: the controller device in each game port, the joystick input
-    source, the mouse sensitivity, when the host mouse is captured, and
-    whether middle click releases it (see
-    [](#controller-ports)).
-  - *Netplay*: rollback netplay over the internet or a direct IP
-    connection -- players, seat, invitation or addresses, input delay,
-    rollback limit, and spectators (see
-    [Rollback netplay](netplay.md#set-up-in-the-gui)).
-  - *I/O Ports*: the serial, parallel, networking, and audio boards, each
-    on its own page -- **Serial Port**, **Parallel Port**, **Networking**,
-    **Audio** -- switched between on the top nav row, with each port's
-    options indented beneath its heading:
-    - **Serial Port**: the **Device / Mode** (None, Stdout, MIDI, TCP, TCP
-      connect, PTY, Modem, or Host port) and what that mode needs. MIDI
-      mode adds the MIDI input and output. With the emulated MT-32 as the
-      output it also shows the MT-32's ROM images, front panel and display
-      style (see [The MT-32](mt32.md)); with Coppersynth, its SoundFont,
-      front panel and MT-32 mode (see [Coppersynth](coppersynth.md)). The
-      TCP and modem modes take a connection address -- **Connect**
-      (`tcp-connect`) for the remote target, or **Listen** (`tcp`,
-      `modem`) for the local bind address -- in host and port fields.
-      Leaving a field blank uses the default (host `127.0.0.1` for Listen,
-      port `1234`; Connect requires a host/IP). Valid ports are 1-65535; on
-      macOS and Linux, binding a Listen port below 1024 requires root
-      privileges (outbound connections have no port restrictions). Modem
-      mode adds a **Telnet** row, whether telnet translation (`AT*T1`) is
-      on at power-on. **Host port** mode (`device`) shows a **Port** picker
-      instead, stepping through the serial ports the host has at that
-      moment (re-read on every step, so a freshly plugged adapter appears;
-      a saved path the host does not list is kept and marked "not found").
-    - **Parallel Port**: the device -- None, Printer, Sampler, or Multitap
-      (4 joysticks) -- with, for the printer, its capture output file, or
-      for the sampler, its host audio input and input gain.
-    - **Networking**: the A2065 Ethernet and HostSocket bsdsocket.library
-      boards, each None, Isolated, Loopback, NAT (in builds that support
-      it), or Bridged (when the host has an adapter to bridge to).
-      HostSocket also offers **Host**, which passes the guest's sockets
-      straight through to the host's. Bridged adds a host-adapter row. NAT,
-      Bridged and Host show a warning, because host-clocked traffic makes
-      input recordings and save-state replays non-reproducible while it
-      flows.
-    - **Audio**: the Toccata and MHI sound boards, each a plain
-      fit/don't-fit toggle with no other options. Host-side audio capture
-      (`--audio-wav`, `--audio-stems`) stays command-line/config-file only
-      and has no row here.
-  - *Zorro*: extra autoconfig boards by metadata file, with a config panel
-    for a WASM plugin board's declared options.
-  - *WHDLoad*: your game collection, and the settings games boot with (see
-    [](whdload.md)).
-  - *A/V & Emu*: six pages switched on the top nav row, opening on Audio:
-    - **Audio**: output device, channel mode, stereo separation, filter,
-      floppy sounds, their volume, and the floppy sound set (**Synthesized**
-      or a WinUAE-format sample set from the `Floppy Sounds` folder).
-    - **Video** -- the emulated picture: monitor bezel style, overscan,
-      pixel aspect, scaling, autocrop, deinterlace, screen tint, phosphor,
-      CRT shader and shader strength.
-    - **Display** -- the host window: start fullscreen, host monitor and
-      window position, status bar, track display, perf overlay, VSync, and
-      menu size. The
-      position box accepts `X, Y` offsets from the chosen monitor; clear it
-      for automatic placement.
-    - **Emulation**: power on at startup; run on startup (`[emulation]
-      auto_launch`, which runs an opened configuration at once); realtime
-      priority; pacing budget; warp speed; **Warp yields to input**
-      (`[emulation] warp_input_yield`, as **Warp Settings -> Yield to
-      Input** above); warp boot and its storage-idle
-      threshold; **Hard drive timing** (Instant, Period, or any built-in or
-      `[[drive_profile]]` drive, written as the `timing` of every fitted
-      `[ide]`/`[scsi]`/`[lide]` section -- see
-      [Drive timing](configuration.md#drive-timing)) and **Drive spin-up**;
-      and the **WHDLoad** switch, which removes the WHDLoad tab and
-      everything behind it when off. A configuration whose sections time
-      their drives differently keeps them as written until the row is
-      changed.
-    - **Paths**: the `[paths]` section of the configuration (see
-      [](configuration.md)): the base folder on top, then one row per
-      folder. The **ROMs**, **Floppies**, **Hard drives** and **CD images**
-      rows set where file dialogs open, and where a relative media path is
-      looked for (see
-      [Relative media paths](configuration.md#relative-media-paths)),
-      rather than where output goes. A row
-      reads `(default)` until a folder is chosen for it; **Browse** picks
-      one and a **Reset** button then appears to put the row back to
-      inheriting. The base folder always shows its full path, and swaps
-      Browse for Reset once set. Changes take effect immediately -- a
-      screenshot taken after moving the row lands where the row now says --
-      and are written to the configuration by **Save**, **Save As** or
-      **Save default** like everything else.
-    - **Recording**: the `[recording]` section (see
-      [](configuration.md#recording-config)). Under **Save Clip**, the
-      clip **Format** (**GIF (256 cols)** or **APNG (lossless)**), its
-      **Length** (**Disabled**, which turns the clip ring off, up to 120
-      s) and **Frame rate** (**Auto**, half the field rate, up to 60 fps);
-      under **Record Video**, the **Format** (**AVI (lossless)** or **MP4
-      (H.264)**). With MP4 chosen an **ffmpeg** row appears: dimmed, it
-      names the ffmpeg Copperline found on its own, or reads `(not found)`
-      when there is none and an MP4 recording would be kept as an AVI;
-      **Browse** chooses another and **Clear** goes back to the search.
-      These are the choices the Recording menu's **Clip Format** and
-      **Video Format** make, and a model switch leaves them as they are.
-- **Settings rows** (right pane). `[<]`/`[>]` step through a value (an
-  on/off setting steps between **Enabled** and **Disabled**), and the
-  **Browse** and **Clear** buttons set or remove a file path through a
-  native file dialog. The dialog opens beside the file the row already
-  holds; for an empty row, in the folder the last dialog for that kind of
-  file (ROM, floppy, CD, hard disk, WHDLoad game) was answered in this
-  session -- the menu's own Load dialogs included -- and before that, in
-  the matching `[paths]` folder. For a hard-drive slot on the *Storage* tab or its
-  sub-pages (IDE master/slave, a SCSI unit, a Lide drive, a Copperline HD
-  unit, or the SF2000 SD card), **Browse** on macOS lets you pick a
-  directory as well as a file, since any of those slots can be a host
-  directory mounted as an in-memory FFS volume instead of a raw image. On
-  other platforms the dialog is file-only there too, matching the rest of
-  the screen, and a directory target has to be set some other way (e.g.
-  by editing the config file). Once such a slot has an image, a small
-  editable box appears next to **Browse**: click it and type to set the
-  volume name for a directory mount (left blank, a directory mount
-  inherits the host directory's name; the box has no effect on a raw HDF).
-  Once that image is a host **directory** specifically, an **FFS/OFS**
-  button appears just left of the volume-name box: click it to flip the
-  in-memory volume's filesystem (FFS by default; OFS is the one every
-  Kickstart from 1.2 onward can read with no guest-side setup). A setting
-  that does not apply to the chosen machine is greyed and shows why in
-  place of its control -- "needs 32-bit CPU" for Zorro III and accelerator
-  RAM, "needs 68020+" for the FPU. On a 24-bit CPU the RTG card list
-  simply leaves out the Zorro III cards. What a greyed row names is that
-  row's own enable condition; where the same thing can be had another way,
-  a clause after a semicolon says where rather than naming it as a second
-  condition the row would turn on for. So the IDE bays read
-  "needs A600/A1200/A4000; Lide has its own" -- they are the motherboard
-  channel alone, and a Lide board carries drives of its own on the *Lide*
-  sub-page -- and the CD rows read
-  "needs CDTV/CD32; on a bus, use a drive slot", `[cd] image` feeding the
-  built-in CDTV/CD32 drive alone while a CD-ROM on SCSI/IDE/Lide is a
-  drive slot holding a CD image.
-- **Boot Priority sub-page** (from *Storage*). One row per hard-disk drive,
-  under **Drive** / **Priority** / **Status** columns, setting the `de_BootPri`
-  written into the partition Copperline synthesizes in front of a bare hardfile
-  (it has no effect on an image carrying its own RDB). In the **Priority**
-  column `[<]`/`[>]` nudge the value by one and the value box is also a text
-  field -- click it and type any priority (-128..127), then Enter. The Status
-  column's **Bootable** box is ticked by default; clearing it greys that row's
-  priority and writes the -128 "disabled" sentinel, so the volume mounts but
-  never boots. Priority arrows step each attached drive, including all
-  seven Copperline HD units; they leave the remembered priority unchanged
-  while Bootable is cleared. A drive with no media, a CD image, or a real
-  host disk (whose partitions carry their own priorities) is greyed with
-  the reason ("No drive", "CD-ROM", "Host Disk"). SCSI, Lide, SF2000 SD and
-  Copperline HD units appear only when media is attached, so the list shows
-  only real boot sources. Drives are listed in order: IDE bays, SCSI
-  units, Lide drives, the SF2000 SD card, and Copperline HD units. The
-  page shows nine drives at a time, under column titles that stay put; a
-  longer list scrolls, with the arrows at its right, the mouse wheel over
-  it, or by stepping past the last drive in view. Newly added drives are
-  assigned cascading default priorities (0 for the first hard drive,
-  followed by -35, -40, -45) to avoid boot conflicts. A drive already
-  carrying a priority in the config keeps it, and one that just names a
-  device with no `bootpri` stays at 0.
-  See [](configuration.md) for how the priority ranks against Kickstart's
-  DF0: boot node at 5.
-- **Action bar** (bottom). **Load...** opens a recent configuration or
-  lets you browse for a `.toml` file. See [Loading a configuration](#launcher-load).
-  **Save...** opens a small dialog of four buttons, each described
-  in the dialog as the pointer moves over it: **Save** writes the
-  configuration back over the file last loaded with **Load...** or saved
-  with **Save As** this session, without asking -- the dialog names that
-  file while the pointer is on the button -- and with no such file yet
-  asks where, as **Save As** does. **Defaults** forgets the file, so the
-  next **Save** asks again rather than writing a fresh machine over it.
-  **Save As** writes a `.toml` through a file dialog (a minimal file, only
-  the settings that differ from the chosen profile's defaults, so it reads
-  like the example configs), opening in the folder of the file **Save**
-  would write and suggesting its name, else where the last configuration
-  dialog was answered, else the `[paths] configs` folder. **Browse...** opens
-  in the same place. **Save default** saves the running configuration as the one Copperline
-  starts with, including settings changed from the menu during the session:
-  this screen opens showing it, and a run with no `--config`
-  and no `copperline.toml` boots it (see [](configuration.md));
-  `--factory` ignores it for one run. **Reset default** deletes that saved
-  default after an "Are you sure?", returning Copperline to factory
-  settings. The close gadget, or a click anywhere else, puts the dialog
-  away. **Defaults** resets the screen to the selected profile. **Run**
-  validates the configuration and boots it; if anything is wrong -- an
-  unusable RAM size, a missing disk image, a ROM file that cannot be read,
-  an option the chosen machine cannot use -- the reason is shown on the
-  status line and you stay on the screen to fix it.
-
-```{figure} ../images/ui-preview-launcher-boot-priority.png
-:alt: The Boot Priority sub-page of the Storage tab
-:width: 75%
-
-The Boot Priority sub-page: an A1200 whose IDE master boots at priority 0, its
-slave with the Bootable box cleared (showing the -128 that stores), and one
-SCSI unit of a fitted A2091 carrying a disk of its own. A greyed **Info:**
-label heads a note on the valid priority range.
-```
-
-Saved files use the same schema as a hand-written `copperline.toml`
-(see [](configuration.md)), so the screen and the config file are
-interchangeable: configure a machine and save it, or load an existing config to
-tweak it. **Run** builds the machine in place, so the configuration screen and a
-direct `--config` launch produce an identical machine.
-
-(launcher-load)=
-### Loading a configuration
-
-Choose **Load...** to pick one of the last six files loaded or saved by
-the launcher, most recent first, or **Browse...** to open another file.
-Copperline keeps the list in `recent-configs.json` in its host-data
-directory. It hides missing files, so a configuration on a removable drive
-can reappear when you reconnect it, as long as it is still among the last
-six. With no recent files available and no floppy to keep, **Load...**
-goes straight to the file picker.
-
-```{figure} ../images/ui-preview-launcher-load-menu.png
-:alt: Load configuration dialog with three recent files, Keep current DF0 and Browse
-:width: 75%
-
-Tick **Keep current DF0** before picking a file to try the mounted disk
-on another machine.
-```
-
-**Keep current DF0** is available when DF0 holds a file-backed disk image
-and all paths in the playlist can be stored as UTF-8. It starts off
-unticked each time. Ticking it replaces the incoming DF0
-playlist with the current one, starting at the disk in the drive and
-keeping the swap order. It also clears a WHDLoad game in the loaded setup,
-just as naming a floppy on the command line does. The disk stays protected
-if either the current disk or the loaded configuration requests write
-protection. A configuration with a disabled, absent or physical DF0
-cannot take the image. Copperline reports the problem and leaves the
-running machine in place.
-
-**Run** boots the new machine. A file with `[emulation] auto_launch = true`
-boots as soon as you pick it. Loading leaves the file on disk unchanged.
-**Save** writes the edited setup, including any kept disk, back to that file.
-
-(create-image)=
-### Create Image
-
-*Storage -> Create Image...* makes new, empty disk images: **Floppy Disk**
-writes an ADF, **Hard Disk** writes an HDF. These pages write a file and
-nothing else; none of their settings belongs to the machine, so none of it
-is saved to a configuration file.
-
-**Save...** opens a file dialog, then writes the image. The status line
-reports progress and the finished size; the write runs in the background,
-so the window stays responsive while a large image is written.
-
-A hard disk image is saved as `.hdf` or `.img`, which hold the same bytes.
-The page does not write CHD, and refuses a name ending in `.chd`; make a
-CHD from the finished image with `chdman createhd`.
-
-#### Floppy Disk
-
-| Option | Effect |
-|---|---|
-| **Density** | `DD (880K)` or `HD (1.76M)`. Sets the image size: 901,120 or 1,802,240 bytes. Copperline's floppy drives read both densities in either container; an HD disk needs an HD-aware `trackdisk.device` in the guest (Kickstart 1.x has none). |
-| **Container** | `Standard ADF` writes the sectors in order. `Extended ADF` wraps them in the `UAE-1ADF` container, which stores one record per track. |
-| **Filesystem** | `Unformatted` leaves the image blank for the Amiga to format. `OFS` and `FFS` write a boot block, root block and bitmap. |
-| **DOSType** | The DOS type's options: `International` case folding, `Dir cache`, `Long names`. See **DOSType** below. |
-| **Volume name** | The name the volume mounts under. |
-| **Bootable** | Writes the boot code that loads `dos.library`, so the disk boots rather than only mounting. |
-
-#### Hard Disk
-
-| Option | Effect |
-|---|---|
-| **Size** | A whole number up to 9999, in the unit beside it. Click `MB`/`GB` to change the unit. The image is rounded up to the next whole cylinder. |
-| **Geometry** | `Auto` derives cylinders/surfaces/sectors from the size. `Custom` sets them by hand, and adds a **Configure** button that opens the geometry editor. |
-| **Partitioning** | `RDB` writes a Rigid Disk Block and one partition filling the drive. `None` writes no partition table. |
-| **Filesystem** | As for a floppy. With `RDB` the type is recorded in the partition entry; with `None` the volume starts at block 0. |
-| **DOSType** | As for a floppy. |
-| **Device name** | The device the partition mounts as, e.g. `DH0`. RDB only. |
-| **Volume name** | The name the volume mounts under. |
-| **Bootable** | Sets the partition's bootable flag. RDB only. |
-| **Boot priority** | The partition's `de_BootPri`, -128 to 127. Kickstart enters DF0: at 5, so 6 boots the hard disk ahead of a floppy. Applies while Bootable is ticked. |
-| **Read only** | Marks the finished file read-only on this computer. |
-| **Sparse image** | On by default: the file is created at full length with only its structure written, and the host fills the rest in as it is used. Clear it to write the whole file now, which takes as long as writing that many bytes. |
-
-An image larger than 2048 GB can be made only with `Partitioning: None`
-and `Filesystem: Unformatted`: every block number an RDB or an AmigaDOS
-volume uses is a 32-bit field.
-
-With **Sparse image** cleared, the volume the file is being written to is
-checked for room first, and the write is refused if there is not enough.
-
-```{figure} ../images/ui-preview-launcher-new-hard.png
-:alt: The Hard Disk page of the Create Image sub-page
-:width: 75%
-
-The Hard Disk page, set up for a 64 MB bootable FFS volume in an RDB with
-custom geometry.
-```
-
-#### Geometry editor
-
-Reached from **Configure** on the Hard Disk page once **Geometry** is set
-to `Custom`. The geometry set here decides the image's size; the Size box
-seeds it.
-
-| Option | Effect |
-|---|---|
-| **Cylinders**, **Surfaces**, **Sectors per track** | The drive's stated geometry. Surfaces x sectors is one cylinder; the RDB states the partition in cylinders, so these set the granularity a partition can start and end on. |
-| **Reserved blocks** | Blocks at the front of the partition the filesystem never allocates. Two -- the length of the boot block -- unless there is a reason to say otherwise. |
-| **Drive**, **Type**, **Revision** | What the drive answers when asked what it is. HDToolBox shows the first two as its *Drive* and *Type* columns. Each box holds as many characters as its RDB field: 8, 16 and 4. |
-
-**Apply** returns to the Hard Disk page. **Auto** puts every figure back to
-what the size implies, and the identity back to `Amiga` / the size /
-Copperline's version.
-
-```{figure} ../images/ui-preview-launcher-new-geometry.png
-:alt: The geometry editor of the Create Image sub-page
-:width: 75%
-
-The geometry editor, with the drive identity below the figures and a note
-of the size they come to.
-```
-
-#### DOSType
-
-The **Filesystem** row picks OFS or FFS; the **DOSType** row picks the
-options that filesystem carries. Between them they name one of the eight
-AmigaDOS types:
-
-| Ticked | Type |
-|---|---|
-| -- | `DOS0` (OFS), `DOS1` (FFS) |
-| International | `DOS2`, `DOS3` |
-| International + Dir cache | `DOS4`, `DOS5` |
-| International + Long names | `DOS6`, `DOS7` |
-
-`Dir cache` and `Long names` are two values of one field, so ticking one
-greys the other. Both are international, so `International` shows ticked
-and greyed alongside either.
-
-`Dir cache` needs Kickstart 3.0, `International` needs 2.0, and `Long
-names` needs a filesystem no Kickstart provides.
+Starting Copperline with no machine configured—or choosing
+**Machine Configuration...** from the menu—opens the interactive launcher for
+choosing machine profiles, memory, ROMs, storage, I/O ports, netplay, WHDLoad,
+and creating fresh ADF/HDF disk images. See
+[Machine configuration screen (Launcher)](launcher.md) and
+[Create Image workshop](launcher.md#create-image).
 
 ## Saving screenshots
 
@@ -1769,353 +1323,9 @@ Files. An installation can also carry its own machine: a
 `copperline.toml` in the same folder boots straight into that machine,
 skipping the configuration screen (see [](configuration.md)).
 
-(controller-ports)=
-## Controller ports
+## Controllers, mouse capture, calibration, and key mapping
 
-An Amiga has two game ports, and either accepts any controller. Copperline
-models that: each port carries a device -- `mouse`, `joystick`, `cd32` pad,
-`analogue` paddles, `lightpen`, or `none`, and port 1 additionally
-`gamepad-mouse` -- set with `[input] port1`/`port2` in the
-config (or `--port1`/`--port2`, or the launcher's *Input* tab). The default
-is the stock wiring, a mouse in port 1 and a joystick in port 2 (a CD32 pad
-on the CD32 profile). The runtime menu's **Port 1 Device** / **Port 2
-Device** items hot-plug a different device live, exactly like swapping the
-physical plug: the old device's lines release, and the port's quadrature
-counters hold.
-
-The host mouse drives the (lowest-numbered) port with a mouse plugged in
-and feeds its JOYxDAT counters. Click the display (or press `Cmd+G` on
-macOS or `Alt+G` on Linux/Windows) to capture the host mouse; the same
-shortcut releases it. The click that takes the capture is a window
-action and is not passed to the Amiga, so the first click that reaches
-the guest is the first one aimed at it -- otherwise a single click on a
-gadget arrives as two, close enough together to read as a double click.
-
-While an overlay panel is open, host cursor motion is not fed to the
-emulated mouse. In the [Debug workspace](../debugger/window.md) the
-inspectors own the keyboard and mouse until you click the display: that
-click hands input to the Amiga (capturing the mouse when a port has
-one), and `Cmd/Alt+G` or a click outside the display hands it back.
-Entering the Debug workspace while the mouse is captured borrows the
-cursor, and returning to Play hands the capture back, so a visit to the
-debugger does not leave the machine uncaptured -- which matters most in
-fullscreen, where there is no desktop to reach for. An explicit
-`Cmd/Alt+G` release settles it the other way: the capture stays off.
-
-Uncaptured, host cursor motion over the display still drives the
-emulated mouse, and `[input] mouse_sensitivity` scales it the same way
-it scales captured motion. Captured movement compensates for the picture's
-horizontal and vertical magnification in logical host pixels, including
-fullscreen, autocrop, and RTG placement. This keeps its speed steady when
-enlarging the picture or moving between monitors with different DPI settings.
-RTG uses the board's native pixel grid for this conversion. Fractional
-movement accumulates, allowing precise adjustments at large scales.
-The default sensitivity is a neutral multiplier; the guest's mouse speed and
-acceleration still affect its pointer. On Windows, X11, and Wayland, captured
-motion is unaccelerated, while uncaptured motion follows the host desktop
-cursor, so host acceleration can make them feel different. On macOS, both
-follow the system's accelerated pointer motion.
-
-The JOYxDAT counters are eight bits wide, and the guest works out how far
-the mouse moved from the difference between two reads, normally once a
-frame; 128 counts or more between reads wraps around and reads as motion
-the other way. A real Amiga mouse never turns its encoders that fast, but
-a modern high-resolution host mouse can (Linux/X11 reports raw device
-counts), so host motion reaches the counters at most 63 counts per axis
-per emulated frame -- over 3000 counts a second. Faster than that, one
-more frame's worth is carried and the rest is dropped, so the pointer
-stops when your hand does. If the pointer feels too fast or tops out,
-lower or raise `[input] mouse_sensitivity`. Scripted `--mouse-after`
-motion is applied exactly as given.
-
-`[input] mouse_capture` (`--mouse-capture`, the launcher's *Input* tab)
-changes when the grab is taken: `auto` grabs whenever the window has the
-focus and on entering fullscreen, so no host cursor is ever loose over
-the display, and `manual` grabs only on the shortcut, leaving display
-clicks to go straight to the Amiga. The default, `click`, waits for a
-click on the display, except in fullscreen when nothing sits below the display
-(status bar hidden and no keyboard or synth panel strip open), where the
-display is all there is to click and it grabs as `auto` does. See
-[Mouse capture](configuration.md#mouse-capture).
-
-Enable *Middle to release* on the launcher's *Input* tab, or set
-`[input] middle_click_release = true`, to release capture with the middle
-mouse button. It defaults to off, so middle click reaches the guest.
-When enabled, the click that releases capture is consumed.
-
-A USB or Bluetooth gamepad drives the emulated digital joystick on its
-assigned port. Directions go through JOYxDAT, fire through /FIRx, and a second
-button through POTxY/POTGOR. A `cd32` device speaks the CD32 serial button
-protocol instead, including the red/blue/green/yellow and transport
-buttons, on either port. An `analogue` device presents pot resistances on
-the POTxX/POTxY pins; no live host device maps to it yet -- drive it with
-`--pot-after` scripting or the control protocol's `input.analogue`.
-
-A `lightpen` device (alias `lightgun`) follows the host pointer over the
-display: wherever the pointer is, the pen's photodetector is held against
-that pixel, and Agnus latches the beam position as it sweeps past (readable
-through `VPOSR`/`VHPOSR` while the guest sets `BPLCON0` `LPEN`). A left
-click over the display presses the pen's tip switch -- a light gun's
-trigger -- which the pen puts on the port's third-button line (`POTxX`),
-since pin 6 is the pulse line itself. Leave the mouse uncaptured: a
-captured pointer has no position to follow. The pen only reaches Agnus from
-the port the board wires to its `LP` input, port 1 on the A1000 and port 2
-on every later Amiga; a pen in the other port is logged at start-up. See
-[Port devices](configuration.md#port-devices) for the headless and
-control-protocol forms.
-
-Ports 3 and 4 are the sockets of the parallel-port **multitap**, also
-called the four-player joystick adapter. Set **I/O Ports -> Parallel Port ->
-Device** to **Multitap (4 joysticks)** in the launcher, or use
-`--parallel multitap` (the `joystick-adapter` name also works). Three- and
-four-player software reads these sockets as two extra joysticks.
-
-For four local USB/Bluetooth controllers, select **Joystick** for both
-native ports and use **gamepad** input mode:
-
-```sh
-copperline --parallel multitap --port1 joystick --port2 joystick --joystick gamepad
-```
-
-Controllers fill the configured joystick ports in port order. Each has its
-own state and calibration; unplugging one releases its controls without
-moving the other controllers between players. The next controller connected
-fills the vacant slot. The first controller also operates Copperline's menu.
-To calibrate another controller, connect it alone while running calibration.
-
-The cursor-key and numeric-keypad mappings fill remaining player slots.
-Two physical controllers plus the two keyboard mappings can
-therefore drive all four players. **Keyboard** input mode reserves the first
-joystick port for cursor keys, with up to three physical controllers filling
-the rest. With no pads, cursor keys and numpad retain their usual two-player
-assignment. Bindings remain editable through **Input Mapping...**.
-
-Scripted `--joy-after ... 3`/`4` and the control protocol's `input.joy` address
-the adapter sockets directly. The [libretro core](libretro.md) also exposes
-both sockets, and [Netplay](netplay.md) can give each socket to a player on
-another computer.
-
-A `gamepad-mouse` device is a mouse a gamepad moves as well as the host's
-own; the machine still sees one mouse. The d-pad moves the pointer,
-gathering speed while a direction is held, and the left stick moves it
-proportionally where the pad has one. Fire is the left button, the second
-button the right, and `mouse_sensitivity` scales both hands alike. It is
-offered on port 1 only. While it is chosen the pad drives no joystick
-port -- whichever port it would have driven falls to the keyboard until
-the device is changed back.
-
-Copperline can also emulate the joystick from the host keyboard. There are
-two explicit input modes, and the active one is always shown by the gamepad
-/ keyboard icon in the status bar (next to the volume control), so a "my
-keys aren't working" surprise can be spotted and fixed at a glance:
-
-- **gamepad** (the default): use only a recognized or
-  [calibrated](#gamepad-calibration) gamepad; every keyboard key passes
-  through to the Amiga. With no pad connected there is no joystick input.
-  This is the no-surprise mode for interactive AmigaOS setup.
-- **keyboard**: use the keyboard-joystick mapping so the joystick port
-  works without a controller.
-
-With joysticks (or pads) in both ports, two connected gamepads drive one
-each in **gamepad** mode. With one gamepad, cursor keys drive the other port;
-with none, the numeric keypad substitutes for the gamepad so two players
-can share one keyboard. **Keyboard** mode keeps cursor keys on the first
-joystick port even when multiple gamepads are connected.
-
-With mice in both ports, the host mouse drives the lower-numbered one and
-the cursor-key mapping drives the second as an emulated mouse (in
-`keyboard` mode; in `gamepad` mode the second mouse is undriven and the
-keyboard passes through). The same applies whenever the keyboard-routed
-port carries a mouse: the mapping's keys become the pointer.
-
-Click the status-bar icon to flip between them; the menu's **Joystick Input**
-item and `Cmd+J` on macOS / `Alt+J` on Linux and Windows do the same. Set the
-starting mode with `[input] joystick` in the config (or `--joystick MODE`, or
-the launcher's *Input* tab).
-
-The primary keyboard mapping is FS-UAE-compatible: cursor keys for
-directions, and Right Ctrl, Right Alt or Left Ctrl for fire, with Left
-Alt as the second button (the left-hand fire keys pair naturally with the
-right-hand arrows, and compact keyboards often lack the right-side
-modifiers). For CD32 pad buttons, `C` is red/fire, `X` is blue, `D` is
-green, `S` is yellow, Return is play/pause, `Z` is rewind, and `A` is
-forward. On a mouse port the same keys drive the pointer: cursor keys
-move it, the fire keys are the left button, `X` or Left Alt the right,
-and `D` the middle. The second (numpad) mapping is
-`8`/`2`/`4`/`6` for directions, `0` for fire, `.` for the second button,
-and numpad Enter for play. While a mapping drives a port, the keys for
-the controls that port's device has are not sent to the Amiga keyboard.
-A key for a control the device lacks still types: on a plain joystick
-`D`, `S`, Return, `Z`, `A` and numpad Enter (the CD32 pad's extra
-buttons) reach the Amiga keyboard, so Return answers a typed prompt
-such as a manual-protection word, and on a mouse port only `D` is held
-back, as the middle button.
-
-Those are the defaults; every binding is editable from the menu's **Input
-Mapping...** item (see [](#input-mapping)). A held fire button can also be
-turned into a pulse train with the **Autofire** item or `[input]
-autofire_hz`.
-
-(gamepad-calibration)=
-## Gamepad calibration
-
-Most pads work with no setup at all: a controller found in the bundled
-SDL_GameControllerDB (or identified by the platform driver) uses a fixed
-standard layout. The d-pad and left stick drive the directions; the south
-face button (A / Cross) is fire / CD32 red, east (B / Circle) is blue,
-west (X / Square) is green, north (Y / Triangle) is yellow, Start is
-play/pause, and the left and right shoulders or triggers are reverse and
-forward. Select/Back and the guide button -- which no emulated control
-uses -- open the pop-up menu, and Select *held* quits (both below).
-Personal SDL mapping strings in the standard `SDL_GAMECONTROLLERCONFIG`
-environment variable are honoured too.
-
-On macOS, the standard Sony DualSense uses this layout over USB and
-Bluetooth, including when it switches to enhanced Bluetooth reports.
-With **Gamepad** input and **Joystick** on port 2, hold Cross to fire
-while steering with the D-pad or left stick.
-
-Calibration is the per-pad override, and the only path for controllers
-the database does not cover: push each control when prompted. This
-records raw axis/button codes and directions, which makes any pad work
-regardless of database coverage -- including pads with broken database
-entries -- and handles inverted or odd axis layouts automatically. A
-saved calibration always wins over the database for its pad.
-
-```{figure} ../images/ui-preview-calibration.png
-:alt: The gamepad calibration window
-:width: 75%
-
-The calibration window mid-flow. Skip covers pads without the CD32 extras.
-```
-
-Run it either from the menu ("Calibrate Gamepad...") -- which ends with a
-live test of the finished bindings and a Save button that makes them live
-immediately -- or from the terminal with `copperline --calibrate-gamepad`.
-The steps are the four directions, fire (CD32 red), button 2 (CD32 blue),
-the CD32 green/yellow/play/reverse/forward buttons, an **Open menu**
-button, a **Quit Copperline** hotkey, and finally the four directions
-again as **alternates**. Push a control to bind it. To skip a step the pad
-has no control for, press **Skip** or hold any control for 0.7 seconds
-(in the terminal flow, wait five seconds); every step after fire can be
-skipped, but the four directions and fire cannot.
-
-The alternates are for a pad with both a stick and a d-pad: bind the
-stick to the first four steps and the d-pad to the alternates (or the
-other way round) and either steers, as on the standard layout. Each
-alternate simply ORs with its primary, so a pad with one set of
-directions skips them and loses nothing. When a direction pair is bound
-to the two ends of one stick axis, the stick's deflection is known too,
-and a [`gamepad-mouse`](#controller-ports) device on that pad moves the
-pointer at a speed that follows the stick rather than at the d-pad's
-fixed pace.
-
-The Quit hotkey is a host-side control: it never reaches the emulated
-machine, so any spare pad button (Select, Start, a shoulder button) can
-carry it without affecting the game. To guard against accidental presses
-it must be *held* for about a second and a half -- an on-screen countdown
-shows the hold in progress, and releasing early cancels it. It works
-whenever the pad is connected -- even while the keyboard or another
-device drives the joystick ports, and while the machine is paused or
-powered off. On the default database layout Select/Back carries it: a
-tap opens the menu and keeping it held quits, with the countdown drawn
-over the menu; let go early and the menu simply stays open, where
-**Quit** is the last row. A calibrated pad's Menu button works the same
-way unless a separate Quit control was bound, which then takes the hold
-to itself. Skip both steps to leave quitting to the menu row and the
-keyboard shortcut.
-
-The Menu button is the other host-side control: a press opens the pop-up
-menu, or closes whatever is up instead -- the menu, an overlay panel, or
-the Debug workspace's front inspector. From the menu the pad walks
-whatever is up, as described under
-[Keyboard and controller navigation](#keyboard-and-controller-navigation)
-above. While the menu or a panel is open the pad stops driving the
-emulated port, just as the keyboard does. On the default database layout
-Select/Back and the guide button carry it; a calibration can put it
-anywhere (or skip it). Held, it doubles as the Quit hotkey, as above --
-except the default layout's guide button, which only opens the menu:
-holding it is often the controller's or the platform's own gesture.
-
-Once every step is captured, pushing a control tests its binding and
-holding one hands the panel's Save and Cancel buttons to the pad, so a
-calibration can be finished without the mouse.
-
-Calibrations are saved per controller UUID in
-`~/Documents/Copperline/gamepads.toml`
-(`%USERPROFILE%\Documents\Copperline\` on Windows, or beside the
-executable in [portable mode](#where-files-go)). A calibration recorded by
-a Copperline version that predates the bundled controller database can
-resolve a stick direction reversed on a database-covered pad; the log
-suggests recalibrating when it loads such a file, and recalibrating
-once fixes it.
-
-(input-mapping)=
-## Input mapping
-
-The keyboard also stands in for a controller, on two independent mappings so
-one keyboard can drive a two-player setup (see [](#controller-ports)), and
-any host key can be moved to another Amiga key. The menu's **Input
-Mapping...** item edits all three.
-
-```{figure} ../images/ui-preview-input-mapping.png
-:alt: The input mapping window
-:width: 75%
-
-Editing the first keyboard mapping, with the Fire row armed for capture.
-```
-
-Pick the mapping with the **Controller 1** / **Controller 2** tabs, then
-**Set** on a row and press the key to bind (Escape cancels that row without
-closing the panel). **Clear** unbinds a control entirely, **Defaults**
-restores the built-in layouts, and **Save** writes the map and applies it to
-the running machine, letting go of any key held at that moment. Closing the
-panel without saving discards the edits.
-
-On Linux the panel reads your keyboard layout when it opens. The binding
-column and the confirmation after **Set** show the host key. For example,
-pressing **A** on a French AZERTY keyboard shows **A**, even though
-`keymap.toml` calls that position `KeyQ`. The left column on **Amiga Keys**
-shows the AmigaOS default layout when available. Unsupported symbols keep
-their physical names. For AZERTY typing in Workbench, select the French
-keyboard in **Prefs -> Input** on the Amiga, then reopen the panel.
-On macOS and Windows the panel opens with US key names and shows a key's
-local name once you press it after **Set**.
-
-A control may hold several keys, and they OR together: fire ships bound to
-Right Ctrl, Right Alt, Left Ctrl and `C`, so compact keyboards without the
-right-hand modifiers still work, and releasing one alias while another is
-held keeps the button down. Binding a key removes it from wherever it was
-before -- including from the other mapping -- so the two controllers can
-never end up fighting over one key.
-
-The **Amiga Keys** tab lists the Amiga keyboard, a page at a time (the
-arrows beside the page number turn them), with the host keys that type each
-key. A host key types the Amiga key in its own place on the keyboard, so
-remapping it in the host's keymap (`xmodmap`, an XKB option) changes
-nothing here; this tab is where to do it. **Set** on a row and press a host
-key, and that key types the row's Amiga key from then on: **Set** on *Ctrl*
-then Caps Lock makes Caps Lock a second Ctrl, and **Set** on *Caps Lock*
-then Left Ctrl completes the swap. **Reset** puts a row back the way it
-ships, returning every host key moved onto or off it to its own place, and
-**Defaults** on this tab undoes every move. The first page holds the
-qualifiers and the keys a PC or Mac keyboard places differently, Help
-among them; later pages hold the main keys and the keypad.
-
-```{figure} ../images/ui-preview-input-mapping-keys.png
-:alt: The Amiga Keys tab of the input mapping window
-:width: 75%
-
-The Amiga Keys tab with Caps Lock moved onto Ctrl, and the Ctrl row armed
-for another key.
-```
-
-**Defaults** restores only the tab it is pressed on: a controller tab
-restores both controller layouts, the Amiga Keys tab the keyboard. On macOS
-the Caps Lock key cannot be captured, because the system reports it only as
-a lock state; see [Remapping Amiga keys](configuration.md#remapping-amiga-keys)
-for that, and for writing the `[keyboard]` table by hand.
-
-Saved maps live next to the gamepad calibrations, in
-`~/Documents/Copperline/keymap.toml` (same per-platform locations as above).
-Deleting the file restores the defaults.
+Game-port devices (`mouse`, `joystick`, `cd32`, `analogue`, `lightpen`,
+`gamepad-mouse`), four-player multitap setup, mouse capture and sensitivity,
+keyboard joystick mode, gamepad calibration, and host key remapping
+(`keymap.toml`) are covered in [Input, controllers, and key mapping](input.md).

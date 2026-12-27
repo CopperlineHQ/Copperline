@@ -32,54 +32,66 @@ project:
   github: https://github.com/CopperlineHQ/Copperline
   toc:
     - file: index.md
-    - title: User guide
+    - title: Start here
       children:
         - file: guide/getting-started.md
-        - file: guide/configuration.md
-        - file: guide/troubleshooting.md
-        - file: changelog.md
         - file: guide/ui.md
+        - file: guide/launcher.md
+        - file: guide/input.md
+        - file: guide/troubleshooting.md
+    - title: Playing software & netplay
+      children:
         - file: guide/whdload.md
-        - file: guide/run.md
+        - file: guide/netplay.md
+        - file: guide/browser.md
+        - file: guide/libretro.md
+    - title: Configuration & hardware
+      children:
+        - file: guide/configuration.md
+        - file: guide/display.md
+        - file: guide/networking.md
+        - file: guide/expansion.md
+        - file: guide/toaster.md
+    - title: Real hardware & MIDI
+      children:
         - file: guide/fluxbridge.md
         - file: guide/host-disks.md
         - file: guide/host-cd.md
         - file: guide/mt32.md
         - file: guide/coppersynth.md
         - file: guide/modem.md
-        - file: guide/import-uae.md
-        - file: guide/winuae-state.md
-        - file: guide/netplay.md
+    - title: Development & automation
+      children:
+        - file: guide/run.md
         - file: guide/headless.md
         - file: guide/terminal.md
         - file: guide/moonlight.md
-        - file: guide/browser.md
-        - file: guide/libretro.md
         - file: guide/publishing.md
-    - title: Extending
+        - file: guide/import-uae.md
+        - file: guide/winuae-state.md
+    - title: Debugging
+      children:
+        - file: debugger/overview.md
+        - file: debugger/workflows.md
+        - file: debugger/window.md
+        - file: debugger/console.md
+        - file: debugger/vscode.md
+        - file: debugger/vscode-bartman.md
+        - file: debugger/dap.md
+        - file: debugger/gdb.md
+        - file: debugger/profiling.md
+        - file: debugger/reverse.md
+        - file: debugger/waveform.md
+        - file: debugger/control.md
+        - file: debugger/headless.md
+        - file: debugger/diverge.md
+        - file: debugger/disk-fault.md
+    - title: Extending & reference
       children:
         - file: zorro.md
-    - title: Reference
-      children:
         - file: reference/custom-registers/index.md
         - pattern: reference/custom-registers/*.md
           hidden: true
-    - title: Debugging
-      children:
-        - file: debugger/window.md
-        - file: debugger/console.md
-        - file: debugger/headless.md
-        - file: debugger/reverse.md
-        - file: debugger/waveform.md
-        - file: debugger/profiling.md
-        - file: debugger/vscode.md
-        - file: debugger/vscode-bartman.md
-        - file: debugger/gdb.md
-        - file: debugger/dap.md
-        - file: debugger/diverge.md
-        - file: debugger/control.md
-        - file: debugger/disk-fault.md
-        - file: debugger/workflows.md
     - title: Internals
       children:
         - file: internals/architecture.md
@@ -90,6 +102,7 @@ project:
         - file: internals/cpu.md
         - file: internals/jit-performance.md
         - file: internals/peripherals.md
+        - file: internals/zorro.md
         - file: internals/toccata.md
         - file: internals/mhi.md
         - file: internals/copperhf.md
@@ -98,6 +111,7 @@ project:
         - file: internals/graffity.md
         - file: internals/netplay.md
         - file: internals/savestate.md
+        - file: internals/testing.md
         - file: internals/reference-docs.md
         - file: internals/a500-bitplane-pointer-collision-2026-10-20.md
           hidden: true
@@ -127,6 +141,7 @@ project:
           hidden: true
         - file: internals/m68000-divider-review-2026-10-15.md
           hidden: true
+    - file: changelog.md
   exports:
     - format: pdf
       template: lapreprint-typst
@@ -134,42 +149,48 @@ project:
       articles:
         - index.md
         - guide/getting-started.md
-        - guide/configuration.md
-        - guide/troubleshooting.md
-        - changelog.md
         - guide/ui.md
+        - guide/launcher.md
+        - guide/input.md
+        - guide/troubleshooting.md
         - guide/whdload.md
-        - guide/run.md
+        - guide/netplay.md
+        - guide/browser.md
+        - guide/libretro.md
+        - guide/configuration.md
+        - guide/display.md
+        - guide/networking.md
+        - guide/expansion.md
+        - guide/toaster.md
         - guide/fluxbridge.md
         - guide/host-disks.md
         - guide/host-cd.md
         - guide/mt32.md
         - guide/coppersynth.md
         - guide/modem.md
-        - guide/import-uae.md
-        - guide/winuae-state.md
-        - guide/netplay.md
+        - guide/run.md
         - guide/headless.md
         - guide/terminal.md
         - guide/moonlight.md
-        - guide/browser.md
-        - guide/libretro.md
         - guide/publishing.md
-        - zorro.md
+        - guide/import-uae.md
+        - guide/winuae-state.md
+        - debugger/overview.md
+        - debugger/workflows.md
         - debugger/window.md
         - debugger/console.md
-        - debugger/headless.md
-        - debugger/reverse.md
-        - debugger/waveform.md
-        - debugger/profiling.md
         - debugger/vscode.md
         - debugger/vscode-bartman.md
-        - debugger/gdb.md
         - debugger/dap.md
-        - debugger/diverge.md
+        - debugger/gdb.md
+        - debugger/profiling.md
+        - debugger/reverse.md
+        - debugger/waveform.md
         - debugger/control.md
+        - debugger/headless.md
+        - debugger/diverge.md
         - debugger/disk-fault.md
-        - debugger/workflows.md
+        - zorro.md
         - internals/architecture.md
         - internals/timing.md
         - internals/chipset.md
@@ -178,6 +199,7 @@ project:
         - internals/cpu.md
         - internals/jit-performance.md
         - internals/peripherals.md
+        - internals/zorro.md
         - internals/toccata.md
         - internals/mhi.md
         - internals/copperhf.md
@@ -186,27 +208,15 @@ project:
         - internals/graffity.md
         - internals/netplay.md
         - internals/savestate.md
+        - internals/testing.md
         - internals/reference-docs.md
-        - internals/a500-bitplane-pointer-collision-2026-10-20.md
-        - internals/a500-bzero-bus-validation-2026-10-16.md
-        - internals/a500-cia-output-readback-2026-10-19.md
-        - internals/a500-cia-serial-buffer-2026-10-19.md
-        - internals/a500-cia-serial-flag-2026-10-19.md
-        - internals/a500-copper-blitter-followup-2026-10-17.md
-        - internals/a500-copper-refresh-2026-10-19.md
-        - internals/a500-cpu-software-irq-2026-10-19.md
-        - internals/a500-irq-focus-2026-10-15.md
-        - internals/a500-line-bzero-2026-10-15.md
-        - internals/a500-line-c-input-2026-10-15.md
-        - internals/a500-native-blit-request-2026-10-20.md
-        - internals/a500-timing-measurements-2026-10-14.md
-        - internals/m68000-divider-review-2026-10-15.md
+        - changelog.md
 site:
   template: book-theme
-  # Generated from Cargo.toml and Git by tools/prepare-docs.py. The footer
-  # remains visible after the site-wide banner has been dismissed.
+  # Generated from Cargo.toml and Git by tools/prepare-docs.py.
+  # Shown in the persistent sidebar footer on HTML pages and on the opening
+  # page (index.md) for both HTML and PDF.
   parts:
-    banner: _version.md
     toc_footer: _version.md
     # Older book-theme versions (including MyST 1.10/1.12) use the earlier name for this part.
     primary_sidebar_footer: _version.md

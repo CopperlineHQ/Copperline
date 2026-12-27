@@ -64,21 +64,20 @@ A policy is a named, ordered list of rules:
 }
 ```
 
-Several policies may be active on one target at once (up to 16 policies per
-target, and up to 64 rules per policy); they are
-evaluated in installation order, and within a policy, rules are
-evaluated in list order. For a given request, the first matching rule
-whose `probability` test passes applies its action and stops
-evaluation, unless it sets `"continue": true` (rule fields below), in
-which case later rules may also match and apply on top of it. A write's
-fate, once decided, wins over anything a later continuing rule tries to
-do to the data: `"drop"` is final -- a later `"corrupt"`/`"tear"` cannot
-make a dropped write land anyway, and a later `"drop"` discards whatever
-an earlier `"reorder"` already queued -- and `"reorder"` defers the
-decision -- a later `"corrupt"` mutates the queued copy in place rather
-than also landing an independent write, and a later `"error"` removes
-the queued copy before failing, since a write the guest sees fail never
-left anything in a real drive's cache for a later flush to resurrect.
+### Rule evaluation and precedence
+
+Up to 16 policies may be active per target (up to 64 rules per policy),
+evaluated in installation order and list order:
+
+1. **First-match stops by default:** The first matching rule whose
+   `probability` roll passes applies its action and ends evaluation unless
+   `"continue": true` is set.
+2. **`"drop"` is final:** Once a write is dropped, later continuing rules
+   (`"corrupt"`, `"tear"`) cannot make it land; a later `"drop"` discards any
+   write queued by an earlier `"reorder"`.
+3. **`"reorder"` defers commit:** A later `"corrupt"` mutates the queued copy
+   in place rather than writing separately; a later `"error"` removes the
+   queued copy before failing the request.
 
 Rule fields (all but `action` optional):
 
@@ -161,6 +160,26 @@ While a floppy has queued writes, the status bar refuses to lock it.
 Clear the policy first so its `on_clear` setting takes effect.
 
 ## Control-protocol methods
+
+### Quick `copperline-ctl` example
+
+Inject a deterministic 5% write-drop fault on IDE master after the first 20
+writes, inspect hit statistics, then clear the policy:
+
+```sh
+copperline-ctl --info /tmp/ccp.json disk.fault.set '{
+  "target": {"kind": "ide", "unit": 0},
+  "id": "ide-drop-test",
+  "seed": 42,
+  "policy": {
+    "rules": [
+      {"op": "write", "after": {"writes": 20}, "probability": 0.05, "action": "drop"}
+    ]
+  }
+}'
+copperline-ctl --info /tmp/ccp.json disk.fault.stats '{"target": {"kind": "ide", "unit": 0}}'
+copperline-ctl --info /tmp/ccp.json disk.fault.clear '{"target": {"kind": "ide", "unit": 0}, "id": "ide-drop-test"}'
+```
 
 - `disk.fault.set {"target": {...}, "policy": {...}, "seed": N, "id": "..."}`:
   install a policy, returning its id (auto-assigned if omitted). With

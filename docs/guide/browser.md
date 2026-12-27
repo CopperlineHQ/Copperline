@@ -50,6 +50,19 @@ The web version runs at [copperline.dev/try](https://copperline.dev/try/):
   - **Deinterlacing:** Motion-adaptive field merging for interlaced display modes.
   - **Phosphor persistence:** Simulates CRT phosphor decay trails.
 
+### URL query parameters
+
+| Parameter | Values | Effect |
+|---|---|---|
+| `machine` | `A500`, `A1200` | Initial machine profile |
+| `video` | `PAL`, `NTSC` | Video standard |
+| `kick` | Same-origin URL | Load a 256/512 KiB Kickstart ROM |
+| `df0`, `df1` | Same-origin URL | Mount floppy image(s) in `DF0:` / `DF1:` |
+| `fdspeed` | `100`, `200`, `400`, `800`, `0`/`turbo` | Floppy speed multiplier |
+| `joy` | `off`, `keys`, `cd32`, `touch` | Joystick emulation mode |
+
+URL parameters override defaults in [`copperline.json`](#browser-page-config).
+
 ### Input methods
 
 - **Mouse:** Click the canvas to engage browser Pointer Lock for relative mouse tracking.
@@ -131,7 +144,7 @@ The browser implementation consists of the following components:
   the web player kit's shell (`www/kit-player.js`).
 
 To ship one title as a single self-contained page instead of hosting this
-bundle, see the [web player kit](#web-player-kit).
+bundle, see the [web player kit](publishing.md#web-player-kit).
 
 (building-the-web-bundle)=
 ## Building the WebAssembly package locally
@@ -419,18 +432,6 @@ preset the URL box and the raw checkbox.
 (benchmarking-the-core-as-wasm)=
 ## Headless WebAssembly benchmarking
 
-From the repository root, build the frontend-free WASI benchmark:
-
-```sh
-rustup target add wasm32-wasip1
-cargo build --release --locked --target wasm32-wasip1 \
-  --no-default-features --features bench-bin --bin copperline-bench
-wasmtime run --dir . target/wasm32-wasip1/release/copperline-bench.wasm \
-  --config test.toml --seconds 30
-```
-
-Keep the config and its media under the directory exposed by `--dir`.
-`copperline-bench` has its own small parser, separate from the desktop
-binary's: `--config PATH`, `--rom PATH`, `--ext PATH`, `--df0 PATH` and
-`--seconds N` (default 30). Add `--render` to include framebuffer rendering
-and post-processing.
+For building and running the frontend-free `wasm32-wasip1` `copperline-bench`
+benchmark under `wasmtime`, see
+[Testing and diagnostics](../internals/testing.md#frontend-and-netplay-smoke-checks).

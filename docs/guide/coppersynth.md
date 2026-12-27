@@ -72,6 +72,9 @@ Many Amiga games with MIDI support target the Roland MT-32. With
 - A GM System On or GS reset message switches translation back off.
 - `"on"` translates from the first byte; `"off"` never translates.
 
+For exact Roland LA-synthesis sound using original MT-32 ROM images instead of
+General MIDI translation, see [Roland MT-32](mt32.md).
+
 ## Virtual front panel
 
 ![The Coppersynth front panel](../images/ui-preview-csynth-panel-strip.png)
@@ -140,10 +143,5 @@ Coppersynth into `FILE`, for replaying a session's MIDI stream offline.
 
 ## Building without Coppersynth
 
-To exclude Coppersynth when compiling from source, leave out the
-`coppersynth` feature (see [Cargo features](getting-started.md#cargo-features)):
-
-```sh
-cargo build --release --no-default-features \
-  --features "midi,frontend,wasm-boards,control,ctl-bin,converter-bin,import-uae-bin,net-nat,net-bridge,fluxbridge,mt32,cpu-jit,profile-stats,game-library,update-check,mhi,cd-mp3,cd32-fmv,gdb,dap,netplay-internet,host-serial"
-```
+To exclude Coppersynth when compiling from source, omit the `coppersynth`
+Cargo feature (see [Cargo features](getting-started.md#cargo-features)).

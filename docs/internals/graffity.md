@@ -1,4 +1,4 @@
-# Graffity [Zorro II]/[Zorro III] model
+# Graffity Zorro II and Zorro III model
 
 Ateo Concepts' Graffity boards reuse the same CL-GD5428 core as
 [Picasso II+](picasso2) (`CirrusGd5426::new_gd5428`), so their register,

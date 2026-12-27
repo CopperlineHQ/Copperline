@@ -739,7 +739,7 @@ an absolute emulated time; an absent or past time applies the input now.
 - `input.mouse_to {"x": ..., "y": ..., "port": 1|2, "tolerance": ..., "max_frames": ...}`: Steer the pointer to screen pixel coordinates (those of `capture.screenshot`, the unframed rendered field; the CLI's `--mouse-to-after` takes `--screenshot-after` pixels instead) by feeding mouse motion until sprite 0 lands within `tolerance` pixels (default 2, at most 64). Each correction waits for the guest to draw its answer -- software samples the mouse counters at vertical blank, so a correction takes about two fields -- and the machine runs for up to `max_frames` displayed fields (default 60, at most 600) to get there, so the call is refused while a resume is pending, and it fails if the pointer does not converge.
 - `input.joy {"up": ..., "down": ..., "left": ..., "right": ..., "red": ..., "blue": ..., "green": ..., "yellow": ..., "play": ..., "rwd": ..., "ffw": ..., "port": 1|2|3|4, "at_seconds": ...}`: Set the joystick / CD32 pad state on `port` (default 2): each control listed as `true` is held, the rest are released, and the state lasts until the next `input.joy`. Ports 3 and 4 are the parallel-port four-player adapter's sockets (driving one fits the adapter); on a light pen `red` is the tip switch / trigger.
 - `input.analogue {"x": ..., "y": ..., "port": 1|2, "at_seconds": ...}`: Set analogue paddle/pot position (0-255 per axis) on `port` (default 2).
-- `input.pen {"x": ..., "y": ..., "at_seconds": ...}`: Hold the light pen over pixel (x, y) of `capture.screenshot` (the `input.mouse_to` coordinates); omit or negate to lift it off the glass. `--record-input` writes the move as a `pen-after` line in `--screenshot-after` pixels, framed by the machine's `[video] overscan` and TV centre.
+- `input.pen {"x": ..., "y": ..., "at_seconds": ...}`: Hold the light pen over pixel (x, y) of `capture.screenshot` (the `input.mouse_to` coordinates); omit or negate to lift it off the glass. `--record-input` writes the move as a `pen-after` line in `--screenshot-after` pixels, framed by the machine's `[display] overscan` and TV centre.
 - `input.set_port {"port": 1|2|3|4, "device": "mouse"|"gamepad-mouse"|"joystick"|"cd32"|"analogue"|"lightpen"|"none"}`: Change port device (`gamepad-mouse` fits port 1 only; ports 3 and 4 take `joystick` or `none`).
 - `input.get_ports`: Query active controller port device assignments (`port1`-`port4`, `parallel_adapter`, and the light pen's `port`, whether it is `wired` to Agnus LP, and its position).
 
@@ -785,7 +785,7 @@ pretty-printed JSON with the same fields.
   Write a PNG from the side-effect-free display renderer and return its
   `path`, `width` and `height`. Optional overlays outline recorded blitter
   destinations (`blits`), heat pixels by repeated D-channel and other
-  chip-memory writes from a full Phase 2 trace, falling back to the captured
+  chip-memory writes from a full chip-bus slot trace, falling back to the captured
   D stream without one (`overdraw`), and colour the final Denise/Lisa output
   by playfield 1, playfield 2, sprite number, background, or outside-DIW
   provenance (`sources`). They work in headless sessions, and the MCP bridge

@@ -1,4 +1,4 @@
-# Audio sink service (`src/audio/`)
+# Audio sink service
 
 `src/audio/mod.rs` defines the host-facing sinks (`AudioSink`, `NullSink`,
 `CpalSink`, and `WavSink`). `src/audio/mux.rs` defines `AudioMux`, which

@@ -229,20 +229,20 @@ or the address that refused) appears beside the tab's controls. Bytes in
 ROM, the overlay ROM, and device windows are drawn grey and cannot be
 selected; the message names the address.
 
-Edits are plain CPU-visible RAM writes with the semantics of the console's
-`POKE` and the control protocol's `mem.write`: the data changes, no bus
-cycles are charged, no interrupt or DMA state moves, and the Break tab's
-memory watchpoints are rebaselined so the edit itself does not stop the
-machine. As with `mem.write`, a write is not part of the reverse-execution
-journal, so replaying backward across it can diverge.
+```{warning}
+Edits are plain CPU-visible RAM writes (like console `POKE` and control
+protocol `mem.write`): no bus cycles are charged and watchpoints rebaseline,
+**but manual edits are not recorded in the reverse-execution journal**, so
+stepping backward across an edit can diverge.
+```
 
 ### IO Map
 
 Interactive map of the custom chipset registers (`$DFF000`-`$DFF1FE`) with
 their current values. Selecting a register decodes its individual bitfields
 (e.g. `DMACON`, `INTENA`, `BPLCON0`, `ADKCON`) and shows its access direction,
-chipset availability, and a summary from the checked-in
-[custom-register Markdown catalogue](../reference/custom-registers/index.md).
+chipset availability, and a summary from the
+[custom-register reference](../reference/custom-registers/index.md).
 The console, control protocol, DAP Chipset scope, and VS Code Custom Registers
 tree consume the same generated table.
 
@@ -370,15 +370,9 @@ hardware itself is stuck, and says so on the display.
 (frame-analyzer-pane)=
 ## Frame Analyzer
 
-Select **Frame Analyzer** in the Debug workspace to inspect chip-bus slot allocations
-and memory access patterns.
-
-```{figure} ../images/ui-preview-analyzer-egui.png
-:alt: The Frame Analyzer
-:width: 90%
-
-Frame Analyzer: chip-bus ownership and per-slot inspection.
-```
+Select **Frame Analyzer** in the Debug workspace (shown in the workspace
+screenshot above) to inspect chip-bus slot allocations and memory access
+patterns.
 
 While no text field has focus, `F` captures a frame, `R` runs or pauses, and
 `M` switches between the Beam and Memory tabs. Each tab's own keys are listed
@@ -401,8 +395,8 @@ follow. The line-end slot shows the RGA strobe that classifies the line it
 leads into: equalization (STREQU), vertical blank (STRVBL) or normal
 horizontal timing (STRHOR). A long NTSC line carries STRLONG in the second
 cycle, its slot 1. The other refresh slots show NULL. An NTSC frame is traced
-228 colour clocks wide so the `$E3` slot of every long line is on the raster.
-[PAL and NTSC reference counts](https://github.com/nonarkitten/amiga_replacement_project/blob/143ad5f1b5acae093ea66186e832a8ab4fb1bc0f/denise/refs/timing.md)
+228 colour clocks wide so the `$E3` slot of every long line is on the raster
+(matching the [PAL and NTSC reference counts](https://github.com/nonarkitten/amiga_replacement_project/blob/143ad5f1b5acae093ea66186e832a8ab4fb1bc0f/denise/refs/timing.md)).
 
 An interlaced
 display alternates a long field and a short field one line shorter, so the raster

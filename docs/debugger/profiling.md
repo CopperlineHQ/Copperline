@@ -1,9 +1,24 @@
-# Per-frame profiling
+# Per-frame profiling and guest code coverage
 
-For illustrated IDE workflows, see [VS Code CPU profiling](vscode.md#capture-a-cpu-profile)
-and [Bartman frame profiling](vscode-bartman.md#capture-and-explore-a-frame);
-the latter also covers installing the Copperline fork independently of the
-upstream extension.
+## Quick start
+
+- **Measure line/function code coverage of an Amiga executable in one command:**
+
+  ```sh
+  copperline --factory --noaudio --run build/hello --coverage build/lcov.info
+  ```
+
+  See [`--run PROG --coverage FILE`](#run-prog-coverage) below.
+- **Profile frames from a WinUAE `.uss` snapshot or live session:**
+
+  ```sh
+  copperline-ctl profile scene.uss --rom kickstart.rom --frames 2 --out out/scene
+  ```
+
+- **Visual IDE profiling:** See [VS Code CPU profiling](vscode.md#capture-a-cpu-profile)
+  and [Bartman frame profiling](vscode-bartman.md#capture-and-explore-a-frame).
+
+## Live capture via the control protocol
 
 The `profile.start` method on the [control protocol](control.md) captures
 per-frame performance data for external profilers, analysis tools, and scripts.
@@ -346,6 +361,7 @@ summary:
 data hunks executed by mistake. A program built without any line
 information yields only these totals.
 
+(run-prog-coverage)=
 ### `--run PROG --coverage FILE`
 
 The whole loop in one flag:

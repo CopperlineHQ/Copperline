@@ -59,18 +59,29 @@ Reset command resets the current machine without applying new options. The
 core does not read the desktop's saved defaults or `copperline.toml`.
 
 AROS is embedded in the library and needs no external files. For software that
-needs a Commodore ROM, select **Kickstart** and put your ROM in the frontend's
-system directory. The core first looks for the selected machine's ROM:
-`kickstart-a500.rom`, `kickstart-a1200.rom` or `kickstart-cd32.rom`, then
-`kickstart.rom`. CD32 also requires `kickstart-cd32-ext.rom` (the separate
-extended ROM). Combined 1 MiB CD32 ROM files must be split before use.
-A missing or invalid selected ROM produces an error; it does not fall back to
-AROS. Commodore ROMs are not included.
+needs a Commodore ROM, select **Kickstart** in core options and place your
+ROMs in RetroArch's `system/` directory using these exact filenames:
+
+| File in `system/` | Used by |
+|---|---|
+| `kickstart-a500.rom` | A500 profile (falls back to `kickstart.rom`) |
+| `kickstart-a1200.rom` | A1200 profile (falls back to `kickstart.rom`) |
+| `kickstart-cd32.rom` + `kickstart-cd32-ext.rom` | CD32 profile (combined 1 MiB dumps must be split into two 512 KiB files) |
+| `kickstart.rom` | Generic fallback for the selected profile |
+
+A missing or invalid selected ROM produces an error rather than falling back
+to AROS. Commodore ROMs are not included.
 
 The emulated RTC starts at 2000-01-01 00:00:00 UTC and advances with emulated
 time; the host clock does not seed it.
 
 ## Controls
+
+```{note}
+**Port numbering:** RetroArch **Port 1** maps to **Amiga Port 2** (the main
+joystick port), and RetroArch **Port 2** maps to **Amiga Port 1** (the mouse
+port). This lets Player 1's gamepad work in Amiga games with zero remapping.
+```
 
 With both frontend ports set to **Automatic**, the first RetroPad controls
 the joystick on Amiga port 2, and the first host mouse controls Amiga port 1.
@@ -324,40 +335,6 @@ field history or phosphor effects. Frontend shaders can be applied normally.
 
 ## Development checks
 
-```sh
-cargo fmt --manifest-path crates/copperline-libretro/Cargo.toml --check
-cargo clippy --manifest-path crates/copperline-libretro/Cargo.toml --all-targets --locked --no-deps -- -D warnings
-cargo test --manifest-path crates/copperline-libretro/Cargo.toml --profile ci --locked
-python3 tools/check-libretro.py target/release/libcopperline_libretro.dylib --screenshot /tmp/libretro.png
-```
-
-Use the matching library suffix on Linux or Windows. The Rust test frontend
-boots a 68000 probe that paints a raster pattern and plays a Paula tone. It
-compares machine state, framebuffer and audio against direct headless
-execution for A500/A1200 and both video standards, then repeats execution after
-a state restore. It also checks disk persistence and inactive disk restoration.
-The Python frontend loads the actual shared library, exercises its C ABI,
-and verifies audio/video replay after save/load. It can write a PNG capture
-without a display or audio device. API calls and callbacks run synchronously
-on the frontend's emulation thread.
-
-The CD32 tests transfer states between different host directories and cover
-all pad buttons. The WHDLoad boot test needs the support archives and an A1200
-Kickstart ROM; point `COPPERLINE_LIBRETRO_TEST_SYSTEM` at a prepared system
-directory and run:
-
-```sh
-cargo test --manifest-path crates/copperline-libretro/Cargo.toml --profile ci whdload_ -- --ignored
-```
-
-On Linux, `tools/check-libretro-netplay.py /path/to/copperline_libretro.so`
-runs two real RetroArch peers with separate content directories and X displays,
-independent controller inputs and delayed loopback traffic. It checks every
-frame for desynchronization. Install `retroarch`, `xvfb` and `libxtst6` first.
-The check passes when the client's own log reports the whole `--frames`
-workload (1,200 frames by default) with the host still running. RetroArch 1.18
-can wedge in driver teardown once netplay has disconnected, so its shutdown is
-not part of the verdict: both peers are stopped during cleanup, after a
-`--exit-grace` wait (20 seconds) for the client to leave by itself. An early
-exit by either peer, a short run, a timeout or a CRC mismatch fails the check,
-and a failure prints the tail of both peer logs.
+For building and running the libretro unit, ABI, and RetroArch netplay smoke
+checks (`tools/check-libretro.py` and `tools/check-libretro-netplay.py`), see
+[Testing and diagnostics](../internals/testing.md#frontend-and-netplay-smoke-checks).

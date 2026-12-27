@@ -61,9 +61,26 @@ arms with its first reverse, step or break method (see
 [Reverse history](control.md#reverse-history)), and the one a headless
 [`--gdb`](gdb.md) stub arms for its reverse commands.
 
+## How reverse execution works and default ring budgets
+
+```text
+  Snapshots:  [S0] -----> [S1] -----> [S2] -----> [S3] ---> current
+               |           |           |           |
+  Step back:   +--- restore S2 + replay forward to (target - 1) ---+
+```
+
+Every debugging and rewind surface shares one in-memory snapshot ring, sized by
+whichever interface arms it first:
+
+| Armed by | Default budget | Default snapshot interval |
+|---|---|---|
+| **Debug workspace / Console UI** | 512 MiB | Every 10 frames |
+| **Env (`COPPERLINE_DBG_RR*`), CCP, or GDB** | 512 MiB | Every 5 frames |
+| **Rewind (`[emulation] rewind = true`)** | 256 MiB | Every 25 frames |
+
 ## Interactive reverse controls
 
-In the [Debug workspace](window), the reverse controls follow the forward ones
+In the [Debug workspace](window.md), the reverse controls follow the forward ones
 in the transport row:
 
 | Button | Function |

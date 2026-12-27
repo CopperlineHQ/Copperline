@@ -1,8 +1,8 @@
 # Debugging workflows
 
-This chapter shows common debugging workflows that combine the [Debug workspace](window),
-[console](console), Frame Analyzer, [reverse execution](reverse), [headless options](headless),
-[GDB remote stub](gdb), and the [A/B divergence finder](diverge).
+This chapter walks through common Amiga debugging tasks combining Copperline's
+tools. If you are not sure which interface fits your task, start with
+[Debugging overview](overview.md).
 
 ## Diagnosing sprite rendering issues
 
@@ -122,3 +122,37 @@ emulated state that differs before reading any code:
    commit that introduced the difference is found. The same command with
    `--config-a`/`--config-b` instead of two binaries checks whether a
    configuration knob changes behaviour it should not.
+
+## Source-level debugging in VS Code
+
+1. Build your Amiga executable with debug info (`vasm -linedebug`,
+   `m68k-amigaos-gcc -g`, or an accompanying `.elf` sibling).
+2. Open the project in VS Code with `tools/vscode-copperline` installed and
+   launch via DAP (or install the Bartman fork for visual CPU/DMA/Copper
+   profiling). See [VS Code](vscode.md), [Bartman fork](vscode-bartman.md), and
+   [DAP](dap.md).
+3. Set source breakpoints, inspect variables and live custom-chip registers,
+   and step backwards across a bug with **Step Back**.
+
+## Profiling hot loops and measuring code coverage
+
+1. **Line/function coverage in CI or locally:**
+
+   ```sh
+   copperline --factory --noaudio --run build/hello --coverage build/lcov.info
+   ```
+
+   Open `lcov.info` with VS Code's Coverage Gutters or `genhtml`.
+2. **Per-frame CPU and chip-bus profiling:** Start a capture with
+   `profile.start` (or `copperline-ctl profile` on a `.uss` snapshot) to
+   generate `.cpuprofile` flamecharts showing `[Bus wait]` stalls alongside
+   DMA slot maps. See [Per-frame profiling](profiling.md).
+
+## Testing filesystem recovery with disk faults
+
+1. Launch Copperline with `--control :0 --control-info /tmp/ccp.json`.
+2. Install a deterministic seeded fault policy via `disk.fault.set` (e.g.
+   dropping or tearing writes after `N` requests, or simulating a power cut
+   with `"action": "cut"`).
+3. Run your guest storage workload, inspect `disk.fault.stats`, clear the
+   policy, and verify filesystem recovery. See [Disk-fault injection](disk-fault.md).

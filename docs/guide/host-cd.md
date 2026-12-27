@@ -43,6 +43,12 @@ On Windows a drive letter counts as a CD drive only when Windows says it is
 one. A letter that names a hard disk or a USB stick in a drive slot still
 mounts that drive's folders as a host directory, as before.
 
+```{note}
+**macOS device numbers:** On macOS, `/dev/diskN` exists only while a disc is
+inserted and can receive a different number when you swap discs. Insert the
+disc first, then run `copperline --list-cd-drives` to confirm its current name.
+```
+
 ## Examples
 
 A CD32 playing the disc in drive D:

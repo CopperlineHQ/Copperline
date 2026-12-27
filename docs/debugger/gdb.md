@@ -3,17 +3,16 @@
 Copperline includes a built-in GDB remote debugging stub:
 
 ```sh
-./target/release/copperline --config copperline.example.toml --noaudio --gdb :2345
+copperline --config copperline.example.toml --noaudio --gdb :2345
 ```
 
-Port-only syntax (`2345` or `:2345`) binds to `127.0.0.1`. Both `--gdb`
-and `--gdb-gui` accept only loopback addresses by default, including IPv6
-`[::1]:2345` and hostnames that resolve entirely to loopback addresses.
-A non-loopback or wildcard address requires `--allow-remote-debugging`, for
-example `--gdb 0.0.0.0:2345 --allow-remote-debugging`. The stub has no
-authentication or encryption and grants control of the session, including
-host file operations; use an SSH tunnel for remote debugging instead of
-exposing it to an untrusted network.
+```{warning}
+Both `--gdb` and `--gdb-gui` accept only loopback addresses by default
+(`127.0.0.1`, `[::1]`). Binding a non-loopback address requires
+`--allow-remote-debugging`. The GDB stub has **no authentication or
+encryption** and grants full session control, including host file operations;
+use an SSH tunnel rather than exposing it on an untrusted network.
+```
 
 ## Headless and windowed modes
 

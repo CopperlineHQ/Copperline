@@ -28,6 +28,15 @@ page has no parallel port to plug the adapter into. Use the same Copperline
 build on every machine; mixed operating systems and browser engines have not
 yet been qualified.
 
+## Choosing a netplay mode
+
+| Mode | Players | Spectators | NAT traversal | Media transfer | Cross-play |
+|---|---|---|---|---|---|
+| **Browser (WebRTC)** | 2 | Up to 8 | Room link + TURN relay | Automatic from host | Browser ↔ Browser only |
+| **Desktop Internet** | 2–4 | Up to 8 | Encrypted + automatic relay | Automatic from host | Desktop ↔ Desktop only |
+| **Desktop Direct IP (UDP)** | 2–4 | Up to 8 | Direct UDP / port forward | Automatic from host | Desktop ↔ Desktop only |
+| **Libretro (RetroArch)** | 2–4 | Via RetroArch | RetroArch relay/LAN | Local files per peer | RetroArch ↔ RetroArch ([Libretro](libretro.md)) |
+
 (browser-netplay)=
 ## Set up in the browser
 
@@ -542,63 +551,21 @@ setting takes precedence over this logging preset, including the debug flag.
 
 ## Supported machines and verification
 
-Use a cold boot with interpreter execution, matching mouse/joystick/CD32 port
-configurations on every peer, serial off, and rewind/run-ahead disabled. The
-parallel port must be empty or carry the four-player adapter; a printer or
-sampler is a host peripheral and is refused. Floppy images become
-session-local memory images; guest disk writes can be rolled back and do
-**not** modify the original files. Disk changes and in-session saves are
-not persisted.
+| Category | Supported in netplay | Excluded in netplay |
+|---|---|---|
+| **Execution** | Cold boot, interpreter CPU, fixed clock, session-local clock/NVRAM | `[cpu] speed = "fastest"`, rewind, run-ahead, `--load-state`, `--load-uss`, `power_on = false` |
+| **Input & ports** | Mouse, joystick, CD32 pad, parallel 4-player multitap | Serial port, parallel printer/sampler, host clipboard (`[clipboard]`) |
+| **Storage** | Floppies (session-local RAM copies), IDE/SCSI/LIDE hardfiles, host dirs converted to private disks (including `--run` / WHDLoad) | `[copperhf]`, `[sf2000sd]`, `[pcmcia]`, ATAPI/CD images, physical FluxBridge/`[[host_disk]]`, `[[tape]]` |
+| **Expansion & I/O** | Standard chipset/memory, Paula audio | `[toccata]`, `[mhi]`, WASM boards (`[hostsocket]`, `[zz9k]`), `[a2065]`, MIDI, `uaelib_files = true`, recordings & debugger traces |
 
-Desktop converts host directory volumes (including `--run` and WHDLoad
-staging) to private disks and supports IDE/SCSI/LIDE hardfiles. The
-`copperhf` asynchronous controller, SF2000 SD, PCMCIA cards, MHI decoding,
-WASM expansion boards (including `[zz9k]` and `[hostsocket]`), ATAPI images,
-physical floppy and host disks, SCSI tape drives (silently omitted), live
-networking/MIDI/parallel peripherals, CD images, `[cpu] speed = "fastest"`,
-`[emulation] power_on = false`, `[emulation] uaelib_files = true`, persistent
-NVRAM, debugger traces, and recordings are excluded, because these devices and
-observers keep state outside the rollback snapshots. Netplay uses session-only
-clock/NVRAM storage. A state file cannot be used to bypass these
-restrictions: this version does not accept `--load-state` or USS imports
-for netplay.
-
-The Toccata sound board is also excluded: its rate-specific resamplers do not
-yet produce a stable byte order for the checkpoint hashes.
+Floppy writes can roll back cleanly and never modify the original files on
+disk; in-session saves and disk swaps do not persist after disconnect.
 
 For headless verification, every peer can add `--noaudio` and a
-`--screenshot-after SECS PATH` with the same timestamp. Scheduled captures
-wait for actual remote input and acknowledgement of the local input before
-rendering and exiting. `--press-after` and `--key-after` feed the
-synchronized keyboard; `--joy-after ... PORT` must name that peer's own
-port. Input schedules belong to each peer and need not be identical. The
-other scheduled work and live-debug modes are refused under netplay:
-`--save-state-after`, `--gif-after`, `--audio-wav`, `--audio-stems`,
-`--record-input`, `--insert-cd-after`, `--freeze-after`, the scripted mouse,
-pointer, analogue and light-pen flags, `--warp-boot`/`--warp-until`,
-`--coverage`, `--waveform`, `--benchmark-until`, `--terminal`,
-`--gdb`/`--gdb-gui`, `--control`/`--control-gui`, and a guest's
-`--insert-disk-after`, `--defer-disk-insert`, or `--eject-disk-after`.
-
-The local smoke check starts every peer, schedules a button press on each,
-and compares confirmed PNGs and checkpoint logs. `--players N` runs a
-three- or four-player game through the adapter. `--spectators N` adds
-spectators that join a second after the players connect
-(`--spectate-after SECS` changes the delay), replay the history, and must
-produce the same PNG as the players. `--internet` runs the peers over
-Internet invitations and the public relays, and `--relay-only` adds
-`--netplay-relay-only`. A headless host keeps serving connected spectators
-for up to five seconds after its own capture so their replay is complete:
-
-```sh
-python3 tools/check-netplay.py --binary target/release/copperline
-# Add the host's machine options after --, for example:
-python3 tools/check-netplay.py --seconds 10 -- --config game.toml
-python3 tools/check-netplay.py --seconds 20 --spectators 2
-python3 tools/check-netplay.py --seconds 10 --players 4
-```
-
-A spectator's log ends with `netplay: spectating finished frames=... checked=... swaps=...`.
+`--screenshot-after SECS PATH` with the same timestamp (plus `--press-after`,
+`--key-after`, and `--joy-after` for that peer's own port). For the local
+multi-peer smoke-test script (`tools/check-netplay.py`), see
+[Testing and diagnostics](../internals/testing.md#frontend-and-netplay-smoke-checks).
 
 The implementation and regression-test plan are described in
 [Netplay internals](../internals/netplay.md).

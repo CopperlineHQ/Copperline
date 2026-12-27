@@ -107,7 +107,7 @@ Run Copperline from the terminal:
 
 Running with no arguments and no `copperline.toml` (in the working directory or beside the executable) opens the interactive configuration launcher (defaulting to an A500 profile with the bundled AROS ROM).
 
-An installed build is run as `copperline`. The `./target/release/` prefix applies to a build from source. With no bootable media, the [bundled AROS ROM](assets/aros/README.md) shows a floppy disk and a CD taking turns sliding into a drive beneath the Copperline logo.
+An installed build is run as `copperline`. The `./target/release/` prefix applies to a build from source. With no bootable media, the [bundled AROS ROM](assets/aros/README.md) shows a high-resolution dusk/night city skyline behind a floppy disk and CD taking turns sliding into a drive beneath the Copperline logo.
 
 To boot directly into a Kickstart ROM, configuration file, or floppy image:
 
@@ -132,7 +132,7 @@ Long options also accept `=` syntax (such as `--model=A1200` or
 `--screenshot-after=10 out.png`), and window sizing and placement can be
 controlled with `--window-scale`, `--maximized`, `--full-screen`, `--monitor`,
 and `--window-position`. See [command-line overrides](docs/guide/configuration.md#command-line-overrides)
-for the complete flag reference.
+and `copperline --help` for the full flag reference.
 
 ### Essential keyboard shortcuts
 
@@ -174,26 +174,15 @@ See the [configuration guide](docs/guide/configuration.md) for the complete refe
 
 The manual is published at [copperline.dev/docs](https://copperline.dev/docs/) and available under `docs/`:
 
-- [Getting Started](docs/guide/getting-started.md) - Installation, building from source, and first boot
-- [Configuration](docs/guide/configuration.md) - Configuration file reference, machine profiles, and CLI options
-- [Troubleshooting](docs/guide/troubleshooting.md) - Version matching, compatibility, and known limits
-- [User Interface](docs/guide/ui.md) - Windows, menus, recordings, shortcuts, and gamepad calibration
-- [Terminal Display](docs/guide/terminal.md) - Running interactively inside Kitty-protocol terminals
-- [Streaming to Moonlight](docs/guide/moonlight.md) - Experimental Wolf container for Linux hosts without a desktop
-- [WHDLoad Support](docs/guide/whdload.md) - Direct WHDLoad package loading and library management
-- [Direct Executable Launching](docs/guide/run.md) - Running cross-compiled Amiga binaries
-- [Floppy Hardware Bridge](docs/guide/fluxbridge.md) - Real floppy drives via Greaseweazle
-- [Real Hard Disks](docs/guide/host-disks.md) - Attaching physical host disks and storage cards
-- [MT-32](docs/guide/mt32.md), [Coppersynth](docs/guide/coppersynth.md), and [Modem](docs/guide/modem.md) - Built-in MIDI synthesizers and Hayes AT modem emulation
-- [UAE Import](docs/guide/import-uae.md) and [WinUAE States](docs/guide/winuae-state.md) - Importing existing configurations and save states
-- [Rollback Netplay](docs/guide/netplay.md) - Two- to four-player rollback sessions and spectators across desktop and browser, with automatic media sharing
-- [Headless Mode](docs/guide/headless.md) - Scripted runs, captures, and automated verification
-- [Browser](docs/guide/browser.md), [Libretro](docs/guide/libretro.md), and [Publishing](docs/guide/publishing.md) - WebAssembly frontend, RetroArch core, and standalone native/web player kits
-- [Zorro Board Plugins](docs/zorro.md) - Data-driven and WebAssembly expansion boards
-- [Debugging](docs/debugger/window.md) - Debug workspace, console, headless debugger, reverse stepping, waveforms, profiling, and GDB
-- [VS Code](docs/debugger/vscode.md) and [Bartman with Copperline](docs/debugger/vscode-bartman.md) - IDE source debugging and visual profiling
-- [Debug Adapter Protocol](docs/debugger/dap.md) and [Control Protocol](docs/debugger/control.md) - IDE DAP (`--dap`), JSON-RPC automation (`copperline-ctl`), and MCP (`--mcp`)
-- [Internals](docs/internals/architecture.md) - Architecture, chipset, timing, peripherals, and save-state format
+- [Getting Started](docs/guide/getting-started.md) - Installation, 60-second quick start, first boot, and building from source
+- [User Interface](docs/guide/ui.md), [Launcher](docs/guide/launcher.md), and [Input & Controllers](docs/guide/input.md) - Window controls, shortcuts, recording, save states, configuration screen, and gamepad/key mapping
+- [Troubleshooting](docs/guide/troubleshooting.md) - Common questions, version matching, save-state compatibility, and known limits
+- [Configuration](docs/guide/configuration.md), [Display & Shaders](docs/guide/display.md), [Networking](docs/guide/networking.md), [Expansion Cards](docs/guide/expansion.md), and [Video Toaster & Flyer](docs/guide/toaster.md) - Starter recipes, profiles, storage, CRT shaders/bezels, HostSocket/A2065, RTG/audio/freezers, and Toaster 4000/Flyer
+- [WHDLoad](docs/guide/whdload.md), [Rollback Netplay](docs/guide/netplay.md), [Browser](docs/guide/browser.md), and [Libretro](docs/guide/libretro.md) - Playing games, multiplayer netplay, WebAssembly, and RetroArch
+- [FluxBridge](docs/guide/fluxbridge.md), [Host Disks](docs/guide/host-disks.md), [Host CD/DVD](docs/guide/host-cd.md), [MT-32](docs/guide/mt32.md), [Coppersynth](docs/guide/coppersynth.md), and [Modem](docs/guide/modem.md) - Real drives, MIDI synthesizers, and Hayes AT modem
+- [Direct Executable Launching](docs/guide/run.md), [Headless Mode](docs/guide/headless.md), [Terminal Display](docs/guide/terminal.md), [Moonlight](docs/guide/moonlight.md), [Publishing](docs/guide/publishing.md), [UAE Import](docs/guide/import-uae.md), and [WinUAE States](docs/guide/winuae-state.md) - Development, automation, streaming, and migration
+- [Debugging Overview](docs/debugger/overview.md) and [Workflows](docs/debugger/workflows.md) - Tool selector, Debug workspace, console, VS Code/Bartman, DAP, GDB, MCP, profiling, reverse stepping, and waveforms
+- [Zorro Board Plugins](docs/zorro.md) and [Internals](docs/internals/architecture.md) - TOML/WASM expansion plugins, chipset/timing internals, and contributor test suites
 
 To build the documentation locally:
 

@@ -1,5 +1,11 @@
 # Terminal display
 
+```{note}
+Terminal display (`--terminal`) is supported on **macOS and Linux** in
+terminals that implement the Kitty graphics protocol (kitty, Ghostty, WezTerm;
+outside `tmux`).
+```
+
 `--terminal` shows the emulated machine inside the terminal you are already
 using and takes its keyboard and mouse from it, instead of opening a window.
 No window server is involved, so it works the same over SSH: start Copperline
@@ -8,8 +14,11 @@ terminal.
 
 ```sh
 copperline --terminal --model A1200 KICK31.ROM workbench.adf
-ssh devbox copperline --terminal --noaudio --run build/myprog
+ssh -t devbox copperline --terminal --noaudio --run build/myprog
 ```
+
+*(Pass `-t` to `ssh` when supplying a remote command so SSH allocates a
+pseudo-TTY for the interactive terminal display.)*
 
 Everything else on the command line works as it does in a window: the
 configuration file, media, `--whdload` and `--run`, the scheduled-input and
@@ -54,7 +63,7 @@ link it is shown at a lower frame rate.
 Keys reach the Amiga as in a window: the same keymap (F11 is Help, the Super
 keys are the Amiga keys), the same keyboard joystick bindings from
 `[input]`, and the same host key remaps from the `[keyboard]` table of
-`keymap.toml` (see [Remapping Amiga keys](configuration.md#remapping-amiga-keys)).
+`keymap.toml` (see [Remapping Amiga keys](input.md#remapping-amiga-keys)).
 Copperline uses the physical key the terminal reports, so the
 layout set on the Amiga decides which character a key types. The keys an
 Amiga keyboard lacks -- Insert, Home, End, Page Up and Page Down, Num Lock,

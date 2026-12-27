@@ -3,7 +3,7 @@
 Copperline is configured by a TOML file: the file passed with `--config`,
 else `./copperline.toml` if present, else a `copperline.toml` beside the
 Copperline executable, else the configuration saved with the configuration
-screen's **Save default** button (see [](ui.md)). Every field is optional;
+screen's **Save default** button (see [the launcher](launcher.md)). Every field is optional;
 missing fields use the defaults documented here.
 `copperline.example.toml` in the repository root is a commented companion to
 this reference.
@@ -55,6 +55,84 @@ For older key spellings and `unknown field` errors, see
 [configuration compatibility](troubleshooting.md#configuration-will-not-load)
 and the [changelog](../changelog.md). Match the manual version to the executable
 before copying a configuration.
+
+(quick-start-recipes)=
+## Quick-start recipes
+
+Every field in `copperline.toml` is optional; omit anything you want to leave at
+its profile default. Copy any of these starter blocks into a `.toml` file and
+run `copperline mymachine.toml`.
+
+**Stock Amiga 500 with floppy:**
+
+```toml
+rom = "KICK13.ROM"
+
+[machine]
+profile = "A500"
+
+[floppy.df0]
+path = "Game.adf"
+```
+
+**Amiga 1200 + 8 MiB Fast RAM + Workbench HDF + CRT monitor look:**
+
+```toml
+rom = "KICK31.ROM"
+
+[machine]
+profile = "A1200"
+
+[memory]
+fast = "8M"
+
+[ide]
+master = "Workbench31.hdf"
+
+[display]
+bezel = "1084"
+shader = "crt"
+```
+
+**Amiga 4000 + RTG graphics + zero-setup internet + host folder:**
+
+```toml
+rom = "KICK31-A4000.ROM"
+
+[machine]
+profile = "A4000"
+
+[memory]
+fast = "8M"
+z3 = "64M"
+
+[cpu]
+jit = true
+
+[rtg]
+card = "z3660"
+
+[hostsocket]
+net = "nat"
+
+[[filesys]]
+path = "/path/to/shared-folder"
+volume = "Work"
+```
+
+**CD32 with FMV module and a disc image:**
+
+```toml
+rom = "KICK31-CD32.ROM"
+extended_rom = "CD32-EXT.ROM"
+fmv = true
+
+[machine]
+profile = "CD32"
+
+[cd]
+image = "Game.cue"
+```
 
 ## Paths on Windows
 
@@ -126,7 +204,7 @@ range checks as the equivalent TOML fields:
 
 | Flag | Overrides | Accepts |
 |---|---|---|
-| `--model NAME` | `[machine] profile` | `A1000`, `A500`, `A500OCS`, `A500Plus`, `A2000`, `A600`, `A1200`, `A3000`, `A4000`, `CDTV`, `CD32` |
+| `--model NAME` | `[machine] profile` | `A1000`, `A500`, `A500OCS`, `A500+` (`A500Plus`), `A2000`, `A600`, `A1200`, `A3000`, `A4000`, `CDTV`, `CD32` |
 | `--chipset NAME` | `[chipset] revision` | `OCS`, `ECS`, `AGA` |
 | `--video STANDARD` | `[chipset] video` | `PAL`, `NTSC` |
 | `--cpu MODEL` | `[cpu] model` | `68000`, `68010`, `68EC020`, `68020`, `68EC030`, `68030`, `68EC040`, `68040`, `68EC060`, `68060` |
@@ -186,7 +264,7 @@ range checks as the equivalent TOML fields:
 | `--serial-connect HOST:PORT` | `[serial] connect` | remote to dial (implies `--serial tcp-connect`) |
 | `--serial-device PATH` | `[serial] device` | host serial port (`/dev/tty...`, `COM3`; implies `--serial device`) |
 | `--serial-session FILE` | `[serial] session` | replay a scripted modem session (implies `--serial modem`) |
-| `--parallel DEVICE` | `[parallel] device` | `none`, `printer`, `sampler`, `joystick-adapter` |
+| `--parallel DEVICE` | `[parallel] device` | `none`, `printer`, `sampler`, `joystick-adapter` (alias `multitap`) |
 | `--a2065-net BACKEND` | `[a2065] net` | `none`, `loopback`, `nat`, `bridge` |
 | `--a2065-interface NAME` | `[a2065] interface` | bridge adapter name (implies `--a2065-net bridge`) |
 | `--hostsocket-net BACKEND` | `[hostsocket] net` | `none`, `loopback`, `nat`, `bridge`, `host` |
@@ -208,7 +286,7 @@ For example, to boot a stock A1200 profile but with 8 MB of fast RAM and a
 faster CPU, with no config file at all:
 
 ```sh
-./target/release/copperline --model A1200 --fast 8M --cpu-clock 28 KICK31.ROM
+copperline --model A1200 --fast 8M --cpu-clock 28 KICK31.ROM
 ```
 
 A `--model` profile supplies the chipset, CPU, and memory defaults of a real
@@ -219,10 +297,11 @@ profile in a config file.
 The serial and parallel ports have further per-run flags -- `--midi-in`,
 `--midi-out`, `--mt32-control-rom`, `--mt32-pcm-rom`, `--mt32-panel`,
 `--sampler-audio-input`, and `--sampler-input-gain` -- described with their
-`[serial]` and `[parallel]` keys below. Non-configuration setup and session
-flags (such as `--run`, `--calibrate-gamepad`, `--install-net-helper`,
-`--profile-live-audio`, and the `--netplay-*` options) are covered in
-`copperline --help` and their matching guide chapters.
+`[serial]` and `[parallel]` keys below. Non-configuration setup, listing, headless, debugger, and session flags
+(such as `--run`, `--factory`, `--list-*`, `--screenshot-after`,
+`--calibrate-gamepad`, `--install-net-helper`, `--gdb`, `--control`, and
+`--netplay-*`) are covered in `copperline --help` and their dedicated guide
+chapters.
 
 ## Top level
 
@@ -1029,946 +1108,55 @@ genlock probe also finds the genlock, so the OS hides the programmable 31 kHz
 modes that a genlock cannot follow. A [video-slot card](../internals/video)
 that supplies its own sync sets this for as long as it is fitted.
 
-(video-slot)=
-## `[video_slot]`
+## `[video_slot]` -- Video Toaster 4000 and Video Flyer
 
 ```toml
 [video_slot]
 card = "toaster"          # "none" (default) or "toaster"
-media = "C:/Toaster/Amiga Toaster Files"   # the card's host folder
-# monitors = true         # Preview and Program monitor windows (default true)
-# preview_overlay = false # the switcher interface over Preview (default false)
-# volume = "ToasterFiles"  # also mount media in the Amiga as ToasterFiles:
-# flyer = false           # also fit a Video Flyer (needs card = "toaster")
-# converter = true        # with a Flyer, open the clip converter window too
+media = "Amiga Toaster Files"
+# monitors = true         # Preview and Program studio monitor windows
+# preview_overlay = false # draw switcher UI over Preview
+# volume = "ToasterFiles" # mount media folder inside the Amiga
+# flyer = false           # fit Video Flyer Zorro II card (needs card = "toaster")
+# converter = true        # auto-launch flyer-convert beside Copperline
 ```
 
-`card = "toaster"` fits an emulated NewTek Video Toaster 4000 in the
-A4000's video slot: a card that watches the digital RGB output line by line
-and answers on the parallel port, as the real one does. The NewTek switcher
-(Toaster 4.x) then starts, passes its own card tests and runs; the Toaster
-software and the Kickstart ROM are not included and must be supplied. The
-card supplies genlock sync while fitted (see `[chipset] genlock`).
+See [Video Toaster 4000 and Video Flyer](toaster.md) for input/output folders,
+monitor front-panel controls, Program recording, ARexx/MCP control links,
+Flyer SCSI drives, `flyerclip`, and `flyer-convert`.
 
-`media` is the folder that stands in for the card's connectors (default:
-`Amiga Toaster Files` in Copperline's own folder). It is created with these
-subfolders on first use:
-
-- `Input 1` .. `Input 4`: what is plugged into each video input. Drop
-  video files or still pictures in; several play one after another in name
-  order and loop (a still among several shows for five emulated seconds),
-  and an empty folder is an unplugged input. Changes are picked up while
-  the machine runs. A file plays in emulated time: the machine waits for
-  the decoder, so the same files give the same output on a fast or a slow
-  host, headless or windowed. Stills (PNG, JPEG, BMP) need nothing
-  else; video files are decoded by ffmpeg: the program the
-  `COPPERLINE_FFMPEG` environment variable names, else `ffmpeg.exe` (or
-  `ffmpeg`) in the folder itself, beside Copperline, on the `PATH`, or in
-  the usual package-manager folders (see [MP4 recordings](ui.md#recording-mp4)).
-- `Output`: recordings of the Program output (MP4 or AVI, see below).
-- `Flyer`: the Video Flyer's drives, `Flyer/FA0` and so on (see `flyer`
-  below).
-
-A video file's sound comes along with its picture and follows the switcher:
-what is on Program is what you hear, through the emulator's sound output,
-mixed by how much of each input Program shows (a dissolve crossfades the
-sound, a wipe by area, framestores and mattes are silent). Recordings carry
-the same sound. The real card handles picture only; this stands in for the
-audio-follow-video mixer beside it.
-
-Until the switcher first drives the card, while the machine boots, both
-outputs are black and silent and the input folders are not read yet; the
-inputs start playing once the switcher is up.
-
-The switcher's own screen is an NTSC overscan display, taller and wider
-than the standard TV picture, so the default TV framing leaves its bottom
-rows (the AUTO/TAKE row and the version line) and its left edge off the
-glass. `[display] overscan = "smart"` with `autocrop = true` crops the
-window to the display window the switcher programs instead, which shows
-the whole screen; **Video Settings -> Framing** and **Autocrop** in the
-menu switch the same settings live.
-
-With `monitors` on, the card's two outputs open as windows of their own,
-each on a picture monitor: **Preview** and **Program**. Closing one only
-hides it; **Recording -> Show Toaster Monitors** brings both back.
-
-The monitors' front-panel buttons work, as on a studio monitor:
-
-- **POWER** switches the tube on or off. Switched on (and when the
-  windows open), the degaussing coil thumps and hums and the picture comes
-  up as the tube warms; switched off, the picture collapses to a line, then
-  a dot that fades. The sounds are made by Copperline and played on the
-  host's output only: they are not part of the machine's sound, its WAV
-  capture or a recording. A recording carries on with the monitor off.
-- **APERTURE**, **BRIGHT**, **CHROMA**, **PHASE** and **CONTRAST** (up on
-  the top row, down below; hold to repeat) adjust the picture on the
-  monitor only: peaking, black level, saturation, hue and gain. The level
-  shows on the screen for a moment. **RESET** puts them back to their
-  presets, which leave the picture exactly as the card made it (the lamp
-  above RESET is lit at the presets).
-- **VOL** on the Program monitor is the level of the card's sound on the
-  host's speakers (switched off, the Program monitor is silent); recordings
-  keep the sound as made. On the Preview monitor it only shows its level.
-- **BLUE ONLY** drives the blue gun alone, **UNDER SCAN** shows the whole
-  raster inside the glass, and **H-V DELAY** shows the blanking and sync
-  across the middle of the picture. **INPUT B** and **C** select inputs
-  with nothing connected (a dark screen; **A** is the card).
-  **ANALOG/DIGITAL** only lights.
-
-The settings are kept per monitor in the media folder's
-`.copperline/monitors.json`.
-
-In the Program window, the **REC** button on the monitor's top edge (or
-`R`) starts and stops recording the Program output, picture and sound,
-into `Output` (its lamp lights red while it runs); **Recording -> Record
-Toaster Program** does the same. **SETUP** beside it opens the
-recording setup over the picture: the format, MP4 (H.264 video with square
-pixels and AAC sound; the default) or the recorder's lossless AVI, the
-MP4's quality (Standard, CRF 18 and 192 kb/s, or High, CRF 12 and 320
-kb/s), and a button that opens the `Output` folder. An MP4 is recorded
-into an AVI beside it first and made from it with ffmpeg when the
-recording stops (the button reads SAVING and the title says so until it
-is done; the AVI is then removed, or kept if ffmpeg is missing or fails).
-The setup is kept in the media folder's `.copperline/recording.json`. The
-monitor artwork can be replaced by a `monitor-program.png` or
-`monitor-preview.png` in the media folder (or `monitor.png` for both):
-the tube is found as the area around the picture's centre enclosed by a
-near-black gap. A replaced artwork has no working front panel.
-
-**Effect sounds.** Some transitions carry sounds (8SVX samples in the
-effect, such as Shatter, Falling Sheep or Camera Iris) that the switcher
-plays through the Amiga's own audio, which Copperline mixes into its sound
-output and the recordings. NewTek's switcher skips them when a Flyer is
-fitted (`animfxhandler.a`: "dont do sound if flyer!"), so with `flyer =
-true` they are silent, as they were on a real Toaster-Flyer; without the
-Flyer they play.
-
-`volume` also mounts the media folder in the Amiga as a volume of that
-name (like a `[[filesys]]` entry, never a boot candidate), so the Toaster
-software can load framestores from the input folders and save into
-`Output`, and so the control link below can reach the Amiga. The usual
-name is `ToasterFiles`.
-
-**Control link.** With `volume` set and `S:Copperline-Link.rexx` (from
-Copperline's `assets/toaster`) started by `S:User-Startup`
-(`Run >NIL: SYS:Rexxc/RX S:Copperline-Link.rexx`), an MCP client can drive
-the Toaster software itself: the bridge drops ARexx jobs into the media
-folder's `.copperline` subfolder and the script runs them inside the Amiga
-(see [MCP server](#mcp-server) in the control-protocol reference: tools
-`toaster_switcher`, `toaster_project`, `toaster_program`, `toaster_rexx`,
-next to `toaster_status`, `toaster_capture`, `toaster_record`,
-`toaster_input`, and the Flyer clip tools `flyer_import`, `flyer_export`,
-`flyer_list`). A job puts the switcher's and the editor's ARexx hosts
-on ARexx's shared list of function hosts only while it runs: left there
-(an `addlib` with no `remlib`, in any script), they take the calls of the
-CG's own macros and hang them.
-
-**Assigns.** The Toaster software expects what NewTek's installer adds to
-`S:User-Startup`: `Assign Toaster:` on the `NewTek` folder, `Assign REXX:
-Toaster:Arexx ADD` (the CG runs its start-up macro, which loads the fonts
-it starts with, and its Alt-F keys from `REXX:CG`), `Assign HIIP:
-Toaster:Programs/Hiip_Support` (the image loaders and savers) and, for
-ToasterPaint and older CG pages, `Assign ToasterFonts: Toaster:PSFonts`.
-
-**Flyer clips.** The `flyerclip` program (built with Copperline from
-source) converts
-between video files and NewTek Video Flyer clips, the Flyer's own format:
-VTASC-coded NTSC composite fields and 16-bit stereo sound
-(`crates/flyerclip`, transcribed from NewTek's Flyer sources; the format is
-written up in `crates/flyerclip/FORMAT.md`). `flyerclip import movie.mp4`
-writes `movie.clip` onto the Flyer's first drive, the media folder's
-`Flyer/FA0` folder; `flyerclip export movie.clip` writes `movie.mp4`
-beside it; `flyerclip info` describes
-a clip. Dropping a file on the program does the right one. `--hq5`/`--hq6`
-give each field a larger budget, `--no-audio` drops the sound and `--seconds
-N` stops early. ffmpeg does the decoding and encoding.
-
-How a source becomes a clip: ffmpeg squares its pixels first (anamorphic
-video keeps its shape), fits it to 4:3 (letterboxed or pillarboxed, like a
-Toaster input, unless the converter below says crop or stretch) and scales
-it to the Flyer's 752 samples by 480 lines. Each field is its own moment,
-59.94 a second, as a camera records: an interlaced source is split into its
-fields, a progressive one sampled at the field rate (24 frame film comes out
-with 3:2 pulldown, 60 frame video keeps every frame), and the four fields
-of each colour frame take the lines of four pictures in turn. The sound is
-resampled to the Flyer's 44.056 kHz.
-
-**The clip converter.** `flyer-convert` (built with Copperline from source;
-invoked standalone as `flyer-convert [--media DIR] [FILE|FOLDER...]`)
-is the same conversion in a window of its own, drawn in the Toaster's style. With a
-Flyer fitted, a windowed Copperline starts it beside the machine, pointed
-at `media` (`converter = false` stops that); it runs on its own, can stay
-open after the machine quits, and a second copy started while one runs
-just exits. Drop video files, still pictures, folders or a folder of
-numbered pictures (one sequence) on it, or use Add Files / Add Folder;
-choose the Flyer drive, quality (Standard, HQ5, HQ6), motion (fields at
-59.94 or frames at 29.97), the fit, how long stills last and how fast a
-sequence plays, the sound (stereo, mono or none) and its gain per channel,
-and Convert. Each clip lands on the drive with its crouton icon
-(`<clip>.I`, a frame a second in), so the Grazer shows it with a picture
-straight away; a `.clip` file dropped on it is copied over as it is. The
-preview shows the selected source as the clip will carry it, fitted, and
-follows the conversion while it runs. Its settings are kept in
-`flyer-convert.json` beside the program.
-
-**Video Flyer.** `flyer = true` (with `card = "toaster"`) also fits a
-NewTek Video Toaster Flyer, the Zorro II card that records and plays clips
-into the Toaster's inputs 3 and 4. The Toaster software finds it as
-NewTek's board (manufacturer 2191, product 0) and loads it as on a real
-machine: `FlyerInit` (or the switcher at start-up) downloads the Flyer's
-firmware and chip files from `NewTek:Programs/Flyer_Support` and reports
-"Okay", and the switcher then starts with its Flyer controls. The card's
-own processor is not emulated: the window is its shared memory, and the
-commands the software leaves there are answered by Copperline as the
-Flyer's firmware would (the board's serial number is in the 2CC range of
-the installed `chipset.dat`; its EEPROM settings last until the emulator
-quits). `COPPERLINE_DIAG_FLYER=1` logs every command it is sent.
-
-The Flyer's SCSI drives are folders in `media`'s `Flyer` folder: `FA0` (bus
-A, unit 0; created when missing), and `FB0`, `FC0`, ... when those folders
-exist. Files are the clips' bytes as the Flyer stores them (what
-`flyerclip import` and the converter write, or a clip copied off a real
-Flyer drive); a
-`.flyervol` file whose first line is a name renames the volume, which is
-otherwise `FlyerA0`, `FlyerB0`, ... With the Toaster's `FA0` DOS driver
-mounted (copy `NewTek/Programs/System_Support/Devs/DOSDrivers/FA0` into
-`DEVS:DOSDrivers`), the drive is the `FlyerA0:` volume, which lists, reads
-and copies like any other. Clips are read-only (they cannot be overwritten,
-extended or deleted from the Amiga, and nothing records into the drives
-yet, though Process Clip below makes new ones from them); other files, such
-as the crouton icons below, are written straight into the folder. A name the
-Amiga gives a new or renamed file or drawer must be one ordinary host file
-name: one that starts with a dot or holds a backslash is refused (as is a DOS
-device name such as `NUL` on a Windows host), so nothing is written outside
-the drive's folder or hidden from its own listing. Clips put
-into the folder while the machine runs show up the next time the Grazer
-lists the drive.
-
-A typical start-up, as in the Toaster's own installation: `S:Toaster-Auto`
-(or `S:User-Startup`) runs `NewTek:Programs/System_Support/c/FlyerInit`
-before `rx Toaster:Programs/StartToaster`, so the Flyer is set up when the
-switcher starts.
-
-**Playing clips.** Clips go into a project like any crouton: from the
-Grazer (the `FlyerA0:` drive), or with the Editor's ARexx
-`CROUTONLOAD('FlyerA0:movie.clip')`. A clip's crouton shows a picture from
-the clip once it has an icon: the Editor's `MAKEICON('FlyerA0:movie.clip',
-field)` (or the Flyer controls) has the switcher read that field off the
-drive and write `movie.clip.I` beside the clip, as on a real Flyer. Playing
-the project (or `PROJECTPLAY`) hands the clips to the Flyer as a sequence;
-the Flyer plays them at the right fields on its channels A and B, which
-take over the Toaster's inputs 3 and 4 while it plays (the switcher routes
-them with the Flyer's `ToasterMux`), so the project's transitions run
-between the clips as on the real system. A clip crouton run on its own
-(`CROUTONRUN`, or from the switcher) plays the same way; `CROUTONSTOP`
-stops it. In/out points, audio volume, pan, attack and decay and audio
-envelopes come from the croutons' settings, as the Editor sends them.
-
-The Flyer's sound is the system's sound: its eight-channel mixer's output
-(735 samples a field, about 44.056 kHz, locked to the video) goes to the
-emulator's sound output and into the Program recording, whatever the
-switcher shows. The input folders' sound keeps following Program as
-described above (it stands in for what would reach the Flyer's line
-inputs); an input the Flyer has taken over is silent there.
-
-Jog and shuttle work as on the real card: opening a clip's controls puts
-the clip on Program (through input 3 or 4), and dragging its in/out
-sliders, jogging with the mouse or the arrow keys (Shift for 30 frames),
-or holding a shuttle arrow moves the picture through the clip a colour
-frame at a time, with the sound of each frame heard as it goes. While the
-position stands still the frame's sound repeats as a short loop, as on
-the real Flyer, until the next move or until the controls close (the
-Editor's own quieting after a pause does not happen yet). The shuttle
-moves at the speeds the switcher asks for rather than racing to the end.
-
-Process Clip (the cutting room) works: mark the pieces of a clip with
-their in and out points and names, choose picture, sound or both, and
-Perform makes each piece a clip of its own on the drive, copied from the
-original's coded frames (whole colour frames, so a piece starts on the
-colour frame holding its in point), with its icon. Without Destructive the
-original stays. A destructive cut takes the original off the drive as the
-Flyer would, but its file is moved into a `Trash` folder beside the drive
-folders rather than deleted, so it can be put back. Not emulated yet:
-recording into the Flyer, SMPTE time code and the TBC module.
-
-Flyer clips are decoded ahead of time on worker threads (two to four), so
-playback does not hold up the emulated machine; the picture is the same
-whatever the host's speed. `[cpu] jit = true` runs the switcher, the
-Editor and Flyer playback correctly but does not make them faster: while a
-project plays, the switcher's time goes on chip-bus and CIA accesses,
-which the JIT runs at the same speed as the precise core.
-
-`preview_overlay` lets the switcher draw its interface over the Preview
-output when its own preference asks for it, as a one-monitor Toaster setup
-does. It is off by default because the interface has a window of its own.
-
-Headless screenshots (`--screenshot-after`) also save each output on its
-monitor beside the capture (`shot-preview.png`, `shot-program.png`).
-`COPPERLINE_DIAG_TOASTER=1` logs what the card decodes and the bus state it
-outputs; `=fields` also dumps one field's line headers in forty; `=perf`
-logs, once an emulated second, the host time each stage of the card's work
-took (`toaster perf:` lines: painting the field, scanning its headers,
-each source, the key, the mix, publishing, the Flyer's decodes and waits),
-most of it on the card's own compose thread, with `submit` and
-`compose_wait` the emulation thread's share. How the card works is
-described in [](../internals/video) and in `src/toaster/`.
-
-## `[display]`
+## `[display]` -- framing, shaders, bezels, and window placement
 
 ```toml
 [display]
-overscan = "tv"       # "tv" (default), "smart" or "full"
-tv_h_centre = 0       # TV picture centring in lo-res pixels, -16..16 (+ = right)
-tv_v_centre = 0       # TV picture centring in scan lines, -8..8 (+ = down)
-pixel_aspect = "tv"   # "tv" (default, 4:3 CRT) or "square" (exact 2x2 lo-res)
-scaling = "smooth"    # "smooth" (default, aspect fit) or "integer" (whole multiples)
-autocrop = false      # crop the window to the programmed display window (default false)
-deinterlace = true    # motion-adaptive interlace weaving (default true)
-phosphor = 0.0        # CRT persistence fraction, 0.0 (off) to 0.95
-shader = "none"       # "none" (default), "scanlines", "mask", "crt", "tv", or a .wgsl file
-shader_strength = 1.0 # how strongly the shader is mixed in, 0.0-1.0
-bezel = "off"         # monitor front: "off" (default), "1084", or "classic"
-# bezel_stickers = "stickers"  # folder of PNG stickers for the bezel (default: none)
-perf_overlay = false  # show the performance overlay at start (default false)
-tint = "none"         # "none" (default), "bw", "green", "amber", or "sepia"
-menu_scale = "1x"     # size of the pop-up menu: "1x" (default) or "2x"
-full_screen = false   # open borderless fullscreen at start (default false)
-maximized = false     # maximize with title bar and desktop taskbar (default false)
-monitor = "auto"      # host display: auto, primary, one-based number, or exact name
-# position = [100, 80] # window top-left in logical pixels relative to monitor
-window_scale = 1.0    # initial window width and height multiplier, 0.5-4.0
+overscan = "tv"          # "tv" (default), "smart", or "full"
+tv_h_centre = 0          # -16..16 lo-res px; tv_v_centre = -8..8 scan lines
+pixel_aspect = "tv"      # "tv" (4:3 CRT) or "square"
+scaling = "smooth"       # "smooth" or "integer"
+autocrop = false         # crop window to active display window
+deinterlace = true       # motion-adaptive weaving
+phosphor = 0.0           # CRT persistence 0.0-0.95
+shader = "none"          # "none", "scanlines", "mask", "crt", "tv", or path.wgsl
+shader_strength = 1.0    # 0.0-1.0
+bezel = "off"            # "off", "1084", or "classic"
+# bezel_stickers = "stickers"
+perf_overlay = false
+tint = "none"            # "none", "bw", "green", "amber", or "sepia"
+menu_scale = "1x"        # "1x" or "2x"
+full_screen = false      # or maximized = false
+monitor = "auto"         # auto | primary | 1-based index | exact name
+# position = [100, 80]
+window_scale = 1.0       # 0.5-4.0
 # title = "{app} {version} · {machine} · {rom}"
-status_bar = true     # show the status bar at start (default true)
-track_display = "track"  # floppy counter: "track" (default) or "cylinder" (CYL.SIDE)
-vsync = true          # synchronize desktop presentation to vblank (default true)
-hidpi_texture = true  # draw the presentation texture at device-pixel density (default true)
+status_bar = true
+track_display = "track"  # "track" or "cylinder"
+vsync = true
+hidpi_texture = true
 ```
 
-The default window title shows the machine and boot ROM. For a different
-layout, set `title` with `{app}`, `{version}`, `{machine}` (or `{m}`), `{rom}`
-(or `{r}`), and `{hash}` (eight hexadecimal digits of the loaded ROM). Other
-text is literal; `{{` and `}}` insert braces. For example,
-`title = "Workbench test · {m} · {r}"` gives an instance a visible name.
-Known Kickstarts use their checksum-identified version; AROS and unrecognized
-ROMs include the short hash. The title follows ROM changes and loaded states.
-
-`vsync` controls desktop presentation. On uses strict FIFO vsync to prevent
-tearing. Off requests unsynchronized presentation where the graphics backend
-supports it; it may reduce latency but can tear. **Video Settings -> VSync**
-changes it live without restarting or changing normal emulation speed. The
-choice carries into the configuration screen when saving a config. Headless
-captures and the browser frontend are unaffected. Roughly 50 Hz PAL output
-can still show an uneven cadence on fixed 60 Hz or 120 Hz displays: VSync
-does not make those refresh rates match.
-
-`hidpi_texture` decides the resolution of the texture the window is drawn
-from. On (the default) it follows the display's device-pixel density, so a
-200% (Retina) window is fed a 2x texture and every host row picks its own
-woven scanline. Off keeps the texture at canvas resolution and leaves the
-upscale to the GPU's scaler pass, a quarter of the per-frame texture
-upload (and of the CPU copy, when a menu or overlay makes the frame
-compose on the CPU) -- worth trying on a slow host that falls short of
-real time in a high-density window. Integer scaling looks the same either
-way (its whole-number blocks are point-sampled from the 1x texture); the
-smooth fit samples at canvas resolution instead of the finer texture grid,
-which only shows where the canvas resamples the field (super-hires detail,
-the 4:3 canvas behind a monitor bezel, a programmable scan). Captures are
-never affected.
-
-The emulated framebuffer always carries the full overscan field Denise
-produces; `overscan` picks how much of it is presented. `"tv"` presents
-what the monitor's glass shows: the captured aperture -- the standard
-window plus the symmetric overscan margin the framebuffer captures on its
-right edge -- fills the whole 4:3 glass, the way a real set's raster
-overscans its screen, so the picture (border colour included) reaches every
-edge with no black bezel columns. The live window and PNG screenshots /
-`--dump-frames` present the same 716x540 glass. PAL and NTSC scans share
-that shape because both apertures fill the same glass: an NTSC scan's
-shorter crop (the 200-line standard window plus the same overscan margin)
-is scaled onto the same output rows. `"full"` centres a standard-width
-picture in the full raster. If any band of the picture extends into the
-horizontal overscan, the whole field keeps its original position. This
-keeps a wide scroller aligned with a narrower playfield above it.
-`COPPERLINE_OVERSCAN=full|tv|smart` overrides the setting for a single run.
-In all modes a frame showing only border colour keeps the previous frame's
-aperture and centring. This prevents sideways jumps during the blank
-frames between Kickstart screens.
-
-`"smart"` keeps the TV aperture and automatically adjusts its horizontal
-position after the hardware display envelope has remained stable for 25
-distinct presented emulated frames. The automatic correction is limited to
-eight lo-res pixels each way; blank frames retain the last position, and
-small display windows do not pull the aperture toward individual objects.
-It can bring slightly off-centre artwork, such as the CD32 boot logo, into
-view without zooming out. Manual H/V centring remains available as a trim;
-the combined horizontal correction is limited to the manual control's
-16-pixel travel. The menu's *Video Settings -> Framing* switches between
-TV, Smart and Full overscan live. TV remains the default.
-
-Smart framing follows display geometry, not software identity or pixel
-colour. A fixed aperture can still crop a large overscan display, and
-deliberate effects in its newly exposed margin may become visible. Use TV
-for a fixed crop, or Full overscan to inspect the entire captured field.
-
-`tv_h_centre` / `tv_v_centre` nudge where the TV presentation centres the
-picture on the glass -- the H-CENTER/V-CENTER controls a real monitor
-carried on its front. `tv_h_centre` is in lo-res pixels, positive moving
-the picture right; `tv_v_centre` in scan lines, positive moving it down.
-The default aperture centres the standard window, which leaves most of
-the captured left overscan off-glass; software that leans its artwork
-into that overscan (the CD32 boot logo's leading "A" serif, for example)
-comes fully into view a few pixels of `tv_h_centre` later, as it did on a
-set whose picture sat a little right of centre. Glass the nudge
-exposes beyond the captured raster is unscanned and shows black. The
-knobs move the TV aperture, so `overscan = "full"` ignores them; captures
-(screenshots, frame dumps) follow them like the live window. The menu's
-*Screen Centring* rows (under Video Settings) step the same knobs live;
-the change is [remembered like any menu setting](ui.md#menu-settings-persist).
-
-`pixel_aspect` selects how emulated scanlines map to host rows. The default
-`"tv"` presents the field with the non-square pixel aspect of a 4:3 CRT:
-the full overscan scan fills a 4:3 picture, so PAL lo-res pixels come out
-slightly wider than tall, as a real TV shows them (a 320x256 screen
-spans about 640x482 window pixels). `"square"` uses one host row per woven
-scanline instead, so every low-resolution pixel is an integer 2x2 square
-and a 320x256 PAL screen occupies precisely 640x512 window pixels --
-slightly taller than a real CRT picture, but exact for side-by-side pixel
-comparison with square-pixel emulators. The menu's *Pixel Aspect* item
-flips the mode live ([remembered like any menu setting](ui.md#menu-settings-persist)), and
-`COPPERLINE_PIXEL_ASPECT=tv|square` overrides it for a single run.
-
-`scaling` selects how that presentation canvas reaches the window, which is
-a separate question from what the canvas is. The default `"smooth"` fits the
-canvas to the window preserving its aspect ratio and interpolates, so the
-picture always uses the full window height (or width) whatever fraction the
-scale works out to. Under the TV aspect the smooth fit draws from the
-unresampled canvas too (one host row per woven scanline) and squeezes it
-onto the 4:3 picture in that one interpolation step. It used to resample
-the field onto the 4:3 canvas first, picking whole rows, which dropped
-some scanlines and left a program's own one-line pattern (alternate black
-lines as a scanline effect, line-by-line dithering) uneven in the window.
-Every scanline now reaches the window, and such a pattern stays even in a
-window at least the picture's 1x size in physical pixels (716x537 plus the
-status bar). A smaller window has fewer pixel rows than the pattern has
-lines, so some lines blend into their neighbours whatever the scaler. The
-window keeps the size and shape of the 4:3 picture. While a host menu or
-panel is open the picture is drawn from the resampled 4:3 canvas, so the
-menu keeps its shape and the picture does not move. `"integer"` instead draws the canvas at whole-number
-multiples -- the largest that fits the window, measured in physical device
-pixels, and under the TV aspect a separate whole number per axis (below)
--- centred in black borders and point-sampled: every canvas pixel becomes
-the same block of host pixels, with no row or column sampled twice, which
-is the look WinUAE and Amiberry call integer scaling.
-
-The fit is taken in whole canvas pixels against the physical surface: the
-canvas is re-rendered at whatever factor fits, rather than drawn at whole
-multiples of a fixed high-DPI texture, so every step exists on every
-display. A 2x-DPI laptop whose screen holds three physical pixels per
-canvas pixel but not four gets the 3x picture, and fractional desktop
-scales such as 150% take their whole physical multiples the same way. A 5K
-or 6K display in fullscreen fills as much of its height as the next whole
-multiple allows. The internal render factor is capped at 4x but the
-displayed multiple is not, so the display's pixels stay exact whole blocks
-past the cap; only the status bar and menus, drawn at the capped factor,
-are resampled there. Only when the window is too small for even a 1:1 copy
--- smaller than the canvas itself in physical pixels -- does the picture
-fall back to the smooth fit rather than cropping to what fits. RTG board
-modes follow the setting too: their frame is scaled from its own native
-resolution, so a 640x480 board screen is drawn at 1x, 2x, 3x of *those*
-pixels inside the display area.
-The fit uses the window area above the status bar and open panel strips,
-independently of the chipset canvas: a 640x480 board screen fits at 2x on
-a 1920x1080 display. The debugger's display pane uses the same native fit.
-The performance readout, the on-screen messages and the recording badge
-sit at the corners of that picture. Menus, panels and their translucent
-backgrounds use the same brightness as chipset displays. Menus and panels
-keep the UI canvas's proportions and scale, independently of the board mode.
-They are composited over the native RTG texture, so opening them
-preserves its exact pixel blocks, size and position, including with the
-status bar hidden.
-
-Integer scaling draws from the unresampled canvas (one host row per woven
-scanline, matching `pixel_aspect = "square"`). Under the default TV aspect,
-the horizontal and vertical axes take independent integer multiples to
-approximate the 4:3 CRT pixel aspect (PAL pixels about 1.08x wider than
-tall, NTSC about 0.85x). The scaler picks the tallest integer fit whose
-aspect is within 10% of the display shape. With `autocrop` freeing the
-vertical margin that unused borders take, NTSC 200-line games reach a 4:5
-pixel aspect on a 1080p display (a 1280x1000 active area), 6:7 at 1440p,
-and 4:5 at 4K. PAL uses square integer multiples until the display is tall
-enough for an 8:7 ratio. Odd scanline multiples stay crisp on progressive
-displays because woven line pairs are identical. `pixel_aspect = "square"`
-with `"integer"` keeps the multiples uniform and square, for side-by-side
-pixel comparisons. Switching integer scaling on in TV mode resizes the
-window from the 4:3 picture to the unresampled canvas; interactive
-screenshots follow it, while scheduled captures keep the configured aspect
-geometry. Monitor bezels (`bezel`) use the resampled TV canvas under
-both scaling modes. The menu's *Video Settings -> Scaling* item switches
-modes at runtime.
-
-Programmable (ECS/AGA VARBEAMEN) displays, such as the 31 kHz DblNTSC,
-DblPAL and Productivity modes, are drawn at their own pixels under integer
-scaling. Smooth scaling stretches the mode's picture area (the part of the
-scan the mode leaves unblanked) across the whole display; integer scaling
-instead draws that area with one block of display pixels per Amiga pixel
-and per line, a whole number on each axis, picked as above to keep the
-area close to the aspect's shape (4:3 under the TV aspect). A DblNTSC
-640x400 screen, whose picture area is 784 super-hires pixels by 456 lines
-with its borders, draws at 2x2 blocks on a 1080p display (1568x912) and
-3x4 on 4K. A picture area wider or taller than the canvas (more than 570
-lines, say) is stretched onto it and scaled by a uniform whole number
-instead, as is everything while a bezel is drawn or a menu, panel or file
-drag is open over the display. Screenshots, frame dumps and recordings
-keep the stretched picture whichever way the window draws it.
-
-`autocrop` (default off) crops the window display to the active raster
-window the hardware programs rather than showing the entire TV aperture.
-Most software occupies less than the full raster (a 320x200 screen, for
-example, uses 400 of 570 PAL woven lines), so cropping the unused borders
-lets the active image fill more of a 16:9 or 21:9 monitor. With
-`scaling = "integer"`, the integer multiple is recalculated for the
-cropped dimensions, which often allows a larger factor.
-
-The crop area is computed dynamically each frame from scanlines containing
-fetched bitplane data. The viewport expands immediately when a program opens a
-larger display and tightens smoothly after a smaller viewport has remained
-stable for roughly half a second, preventing visual jitter during scene changes.
-The status bar and overlay panels remain docked at the bottom of the window;
-opening a menu or panel temporarily reveals the full display area so no controls
-are obscured. Interactive screenshots follow the visible crop. Scheduled
-screenshots, frame dumps, and recordings capture the full configured
-aperture. CRT shader
-presets render over the cropped area. Programmable multisync modes (such as
-DblPAL or 31 kHz displays) are also cropped based on their active display
-windows. Autocrop is automatically suspended when using monitor bezels or RTG
-modes. The menu's *Video Settings -> Autocrop* option toggles it at runtime.
-
-For an automatic crop with the largest integer fit, use:
-
-```toml
-[display]
-overscan = "smart"
-autocrop = true
-scaling = "integer"
-```
-
-Smart autocrop selects directly from the unmasked raster, before the TV
-aperture clips its edges. It includes the full detected display window,
-including artwork outside the usual TV view. PAL/NTSC pixel aspect comes
-from the scan rather than from the crop dimensions. For a 320x200 display
-on a 1920x1080 surface with the status bar hidden, PAL fits at 5x; NTSC uses
-the existing per-axis 4:5 fit. Larger title screens reduce the scale to fit
-their complete detected display. No picture lines are discarded to reach a
-larger multiplier. The detector uses fetched raster lines and programmed
-display spans; black pixels inside those spans remain picture content.
-This is automatic framing rather than per-game overscaling presets.
-Captures retain the configured aperture and centring, as with ordinary
-autocrop. Monitor bezels and RTG modes suspend autocrop.
-
-`deinterlace` controls how interlaced (LACE) displays are presented. On
-(the default), a motion-adaptive deinterlacer weaves the two fields into a
-full-height picture where the content is static and interpolates where it
-moves, recovering the full vertical resolution without combing. Off, every
-field is simply line-doubled as it arrives, which shows interlace bob and
-flicker much as a TV without persistence would. `COPPERLINE_DEINTERLACE=0`
-overrides the config for a single run.
-
-`phosphor` blends each presented frame with a fraction of the previous
-one, approximating the exponential decay of CRT phosphor. Software that
-relies on the tube to fuse field-rate flicker -- alternate-field dither
-transparency or flicker-dithered animation -- reads as intended with values
-around `0.3`-`0.5`, at the cost of a slight motion trail. It is off by
-default so screenshots and frame dumps stay frame-exact.
-`COPPERLINE_PHOSPHOR=0.4` overrides the config for a single run.
-
-`shader` runs a GPU shader pass over the window's picture, for the tube
-look a phosphor trail on its own cannot give. Four presets are built in:
-
-- `"scanlines"` -- the line structure a 15 kHz set leaves between beam
-  passes: a raised-cosine gap at the pitch of the emulated lines, with the
-  brightness the gaps cost compensated back so the picture dims only
-  slightly rather than by half.
-- `"mask"` -- a shadow mask. The picture is modulated through staggered RGB
-  phosphor triads keyed to physical window pixels, so the mask keeps its
-  size whatever the Amiga resolution behind it, again
-  brightness-compensated.
-- `"crt"` -- all of it, modelled on the 1084 the Amiga shipped with: a
-  bowed tube face, scanlines, an aperture grille, and a corner vignette,
-  faded in together. The face geometry is taken from the datasheet of the
-  1084's picture tube (the Philips M34EAQ10X): the bow reproduces its
-  published screen-edge arcs -- the top and bottom edges bow about twice
-  as far as the sides, as on the real screen -- and the corners are
-  rounded at the scale of its 11.6 mm corner arcs. The bow shapes only the
-  face outline, not the picture: a real monitor's deflection is corrected
-  so the raster stays rectilinear on the curved glass, and straight
-  content stays straight here too. The picture overscans the face as the
-  real raster overscans the glass, filling it to the edges, with the bowed
-  outline deepening the crop toward the rounded corners. A faint glass
-  glow (the room light a real tube reflects) lifts on-face black, so the
-  face keeps its silhouette even when the picture is dark.
-- `"tv"` -- an Amiga on a living-room television, through its RF modulator
-  or composite output: a less clean picture than the RGB monitor's. The
-  set rebuilds colour from a single signal, giving the colour-difference
-  channels about a third of the luma's bandwidth, so detail softens
-  slightly and colour runs a couple of pixels past its edges. The beam
-  swells with brightness, so the scanlines show in dark areas and all but
-  close up in bright ones. A slot mask replaces the grille, and light
-  scattered inside the thick face glass leaves a soft glow around anything
-  bright (halation, the "bloom" of a real tube). It draws the same bowed
-  glass as `"crt"`, so both bezels fit it, and like it keeps the raster
-  straight.
-
-`"none"` (the default; `"off"` is accepted for the same thing) presents the
-picture untouched, and any value ending in `.wgsl` is the path of a shader
-of your own -- see [Custom WGSL shaders](#custom-wgsl-shaders) below.
-
-The scanline gaps are drawn at the pitch of the emulated field lines the
-window is actually showing: 270 in the default TV-overscan presentation
-(214 on an NTSC scan) and 285 in `"full"`, so the line structure follows
-the picture rather than the window size. TV overscan with
-`pixel_aspect = "square"` is 285 as well: that canvas is taller than the
-TV aperture and pads it with bezel rows, so the same 270 lines are rescaled
-to keep their pitch across the whole window. Interlaced content is
-deliberately drawn at field-line pitch
-over the woven frame, which is what a 15 kHz set fed an interlaced signal
-looks like, rather than one gap per woven row.
-
-`shader_strength` (0.0 to 1.0, default 1.0) is how strongly the effect is
-mixed in, so a preset can be dialled back without editing shaders. At `0.0`
-the shader arithmetic is an exact no-op, but the pass still resamples the
-picture through a plain bilinear sampler, which is a shade softer than the
-texel-snapped pass-through the window otherwise uses at magnification.
-`"none"` skips the pass altogether and is the only truly zero-cost setting.
-
-The menu's *Video Settings -> CRT Shader* and *Shader Strength* items change
-the preset and the mix live, and the change is
-[remembered like any menu setting](ui.md#menu-settings-persist); the launcher's
-*A/V & Emu* tab (*Video* category) has *CRT shader* and *Shader strength*
-rows for the same.
-`COPPERLINE_SHADER=crt|tv|scanlines|mask|none|PATH.wgsl` and
-`COPPERLINE_SHADER_STRENGTH=0.0..1.0` override the config for a single run.
-There is no command-line flag.
-
-Interactive screenshots include the selected shader. Scheduled screenshots
-(`--screenshot-after`), frame dumps (`--dump-frames`), video recordings, the
-[control protocol](../debugger/control.md)'s capture methods and the web
-frontend all read the CPU presentation buffer, which the shader never
-touches, so those captures stay comparable whatever is selected here. Individual
-frames also skip the pass in three cases: while a menu or overlay panel is
-open (a phosphor mask and a curved face make overlay text unreadable), for
-frames coming from an RTG board's scanout (see `[rtg]` below), and for
-programmable multisync scan modes -- a 31 kHz scanout has no 15 kHz line
-structure to reproduce.
-
-`bezel` frames the window's picture with a monitor front, drawn at the
-window's resolution so it stays sharp at any size, with the picture keeping
-its aspect inside the opening. Three settings:
-
-- `"off"` (the default) -- no frame; the picture fills the display.
-- `"1084"` -- the monitor the Amiga shipped with: a pale cabinet with a
-  darker moulding sunk around the tube, the model badge, the Copperline
-  name where the 1084 wore its maker's, and a red power lamp.
-- `"classic"` -- the plainer rounded frame Copperline drew before the 1084
-  arrived.
-
-The older `true` and `false` values, from when there was only one frame to
-turn on, are still read: `true` means `"1084"` and `false` means `"off"`.
-
-A drawn bezel also changes what its tube shows: the glass presents the
-whole captured raster -- every rendered line, with all the overscan border
-the framebuffer captures -- rather than the tighter TV aperture the plain
-window crops to. The raster fills the glass edge to edge the way a real
-set's overscanned picture does, border colour and all, and the opening's
-rounded corners crop into that border instead of into the picture, which
-the extra border keeps clear of the arcs.
-
-The bezel is independent of `shader` and composes with any preset: with
-`"crt"` (or `"tv"`) the bowed tube face sits inside the opening for the
-full monitor look. Cmd+M (macOS) / Alt+M turns it off and back on to whichever front is
-chosen and *Video Settings -> Monitor Bezel* picks the front, both
-[remembered like any menu setting](ui.md#menu-settings-persist); the
-launcher's *Monitor bezel* row (*A/V & Emu*, *Video*) sets it too, and
-`COPPERLINE_BEZEL` (a
-style name, or the old `1`/`0`) overrides the config for a single run.
-
-Interactive screenshots include the bezel; scheduled captures bypass it.
-It is skipped while a menu or overlay panel is open
-and for RTG scanout frames. Unlike the shader it does stay on for
-programmable multisync scans -- a frame has no line structure to get wrong.
-
-`bezel_stickers` names a folder of PNG images to draw onto the bezel as
-die-cut stickers, the way owners dress a real monitor with community and
-maker logos. Unset (the default) draws none. Every `*.png` in the folder
-becomes one decal (up to 16, alpha respected, large sources scaled down),
-laid along the cabinet's top band in file-name order with a slight
-alternating tilt; each picks up a soft drop shadow and the plastic's
-lighting so it reads as stuck on rather than pasted over. The folder is
-re-read when a machine starts, so editing it and restarting (or switching
-machine in the launcher) picks up changes; a folder that fails to load
-reports on the on-screen display and falls back to bare plastic.
-
-An optional `stickers.toml` in the folder chooses and places the images
-instead, one `[[sticker]]` table per decal, drawn in written order:
-
-```toml
-[[sticker]]
-image = "retro32.png"   # file name in the folder
-x = 0.32                # sticker centre, fraction of the front's width
-y = 0.935               # and of its height (down from the top)
-width = 0.11            # width as a fraction of the front's width
-rotate = -2.5           # degrees clockwise
-opacity = 1.0
-
-[[sticker]]
-image = "badge.png"     # no x/y: an auto slot on the top band
-```
-
-`x` and `y` come as a pair; a table without them takes the next automatic
-top-band slot (where `width` and `rotate` still override that slot's own).
-Height always follows the image's aspect. The same keys, as JSON, drive
-the web player's `#bezel-stickers` page hook
-([the browser chapter](browser.md)), so one sheet lays out identically in
-the app and on a hosting page.
-
-Stickers ride the bezel: they draw only while a front does, follow it
-through Cmd+M / Alt+M, and appear in interactive screenshots. Scheduled captures,
-frame dumps and recordings exclude them. `COPPERLINE_BEZEL_STICKERS` (a folder path, or empty for none)
-overrides the config for a single run.
-
-`perf_overlay` (default `false`) shows the performance overlay at start: a
-live readout of emulated fps, speed factor, per-frame emulation cost, host
-utilization, audio health, and pacer slips in the top-right corner of the
-display, one line per data point (see
-[the window chapter](ui.md#performance-overlay) for what each line means).
-Cmd+P (macOS) / Alt+P toggles it live
-([remembered like any menu setting](ui.md#menu-settings-persist)),
-`--perf-overlay` shows it for one run, and
-`COPPERLINE_PERF_OVERLAY=1|0` overrides the config for a single run; the
-launcher's *Perf overlay* row (*A/V & Emu*, *Display*) writes it. Like the
-transient message overlay it is presentation only. Interactive screenshots
-include it; scheduled screenshots, frame dumps, and recordings exclude it.
-
-`tint` recolours the picture like the phosphor of a monochrome monitor:
-`"bw"` (black and white), `"green"` and `"amber"` (the two classic
-monochrome phosphors), or `"sepia"`; `"none"` (the default; `"off"` is
-accepted) presents full colour. These are the five looks the web frontend's
-*Screen* selector offers, produced by the same colour chain, so a tint
-chosen in the browser matches the desktop. It composes with `shader` --
-green phosphor under the `crt` preset makes a convincing monochrome tube.
-Interactive screenshots include the tint. Scheduled screenshots, frame dumps,
-recordings and headless runs stay untinted; the status bar and overlay
-menus keep their colours, and RTG board scanout (the monitor on the
-board's own output, not the Amiga's video output) is never tinted. The
-menu's *Screen Tint* item changes the tint live, and the change is
-[remembered like any menu setting](ui.md#menu-settings-persist); the launcher's
-*A/V & Emu* tab (*Video* category) has a *Screen tint* row for the same.
-`COPPERLINE_TINT=bw|green|...` overrides the config for a single run.
-
-`menu_scale` draws the pop-up menu at `"1x"` (the default) or `"2x"` -- the
-whole menu, rows and text together.
-*Video Settings -> Menu Size* changes it live
-([remembered like any menu setting](ui.md#menu-settings-persist)),
-`--menu-scale` sets it on the command line, and the launcher's A/V &
-Emu page (Display category) has a *Menu size* picker for the same.
-
-`window_scale` multiplies the normal window width and height in logical host
-pixels: `2` opens at twice the normal size on both standard and HiDPI displays.
-It accepts 0.5 through 4.0, including fractional values such as 1.5, and
-defaults to 1. The window keeps this multiple when its canvas changes, such
-as when hiding the status bar, until manually resized. The host may limit
-the requested size to the available desktop area. Screenshots and headless
-captures keep their usual resolution.
-
-`maximized` opens a normal, decorated window filling the available desktop
-area, keeping the title bar and desktop taskbar visible where the platform
-provides them. `--maximized` selects this mode from a build pipeline:
-
-```sh
-copperline --run build/hello --window-scale 2
-copperline --run build/hello --maximized
-```
-
-`track_display` chooses what the status bar's floppy counter reads: the track
-number (`"track"`, the default, 0-159) or the cylinder and side with a decimal
-point between them (`"cylinder"`, so track 81 reads `40.1`). In cylinder mode
-the first figure changes with every head step, in time with the step sound,
-and the last digit is the side the guest has selected. *Video Settings ->
-Track Display* switches it live, and the launcher's Display category has a
-*Track display* row for the start-up value.
-
-`full_screen` opens the window fullscreen at start (borderless), and
-`status_bar` chooses whether the status bar starts visible. The runtime
-toggles -- `Cmd+F` / `Alt+F` for fullscreen and `Cmd+Shift+F` /
-`Alt+Shift+F` for the status bar, plus their menu items -- flip either live,
-and the new state is
-[remembered like any menu setting](ui.md#menu-settings-persist). On the command line
-`--full-screen` / `--windowed` set the fullscreen state and `--show-status-bar` /
-`--hide-status-bar` set the status bar; the launcher's A/V & Emu page (Display
-category) has *Start fullscreen* and *Status bar* toggles for the same. Left
-unset they keep the defaults: windowed, status bar shown. `--windowed` also
-clears maximization; the last of `--full-screen`, `--maximized`, and
-`--windowed` wins. In a config that enables both `full_screen` and
-`maximized`, fullscreen takes precedence. Canvas changes leave a maximized
-window at its desktop size; restoring it resumes the normal canvas sizing.
-
-`monitor` chooses the host display for the main window. The launcher's
-*Host monitor* picker is in A/V & Emu, Display. It shows the connected
-displays with their names and resolutions; Run applies the choice and Save
-retains it. Monitor selection also applies when entering fullscreen later.
-The *Window position* field on that page accepts `X, Y`; emptying it restores
-automatic placement. Coordinates are logical pixels from the chosen display's
-top-left corner, including negative offsets. With `monitor = "auto"`, a
-specified position uses the primary display. Without a position, a selected
-display centres the window; `auto` leaves placement to the host. Fullscreen
-and maximized windows ignore the coordinates.
-
-```sh
-copperline --list-monitors
-copperline --monitor 2 --full-screen
-copperline --monitor "External display" --maximized
-copperline --monitor 2 --window-position 100 80
-```
-
-The default, `"auto"`, leaves placement to the host and enters fullscreen on
-the window's current monitor. `"primary"` selects the primary display when
-the host reports one. Numbers start at 1 and refer to `--list-monitors`;
-their ordering can change when displays are connected or disconnected.
-Names match exactly. `"name:primary"` or `"name:2"` selects a display literally
-named `primary` or `2`. The launcher saves unique names with this prefix,
-using numbers for unnamed displays or duplicate names. An unavailable
-display, ambiguous name or unreported primary display logs a warning and
-falls back to automatic placement without changing the saved preference.
-
-Windows, macOS and X11 can place normal and maximized windows on the selected
-display. On Wayland, the compositor controls ordinary window placement;
-Copperline can request fullscreen on a selected display, subject to the
-compositor's policy. Wayland does not report a primary monitor, so use a
-name or number there. Window positions are also compositor controlled on
-Wayland. Headless captures ignore monitor selection and position, and
-`--list-monitors` loads no ROM or machine configuration.
-
-Saved auto-launch configurations use these window preferences too. Changing
-`window_scale` by running a configuration from Debug applies the new size when
-returning to Play, leaving the inspector workspace at its current size.
-
-Rendering completed frames uses a worker thread by default so emulation can
-advance while the previous frame is painted. The worker is an implementation
-detail of presentation: screenshots, frame dumps, and recordings wait for
-the exact frame they save. `COPPERLINE_THREADED_RENDER=0` forces the old
-synchronous render path for comparison. Presenting the composed frame --
-the texture upload, the GPU passes and the wait for the display's vsync --
-runs on a second worker, so the main thread's redraw ends at hand-off;
-`COPPERLINE_THREADED_PRESENT=0` presents from the main thread instead.
-
-(custom-wgsl-shaders)=
-### Custom WGSL shaders
-
-Pointing `shader` at a `.wgsl` file loads a fragment shader of your own into
-the same pass. The quickest start is to copy one of the presets --
-`src/video/window/shaders/scanlines.wgsl`, `mask.wgsl`, `crt.wgsl` or
-`tv.wgsl` in the source tree -- and edit its `fs_main`. The block between
-the `--- begin shared contract ---` and `--- end shared contract ---`
-markers in those files is the contract, and is byte-identical in all four.
-
-A shader must declare exactly these bindings and both entry points:
-
-```wgsl
-struct CrtUniforms {
-    // Display sub-rect of src_tex in UV space: xy origin, zw size.
-    src_rect: vec4<f32>,
-    // xy: viewport size in physical pixels. zw: source display texels.
-    size: vec4<f32>,
-    // x: strength, 0 (no-op) to 1 (full). y: scanline count across the
-    // display height. zw: preset-internal, do not rely on them.
-    params: vec4<f32>,
-    // y: hi-res pixels across the display rect. x and zw: preset-internal
-    // and reserved, zero for a custom shader.
-    params2: vec4<f32>,
-};
-
-@group(0) @binding(0) var src_tex: texture_2d<f32>;
-@group(0) @binding(1) var src_samp: sampler;
-@group(0) @binding(2) var<uniform> u: CrtUniforms;
-
-struct VOut {
-    @builtin(position) pos: vec4<f32>,
-    @location(0) uv: vec2<f32>,
-};
-
-@vertex
-fn vs_main(@builtin(vertex_index) idx: u32) -> VOut {
-    // Fullscreen triangle; the viewport restricts it to the display rect.
-    let tc = vec2<f32>(f32((idx << 1u) & 2u), f32(idx & 2u));
-    var out: VOut;
-    out.uv = tc;
-    out.pos = vec4<f32>(tc * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0), 0.0, 1.0);
-    return out;
-}
-
-// Sample the display region only, clamped half a texel inside src_rect so
-// a linear tap on the bottom edge never blends in the status bar's first
-// row underneath it.
-fn sample_display(uv: vec2<f32>) -> vec4<f32> {
-    let half_texel = 0.5 * u.src_rect.zw / max(u.size.zw, vec2<f32>(1.0));
-    let lo = u.src_rect.xy + half_texel;
-    let hi = u.src_rect.xy + u.src_rect.zw - half_texel;
-    let tc = clamp(u.src_rect.xy + uv * u.src_rect.zw, lo, hi);
-    return textureSample(src_tex, src_samp, tc);
-}
-
-@fragment
-fn fs_main(in: VOut) -> @location(0) vec4<f32> {
-    let uv = clamp(in.uv, vec2<f32>(0.0), vec2<f32>(1.0));
-    let base = sample_display(uv);
-    let strength = clamp(u.params.x, 0.0, 1.0);
-
-    // Your own look goes here. This one is a green monochrome monitor with
-    // a gap between beam passes at the emulated line pitch.
-    let lines = max(u.params.y, 1.0);
-    let profile = 0.5 - 0.5 * cos(6.283185307 * uv.y * lines);
-    let luma = dot(base.rgb, vec3<f32>(0.299, 0.587, 0.114));
-    let tube = vec3<f32>(0.2, 1.0, 0.35) * luma * (0.6 + 0.4 * profile);
-
-    // Mixing back toward the untouched sample keeps strength 0 a no-op.
-    return vec4<f32>(mix(base.rgb, tube, strength), 1.0);
-}
-```
-
-Notes:
-
-- All three bindings are fragment-visibility only. `vs_main` cannot read
-  them, so all the work happens in `fs_main`.
-- Sampling goes through `src_rect`. The pass draws over the display
-  rectangle of a texture that also carries the status bar below it, and the
-  half-texel inset is what keeps the status bar's separator hairline out of
-  the bottom of a magnified picture.
-- Of the uniforms, a custom shader can count on `src_rect`, `size`,
-  `params.x` (strength), `params.y` (scanline count) and `params2.y` (the
-  picture's width in hi-res pixels, which `size.z` is not on a
-  high-density screen, where the window supersamples the texture).
-  `params.z`, `params.w`, `params2.x` and `params2.zw` carry the built-in
-  presets' own look parameters, are zero for a custom shader, and are
-  reserved for future use. A copy of `crt.wgsl` or `tv.wgsl` therefore
-  draws a flat face with no corner falloff; write the curvature and
-  vignette into the copy as constants to keep them.
-- Making strength `0.0` a visual no-op is a convention, not something the
-  loader enforces, but the *Shader strength* control and
-  `COPPERLINE_SHADER_STRENGTH` are only useful if you honour it.
-
-The file is read and checked when the window is created, when the launcher
-starts a machine, and every time *Video Settings -> CRT Shader -> Custom* is
-chosen, which re-reads it from disk. To reload a shader live, leave the
-emulator running, edit the file, then pick **Custom** again.
-
-The check parses and fully validates the file and looks for the two entry
-points, all before any GPU pipeline is built, so a mistake is reported as
-WGSL with its line and column rather than as a driver error. Files over
-1 MiB are refused unread: a shader that big is almost certainly a mistyped
-path.
-Whatever goes wrong -- a missing file, a syntax error, a missing `fs_main` --
-the full diagnostic goes to the log, a one-line summary appears in the
-window's on-screen message, and the shader falls back to off. A bad custom
-shader never fails the config, and never stops the machine from running.
+See [Display, shaders, and bezels](display.md) for framing, integer scaling,
+autocrop, CRT shader presets, monitor bezels/stickers, window placement, and
+[Custom WGSL shaders](display.md#custom-wgsl-shaders).
 
 ## `[audio]`
 
@@ -2130,7 +1318,7 @@ find by itself; left out (the default), it looks beside Copperline, on the
 environment variable outranks it for one run.
 
 The configuration screen's **A/V & Emu -> Recording** page edits every key
-in this section (see [the configuration screen](ui.md#machine-configuration-screen)), and
+in this section (see [the configuration screen](launcher.md#machine-configuration-screen)), and
 writes it out with the rest of the configuration.
 
 The camera button and `Cmd+S` / `Alt+S` save the displayed picture with its
@@ -2139,238 +1327,24 @@ current effects. Native screenshots use `Cmd+Option+S` on macOS or
 captures. The retired `native_screenshot_button` key is accepted and ignored
 when reading older configs, and omitted when saving them.
 
-## `[input]`
+## `[input]` -- controllers, mouse capture, and key remapping
 
 ```toml
 [input]
-port1 = "mouse"           # mouse | gamepad-mouse | joystick | cd32 | analogue | lightpen | none
-port2 = "joystick"        # same values except gamepad-mouse; default "cd32" on the CD32 profile
-# port3 = "joystick"      # parallel-port four-player adapter sockets:
-# port4 = "joystick"      #   joystick | none (see [parallel] joystick-adapter)
-joystick = "gamepad"      # "gamepad" (default) or "keyboard"
-mouse_sensitivity = 50    # host mouse speed 0-100 (50 default = neutral multiplier)
-mouse_capture = "click"   # when to grab the mouse: click | auto | manual
-middle_click_release = false # middle click releases capture instead of reaching the guest
-autofire_hz = 0           # pulse a held fire button at this rate; 0 = off
+port1 = "mouse"              # mouse | gamepad-mouse | joystick | cd32 | analogue | lightpen | none
+port2 = "joystick"           # same except gamepad-mouse; "cd32" on CD32
+# port3 = "joystick"         # parallel-port 4-player multitap: joystick | none
+# port4 = "joystick"
+joystick = "gamepad"         # "gamepad" (default) or "keyboard"
+mouse_sensitivity = 50       # 0-100 (50 = neutral default)
+mouse_capture = "click"      # click | auto | manual
+middle_click_release = false # middle click releases capture
+autofire_hz = 0              # 0 (off) to 30 Hz
 ```
 
-(port-devices)=
-### Port devices
-
-`port1` and `port2` name the controller device plugged into each game port.
-Either port accepts any device, as on real hardware:
-
-- `mouse` -- a quadrature mouse. Its three buttons are the left (`/FIRx`),
-  right (`POTxY`), and middle (`POTxX`) lines.
-- `gamepad-mouse` (port 1 only) -- the same quadrature mouse, moved by a
-  gamepad as well as by the host mouse: the d-pad and left stick move the
-  pointer and the pad's two buttons click. While it is chosen the pad
-  drives no joystick port (see [Controller ports](ui.md#controller-ports)).
-- `joystick` -- a digital switch joystick with a fire button and a second
-  button on the `POTxY` line.
-- `cd32` -- a CD32 joypad: a digital joystick plus the serial button
-  protocol lowlevel.library reads (Red/Blue ride the fire/button-2 lines;
-  Green, Yellow, Play, Rewind and Forward exist only serially).
-- `analogue` -- analogue paddles or a proportional stick presenting
-  resistances on the `POTxX`/`POTxY` pins, with the two paddle buttons on
-  the left/right direction lines. No live host device maps to it yet:
-  drive it with `--pot-after` scripting or the control protocol's
-  `input.analogue` method (positions default to centre).
-- `lightpen` (alias `lightgun`) -- a light pen or light gun. Its
-  photodetector pulls the port's pin 6 (`/FIRx`) low as the beam sweeps
-  past it, and on the board that pin is also Agnus's `LP` input: while
-  `BPLCON0` `LPEN` is set, `VPOSR`/`VHPOSR` then read the latched beam
-  position instead of the live counters (ECS/AGA `BEAMCON0` `LPENDIS`
-  switches the readback to the live counters). Only one game port is wired to `LP`: port 1 on
-  the A1000, port 2 on the A500 and every later Amiga -- a pen in the
-  other port has a working switch but its pulses reach nothing, and
-  Copperline logs a warning at start-up. The pen's tip switch (a gun's
-  trigger) is the port's third-button line (`POTxX`, read through
-  `POTGOR`), since `/FIRx` is the pulse line itself. In the window the
-  pen follows the host pointer over the display and a left click presses
-  the switch; headless, `--pen-after SECS X Y` holds it over a pixel of a
-  `--screenshot-after` capture and `--joy-after SECS red MS
-  PORT` or `--click-after SECS left MS PORT` works the switch. The
-  control protocol has `input.pen`.
-- `none` -- an empty port.
-
-`port3` and `port4` are the two sockets of the passive parallel-port
-four-player adapter (see [`[parallel]`](#parallel-port)) and take only
-`joystick` or `none`. Naming a joystick there fits the adapter; an adapter
-named in `[parallel]` fills every socket these keys leave unset.
-
-The defaults are the stock wiring: a mouse in port 1 and a joystick in
-port 2 -- a CD32 pad on the CD32 profile, whose bundled controller the
-machine expects (an explicit key beats the profile; a real CD32 accepts any
-controller too). `--port1` / `--port2` override for one run, the runtime
-menu's **Port 1/2 Device** items hot-plug a device live, and the control
-protocol's `input.set_port` does the same from a script.
-
-With joysticks in both ports, two gamepads, a gamepad and the keyboard, or
-two keyboard mappings can drive them (see
-[Controller ports](ui.md#controller-ports)).
-
-### Joystick input source
-
-`joystick` selects the initial host source for the joystick/CD32-pad port.
-There are two explicit modes, so the active source is always visible rather
-than depending on whether a pad happens to be connected:
-
-- `gamepad` (the default) -- only a physical pad drives the joystick port.
-  The keyboard is left to the Amiga, so it passes straight through to a
-  Shell, an editor, or Workbench, and no keys are unexpectedly captured as
-  joystick input. With no pad connected there is simply no joystick input.
-- `keyboard` -- use the keyboard-joystick mapping (cursor keys plus the fire
-  keys), so the port stays usable without a controller. Only the keys for
-  controls the port's device has are kept from the Amiga keyboard: on a
-  plain joystick the CD32 pad's extra keys, Return among them, still type
-  (see [Controller ports](ui.md#controller-ports)).
-
-With one joystick/CD32-pad port the mode picks its source. With two, both
-sources are in play -- the gamepad and the cursor-key mapping drive one
-port each -- and the mode picks which source gets the lower-numbered port;
-whenever no physical pad is present, a second keyboard mapping on the
-numeric keypad (`8`/`2`/`4`/`6` directions, `0` fire, `.` second button)
-stands in for the gamepad, so two players can share one keyboard.
-
-The keyboard mapping drives whatever device its port carries. In
-particular, with mice in *both* ports the host mouse takes the
-lower-numbered one and, in `keyboard` mode, the cursor-key mapping drives
-the second as an emulated mouse: cursor keys move the pointer, the fire
-keys are the left button, `X` the right, `D` the middle.
-
-This only sets the starting mode. The status-bar toggle (the gamepad /
-keyboard icon next to the volume control), `Cmd+J` / `Alt+J`, the menu's
-**Joystick Input** item, and the launcher's *Input* tab all flip it live
-without changing the config. `--joystick MODE` overrides this for a single
-run. (`auto` is still accepted here as a backward-compatibility alias for
-`gamepad`; the old auto-detect mode has been removed.)
-
-`mouse_sensitivity` scales how fast the emulated pointer tracks the host
-mouse, 0-100. `50` (the default, shown as *Default* in the GUI) is a neutral
-multiplier, `0` is a quarter speed and `100` quadruple, on an exponential scale
-so each step is an even ratio. Captured and uncaptured mouse motion both compensate
-for the picture's display scale before this multiplier is applied. Captured
-movement uses logical host size, so a larger window or fullscreen picture does
-not increase mouse speed and monitor DPI does not change the sensitivity.
-Captured RTG motion uses the board's native pixels. Guest mouse
-preferences and host cursor acceleration can still affect the feel.
-It is a host-input scale applied to live mouse motion only: it never touches
-the emulated machine or scripted `--mouse-after` input, so headless and recorded runs stay
-deterministic. Set it from the launcher's *Input* tab or
-`--mouse-sensitivity N`, and adjust it live with `Cmd+Shift+>` / `Cmd+Shift+<`
-(`Alt+Shift+>` / `Alt+Shift+<` on Linux and Windows), which ramp while held.
-
-(mouse-capture)=
-### Mouse capture
-
-Capturing the mouse confines the host pointer to the window and hides the
-host cursor, so the Amiga pointer is the only one on screen. `mouse_capture`
-decides when that grab is taken:
-
-- `click` (the default) -- clicking the display grabs it. That click is a
-  window action and is not passed to the Amiga, so the first click the guest
-  sees is the first one aimed at it. In a fullscreen window with the status
-  bar hidden and no keyboard, MT-32 or Coppersynth strip under the display,
-  every click would land on the display, so there the grab is taken as in
-  `auto`: on focus, on entering fullscreen or hiding the status bar there,
-  and when a menu or panel closes or a machine starts.
-- `auto` -- grab as soon as the window has the focus, and again whenever it
-  regains it, so no host cursor is ever loose over the display. Entering
-  fullscreen grabs too. This suits a mouse-driven game or a fullscreen
-  session where the host desktop is not wanted.
-- `manual` -- only the shortcut grabs. Clicks on the display go straight to
-  the Amiga and the host cursor is left alone.
-
-`Cmd+G` / `Alt+G` releases and re-takes the grab by hand in every mode, and
-an explicit release is never undone automatically. Opening a panel or tool
-window borrows the cursor and hands the capture back when the last one
-closes.
-
-Set `middle_click_release = true` to release capture with the middle mouse
-button. This is off by default, so middle click reaches the guest as usual.
-While captured, the release click is consumed and any held guest mouse
-buttons are released. An uncaptured middle click keeps its usual behaviour.
-The launcher's *Input* tab has the same *Middle to release* setting.
-
-Uncaptured, host cursor motion over the display still drives the emulated
-mouse in every mode; this setting only decides when the grab is taken, not
-whether motion reaches the machine. Set it from the launcher's *Input* tab
-or `--mouse-capture MODE`.
-
-### Autofire
-
-`autofire_hz` turns a *held* fire button into a pulse train at that many
-presses per second; `0` (the default) leaves the button alone. It applies to
-live input only -- the gamepad and the keyboard mapping -- and never to
-scripted input (`--joy-after`, `--script`, the control protocol's
-`input.joy`), which must replay exactly the events it was given.
-
-The phase comes from emulated time, so the rate is the same under warp and
-on PAL or NTSC. Nothing about the emulated machine changes: the port sees an
-ordinary button being pressed and released on `/FIRx`. Only the fire button
-is pulsed; directions and the second button pass through untouched.
-
-`--autofire HZ` sets it for one run, and the menu's **Autofire** item cycles
-off / 3 / 5 / 8 / 12 / 16 Hz live. The maximum is 30 Hz -- above that the
-assert window is shorter than the frame the guest samples the port on.
-
-### Remapping the keyboard controller
-
-The keyboard-to-controller bindings are a host preference, not part of the
-emulated machine, so they live beside the gamepad calibration rather than in
-a machine config: the menu's **Input Mapping...** item edits them and Save
-writes `keymap.toml` next to `gamepads.toml` (see
-[Gamepad calibration](ui.md#gamepad-calibration) for the per-platform
-location). Any control may take several keys -- fire ships with four aliases
-so compact keyboards without the right-hand modifiers still work -- and
-binding a key removes it from wherever it was before, including from the
-other mapping, so the two controllers can never fight over one key. Deleting
-the file restores the built-in layouts, as does the panel's **Defaults**
-button.
-
-(remapping-amiga-keys)=
-### Remapping Amiga keys
-
-A host key types the Amiga key in the same place on the keyboard, whatever
-the host layout prints on it, so the guest's own keymap decides what it
-types. Copperline reads the key's position (its scancode), not the symbol
-the host keymap gives it, so remapping a key in the host keymap --
-`xmodmap`, or an XKB option such as `ctrl:nocaps` -- does not reach the
-Amiga. The same `keymap.toml` carries a `[keyboard]` table that
-does: each entry moves one host key to another Amiga key, or to none at
-all. The **Amiga Keys** tab of the **Input Mapping...** panel edits it (see
-[Input mapping](ui.md#input-mapping)), and the file can be written by hand:
-
-```toml
-[keyboard]
-CapsLock = "ctrl"       # Caps Lock types Ctrl
-ControlLeft = "caps"    # and Left Ctrl types Caps Lock: a swap
-Insert = "help"         # a home for the Help key
-NumLock = "kplparen"    # and for the keypad brackets a PC keypad lacks
-ScrollLock = "kprparen"
-F11 = "none"            # F11 (Help by default) types nothing
-```
-
-Host keys are named as the [winit `KeyCode`](https://docs.rs/winit/0.30/winit/keyboard/enum.KeyCode.html)
-spells them (`CapsLock`, `ControlLeft`, `IntlBackslash`, `Numpad7`). These
-names follow US keyboard positions even when the [Input Mapping
-panel](ui.md#input-mapping) shows a local label. On French AZERTY, for
-example, the host **A** key is `KeyQ` and **Z** is `KeyW`. The
-Amiga key is any name or raw key code `--press-after` takes (see
-[Scripted input events](headless.md#scripted-input-events)), or `none`.
-Host keys with no entry keep their own place. Entries a build does not recognise are skipped
-with a warning, and a file holding only a `[keyboard]` table keeps the
-built-in controller layouts.
-
-A key bound to a keyboard-controller control still drives the controller
-while that mapping drives a port, and types its Amiga key otherwise. The
-host shortcuts keep the host's own modifiers: `Cmd`/`Alt` shortcuts need the
-real key, whatever it types on the Amiga. On macOS the system reports the
-Caps Lock key only as a lock state, never as a press and release, so a
-`CapsLock` entry has no effect there. The remap is the desktop window's
-and `--terminal`'s; the libretro core and the web player take their keys
-from their own host's input mapping.
+See [Input, controllers, and key mapping](input.md) for device wiring,
+four-player multitap setup, mouse capture/sensitivity, keyboard-joystick
+controls, gamepad calibration, and host key remapping (`keymap.toml`).
 
 ## `[serial]` -- serial port and MIDI
 
@@ -2614,9 +1588,22 @@ port a printer driver is driving as outputs is left alone.
 joystick; naming a joystick there fits the adapter by itself, and an adapter
 named here fills every socket left unset. Up to four host gamepads and the
 two keyboard mappings reach the sockets through the usual routing (see
-[Controller ports](ui.md#controller-ports)), and `--joy-after ... 3` /
+[Controller ports](input.md#controller-ports)), and `--joy-after ... 3` /
 `--joy-after ... 4`, `--script`, and the control protocol's `input.joy`
 drive them directly.
+
+## Choosing a storage option
+
+| Backend | Config section | Best for |
+|---|---|---|
+| **Floppy drives** | `[floppy]` / `[floppy.df0]`..`df3` | ADF/ADZ/DMS/IPF/SCP disk images and [physical drives via FluxBridge](fluxbridge.md) |
+| **Host folders** | `[[filesys]]` | Easiest way to share files live with the host (no disk image needed; Kickstart 1.3+) |
+| **Virtual hardfile (`copperhf`)** | `[copperhf]` | Fastest hard-disk images (HDF/HDZ/CHD/VHD) with built-in autoboot ROM on any model |
+| **Motherboard IDE** | `[ide]` | Authentic A600, A1200, and A4000 IDE hard disks and ATAPI CD-ROMs |
+| **Zorro SCSI** | `[scsi]` | Authentic A2091, A3000 onboard, and A4091 SCSI hard disks and CD-ROMs |
+| **Zorro IDE (`lide`)** | `[lide]` | Adding fast autobooting IDE/ATAPI to an A500, A2000, or big-box Amiga |
+| **PCMCIA / SF2000 SD** | `[pcmcia]` / `[sf2000sd]` | A600/A1200 CF/SRAM cards and SF2000 SD card controllers |
+| **Physical disks & tape** | `[[host_disk]]` / `[[tape]]` | [Real host hard disks/CF cards](host-disks.md) and file-backed SCSI tape drives |
 
 ## `[floppy]` and `[floppy.df0]` .. `[floppy.df3]`
 
@@ -2887,7 +1874,7 @@ carries its own RDB** -- those priorities live inside the image, where
 HDToolBox put them -- and Copperline logs a warning if you set it on one.
 
 The configuration screen edits `bootpri` on the *Storage* tab's **Boot
-Priority** sub-page, one row per drive (see [](ui.md)): a Priority number
+Priority** sub-page, one row per drive (see [the launcher](launcher.md)): a Priority number
 and a Bootable box, where a cleared box is the -128 sentinel. A drive left at 0 with
 no cascade default writes no `bootpri` key.
 
@@ -3248,7 +2235,7 @@ The Seagate 2.5" drives also park their heads after 5 seconds without a
 command, so the next access seeks in from the edge.
 
 The configuration screen sets the timing of every section at once on its
-*A/V & Emu -> Emulation* page (see [](ui.md)).
+*A/V & Emu -> Emulation* page (see [the launcher](launcher.md)).
 
 Commodore never documented which drives it fitted, so `period` follows
 owner reports and reviews:
@@ -3682,7 +2669,7 @@ game = "Turrican.lha"       # .lha, .zip, or a folder with a .slave
 # library = "..."           # unpacked games and saves; default:
 #                           # <host data dir>/whdload/save
 # kickstarts = "..."        # directory scanned for Kickstart images; default:
-#                           # the rom's directory, then <library>/Kickstarts
+#                           # rom's dir, then <save-data>/Kickstarts, then beside support archives
 # args = "ButtonWait"       # extra WHDLoad command-line options
 # machine_type = "auto"     # or "copperline" to boot on this machine
 # whd_package = "..."       # your own WHDLoad_usr.lha
@@ -3847,329 +2834,46 @@ defaults; the launcher's Zorro tab edits the same values). See
 [](../zorro) for the metadata format, the plugin ABI, and how autoconfig
 assigns addresses.
 
-## `[a2065]` -- Ethernet
-
-```toml
-[a2065]
-net = "nat"   # or "bridge", "loopback"; "none" for an isolated NIC
-# interface = "en0"  # required for "bridge"
-```
-
-`[a2065]` fits a Commodore A2065 Ethernet board (Am7990 LANCE) on the Zorro
-chain; `--a2065-net BACKEND` is the matching per-run flag, and the launcher's
-**I/O Ports** tab (Networking page) has the same picker. `net` selects the
-host network backend:
-
-- `"nat"` -- userspace NAT: the guest gets outbound IPv4 internet through a
-  virtual gateway with no host privileges or setup, identically on Linux,
-  macOS, and Windows. Configure the guest's TCP/IP stack with IP
-  `10.0.2.15`, netmask `255.255.255.0`, gateway `10.0.2.2`, DNS `10.0.2.3`
-  (or let it BOOTP/DHCP). Outbound only, IPv4 only. "Outbound" includes the
-  host itself: a connection to the gateway address `10.0.2.2` reaches the
-  host's loopback interface on the same port, so guest software can talk to
-  services listening on `127.0.0.1`. Do not enable NAT for a guest you would
-  not let connect to those.
-- `"bridge"` -- attaches complete Ethernet frames directly to `interface`, so
-  the Amiga is a separate station on the physical LAN and can accept inbound
-  connections from LAN peers. Use `copperline --list-net-interfaces` for exact
-  identifiers, or `--a2065-interface NAME` (which implies the bridge backend).
-  Configure the guest by DHCP from the real LAN or with an address appropriate
-  to that LAN. The guest can reach peers and the router; communication with the
-  host's own IP is adapter/OS-dependent and is not guaranteed. Frames keep the
-  Amiga's source MAC, so Wi-Fi is best-effort: many access points reject a
-  second source MAC behind one wireless station. Copperline reports adapter,
-  driver, and permission failures at startup instead of falling back to NAT.
-- `"loopback"` -- echoes transmitted frames back (self-contained, useful
-  for driver bring-up).
-- `"none"` -- the NIC is fitted but isolated.
-
-Omit the section entirely for no board. Host networking is inherently
-non-deterministic: inbound frames arrive on the host's schedule, not the
-emulated clock, so a NIC board breaks byte-identical replay and save-state
-determinism while traffic flows. A save state stores the bridge adapter
-identifier and must be restored on a host where that adapter can be
-opened. See [](../zorro) for board details, platform bridge setup, and the
-NAT's limitations.
-
-## `[toccata]` -- AD1848 sound board
-
-```toml
-[toccata]
-enabled = true
-```
-
-`[toccata]` fits a MacroSystem Toccata sound board (an AD1848 codec) on the
-Zorro chain. Its stock, open-source AHI driver (`toccata.audio`) works
-unmodified, so any AHI-aware guest application gets 16-bit sound with no
-Copperline-specific setup. No other options exist yet. Omit the section
-(or `enabled = false`) for no board. The launcher's **I/O Ports** tab
-(Audio page) has the matching fit/don't-fit toggle. The board's output
-joins the mixer as the `toccata` source for
-`--audio-stems` (see [](headless.md)); see [](../zorro) and
-[](../internals/toccata) for the register model.
-
-## `[mhi]` -- virtual MPEG audio decoder board
-
-```toml
-[mhi]
-enabled = true
-```
-
-`[mhi]` fits a virtual MPEG-1/2/2.5 Layer III audio decoder board on the
-Zorro chain, serving the Amiga MHI API through the ported
-`mhi_copperline.library`, so MHI-aware guest software (AmigaAMP, for
-example) gets hardware-accelerated MP3 decoding. No other options exist
-yet. Omit the section (or `enabled = false`) for no board. It needs a build
-with the `mhi` feature (on by default; off only for the wasm32 build). The
-launcher's **I/O Ports** tab (Audio page) has the matching fit/don't-fit
-toggle.
-
-The guest library is not auto-installed: copy the committed artifact,
-`guest/mhi/mhi_copperline.library`, into the guest's `LIBS:mhi/` drawer.
-AmigaAMP (and other MHI clients) find MHI drivers by scanning `LIBS:mhi/`
-for `mhi#?.library`, so the file must sit in that drawer under a matching
-name; check the player's own `MHISupport`/`MHI-Driver` settings if it does
-not pick up the library automatically. The board's decoded output joins
-the mixer as the `mhi` source for `--audio-stems` (see [](headless.md)).
-The board consumes each descriptor's bitstream at the decoded audio's own
-emulated-time rate, so playback through it is deterministic and
-byte-for-byte reproducible, like `--audio-wav` captures of the rest of
-Copperline's audio path. See [](../zorro) and [](../internals/mhi)
-for the register model.
-
-## `[hostsocket]` -- bsdsocket.library without a guest TCP/IP stack
+## `[a2065]` and `[hostsocket]` -- networking
 
 ```toml
 [hostsocket]
-net = "nat"   # or "bridge", "loopback", "host"; "none" for a dead wire
-# interface = "en0"       # required for "bridge"
-# dns_server = "10.0.2.3" # only used when resolver = "dns" (see below)
-# hostname = "amiga"      # gethostname() return value (cosmetic)
-# address = "192.168.1.50/24" # interface address; only for "bridge" (see below)
-# gateway = "192.168.1.1"     # default gateway; only for "bridge" (see below)
-# resolver = "dns"            # gethostbyname() via dns_server directly instead
-#                             # of the host's own resolver (the default under
-#                             # "nat"/"bridge"/"host"); see below
+net = "nat"   # "nat", "host", "bridge", "loopback", or "none"
+
+# Or, for a real guest TCP/IP stack (AmiTCP / Miami / Roadshow):
+[a2065]
+net = "nat"   # "nat", "bridge", "loopback", or "none"
+# interface = "en0"  # required for "bridge"
 ```
 
-`[hostsocket]` fits the bundled HostSocket board: `bsdsocket.library` for the
-guest, backed by a TCP/IP stack that runs on the host instead of inside the
-emulated CPU. Any bsdsocket-consuming application (an Aminet tool, an MQTT
-client, a game with an online mode) opens `bsdsocket.library` and calls
-`socket()`/`connect()`/`send()`/`recv()` as it would against AmiTCP or
-Roadshow, but there is no guest-side stack to install, configure, or boot:
-the library autoboots from the board's ROM on Kickstart 1.3 through 3.x and
-on the bundled AROS ROM. `--hostsocket-net BACKEND` is the matching per-run
-flag, and the launcher's **I/O Ports** tab (Networking page) has the same
-picker.
+See [Networking](networking.md) for choosing between HostSocket, A2065, and
+Hayes modem, backend options (`nat`, `host`, `bridge`, `loopback`), DNS
+resolution, and Windows/macOS/Linux bridge setup (`--install-net-helper`).
 
-`net` takes the same host network backends as the A2065 (see above for the
-`"nat"` and `"bridge"` details and caveats), with one difference: the guest
-never configures an IP address, because the host-side stack owns
-addressing. Under `"nat"` sockets reach the outside world; under
-`"loopback"` the guest can talk to itself (`127.0.0.1`) with fully
-deterministic behaviour, which makes `"loopback"` the right backend for
-reproducible headless tests of socket-using software. `gethostbyname()`
-works under `"nat"`, `"bridge"`, and `"host"` with no further configuration
-(see `resolver` below); under `"loopback"` lookups fail, since loopback
-never routes through a real resolver.
-
-`net = "host"` is a different kind of backend. Instead of terminating
-TCP/UDP on the board's own embedded TCP/IP stack and pushing frames through
-a NAT, bridge, or loopback backend, each socket operation
-(`socket`/`connect`/`send`/`recv`/`bind`/`listen`/`accept`/`sendto`/
-`recvfrom`/`getsockname`/`getpeername`) goes straight to a real host OS
-socket, as Amiberry's and WinUAE's bsdsocket emulation does. The guest
-shares the host's network identity instead of getting an address of its
-own: outbound connections work with no configuration at all (no interface
-address, no gateway, no pcap/TAP privileges), and a
-`bind()`/`listen()`/`accept()` server is a plain host port bind. This is
-not true bridging -- the Amiga gets no LAN IP -- but it covers the common
-reason for wanting bridge mode, with none of its setup. `interface`,
-`address`, and `gateway` are rejected under `"host"`, since the board has
-no interface of its own to configure. Raw ICMP (ping) is unaffected:
-`"host"` only handles TCP and UDP, and ICMP still goes through the board's
-smoltcp interface, which is fixed to `"loopback"` under `"host"`.
-Because the sockets are the host's own, guest software under `"host"` can
-connect to anything the host can, including services on `127.0.0.1`, and a
-guest server that binds the wildcard address listens on every host
-interface, where other machines on the network can reach it.
-
-`address` and `gateway` matter only under `"bridge"`. The defaults
-(`10.0.2.15/24` and `10.0.2.2`) are Copperline NAT's own virtual addresses:
-correct under `"nat"` and `"loopback"`, but meaningless on a real LAN, where
-nothing answers ARP for a `10.0.2.2` gateway. Set both to match the LAN
-`interface` is bridged to (`address = "192.168.1.50/24"`,
-`gateway = "192.168.1.1"`, say). There is no DHCP client, so pick a static
-address as you would for any other statically configured device on that
-network. Leave both unset for `"nat"` and `"loopback"`.
-
-`resolver` picks how `gethostbyname()` works, independent of the
-addressing above. Unset, it defaults to `"host"` under `"nat"`, `"bridge"`,
-and `"host"`: Copperline resolves the name through the host OS's resolver
-on a background thread -- the mechanism `[a2065]`'s NAT backend uses for
-its own DNS forwarding -- so lookups work with no `dns_server` to
-configure. `resolver = "dns"` makes the board's own smoltcp stack send a
-real DNS query to `dns_server` (default `10.0.2.3`, the NAT's DNS
-forwarder) over the fitted backend, which is how to target a *specific*
-resolver (an internal DNS server on a bridged LAN, for instance) rather
-than whatever the host uses. Under `net = "host"` that query goes out over
-the loopback interface and never gets an answer, so `"dns"` is of no use
-there. An explicit `resolver = "host"` is rejected under `"loopback"` and
-`"none"`, which get no resolver at all: a real host resolver would defeat
-loopback's byte-identical replay. Reverse lookups (`gethostbyaddr()`)
-ignore this setting and always send a PTR query to `dns_server`.
-
-Do not fit this board and also boot a real guest TCP/IP stack (AmiTCP,
-Roadshow, ...) in the same session: both would add a `bsdsocket.library`,
-and which one an application opens is undefined. Use `[a2065]` for testing
-real stacks and SANA-II drivers, and `[hostsocket]` for running or testing
-the applications above them. The determinism note on `[a2065]` applies
-here too: `"nat"`, `"bridge"`, and `"host"` traffic arrives on the host's
-schedule and breaks byte-identical replay, while `"loopback"` and `"none"`
-stay deterministic. The board state, open sockets included, rides in save
-states, but live TCP/UDP peers do not survive a restore. Under `"host"`
-every socket a save state remembers comes back closed (host OS socket
-handles are never part of the snapshot), so the guest sees each connection
-as dropped, as a resumed `"nat"` or `"bridge"` session already does for its
-live traffic.
-
-The board is implemented as a bundled WASM plugin (see [](../zorro)); its
-verification record against the external bsdsocktest conformance suite is
-in `crates/hostsocket-plugin/docs/bsdsocktest-status.md`.
-
-## `[zz9k]` -- ZZ9000 SDK crypto accelerator board
-
-```toml
-[zz9k]
-enabled = true
-# zorro = 3        # 2 or 3; default: 3 on a 32-bit CPU, else 2
-# size = "4M"      # Zorro III window, power of two 1M..256M; Z2 is fixed at 4M
-# int2 = false     # completion interrupt on INT2 instead of the INT6 default
-# seed = "..."     # reserved deterministic DRBG seed (1-64 hex digits); no current consumer
-```
-
-`[zz9k]` fits a register-compatible subset of the MNT ZZ9000's "SDK v2" service
-platform -- the CORE, MEMORY, and CRYPTO services -- with the crypto
-computed host-side: SHA-1/256/384/512, BLAKE2s, HMAC, Poly1305, ChaCha20,
-ChaCha20-Poly1305 and AES-GCM AEAD, X25519 and P-256 key exchange, P-256
-keygen, and ECDSA/RSA signature verification, all at host speed. The
-zz9000-sdk's unmodified Amiga-side software -- `zz9k.library`, the
-`zz9k-info`/`zz9k-hash`/`zz9k-aead`/... tools, and its accelerated AmiSSL
-build -- detects the board as it detects real hardware
-(manufacturer 0x6D6E, product 4 or 3), so TLS on an emulated 68k stops
-being bottlenecked by guest-side crypto. See [](../internals/zz9k) for the
-protocol contract and the pinned SDK revision.
-
-The board is pure compute: fitting it keeps the machine fully
-deterministic and replay-safe, and it works headless, in save states
-(including mid-operation), and on any machine profile. On Zorro II the
-window is pinned at 4M -- the only Zorro II size the SDK transport accepts
-shared-buffer allocations for -- and the SDK's Zorro II path polls instead
-of using the doorbell, which the board handles transparently. `zorro = 3`
-needs a CPU with a 32-bit address bus (68020/030/040/060, not the
-68EC020), like any Zorro III board. The other keys take effect only with
-`enabled = true`; setting them without it is an error.
-
-The guest picks the completion-interrupt line itself via the SDK's
-`ENV:ZZ9K_INT2` / `ZZ9000.CFG` convention; `int2` here sets what the
-board's config-key register reports (leave it false for the INT6 default
-unless guest-side software asks otherwise).
-
-Only the SDK services above exist: the real ZZ9000's RTG, USB, and
-Ethernet faces are absent (registers read zero, services report
-unsupported), so do not install the P96 `zz9000.card` display driver
-against this board -- it is harmless but shows nothing.
-
-## `[rtg]` -- RTG graphics card
+## `[rtg]`, `[toccata]`, `[mhi]`, `[zz9k]`, and `[cartridge]` -- expansion cards
 
 ```toml
 [rtg]
-card = "picasso2"
-vram = "2M"
-```
+card = "picasso2"    # "picasso2", "picasso2plus", "graffityz2", "graffityz3", "z3660", "none"
+vram = "2M"          # "1M" or "2M" (Picasso II / Graffity)
 
-`card` is `"picasso2"`, `"picasso2plus"`, `"graffityz2"`, `"graffityz3"`,
-`"z3660"`, or `"none"`; a machine takes at most one. All of these boards give
-the guest high-resolution, high-colour screens through Picasso96.
+[toccata]
+enabled = true       # MacroSystem Toccata 16-bit sound board (AHI)
 
-`"picasso2"` fits a Village Tronic Picasso II with a CL-GD5426 graphics
-controller. `"picasso2plus"` fits the later CL-GD5428 revision, reports its
-distinct autoconfig serial number, and wires vertical blank to INT2. Both are
-Zorro II boards, so they work with 68000/68010 and 24-bit 68EC020 machines as
-well as 32-bit CPUs. `vram` selects either real board's `"1M"` or `"2M"`
-memory configuration and defaults to `"2M"`; it is ignored for other cards.
-Install the Picasso96 `PicassoII.card` driver and its monitor file in the
-guest. The board starts on native Amiga pass-through and switches the
-Copperline display to RTG only while the guest enables a valid Picasso screen.
+[mhi]
+enabled = true       # Virtual MPEG audio decoder board (AmigaAMP)
 
-`"graffityz2"` and `"graffityz3"` fit Ateo Concepts' Graffity, which reuses
-the same CL-GD5428 core as Picasso II+ under its own autoconfig identity;
-`vram` selects `"1M"` or `"2M"` for either, same as the Picasso II family.
-`"graffityz2"` is a Zorro II board, so it works on any CPU. `"graffityz3"` is
-a Zorro III board and needs a 32-bit address bus (68020/030/040/060), same
-restriction as `"z3660"`. Install the Picasso96 `Graffity.card` driver and
-its monitor file in the guest -- it ships in the classic Aminet
-`Picasso96Install` package, so no separate download is needed.
+[zz9k]
+enabled = true       # ZZ9000 SDK crypto accelerator
 
-`"z3660"` is a Zorro III board. It comes fitted by default on the `A3000`
-and `A4000` profiles, whose stock CPUs have a 32-bit address bus; other
-machines leave the slot empty unless `card` asks for one. Like Zorro III RAM
-and `"graffityz3"`, it needs a 32-bit address bus (68020/030/040/060), and
-asking for it with a 24-bit CPU is an error. It needs the open-source
-Z3660.card driver installed in the
-guest (with its monitor in `DEVS:Monitors`). With that in place, Z3660 screen
-modes appear in ScreenMode, and the window shows the board's output when a
-screen is opened.
-
-The Z3660 board's stock monitor ships with the `DISPLAYCHAIN=NO` tooltype, which
-models the real hardware's separate RTG monitor and never hands the display
-back to the native screen. On a single-window emulator you usually want
-`DISPLAYCHAIN=YES`, so the one window follows whichever screen is active.
-
-(freezer-cartridge)=
-## `[cartridge]` -- freezer cartridge
-
-```toml
 [cartridge]
-model = "hrtmon"                # "none" (default), "hrtmon" or "demon2"
-# rom = "/roms/hrtmon.rom"      # an HRTMon cartridge image of your own
+model = "hrtmon"     # "none" (default), "hrtmon", or "demon2"
+# rom = "/roms/ar5-demon2.rom"
 ```
 
-`[cartridge]` fits an Action Replay-style freezer cartridge: a system
-monitor mapped into its own memory space that can interrupt and inspect
-running software at any time.
-
-- `model = "hrtmon"` fits the cartridge with the bundled HRTMon 2.39 monitor
-  (`hrtmon.rom`, found as described under
-  [Where bundled files are found](#bundled-assets)), built from upstream
-  source (`hrtmon-rom/README.md`) under GPL-2.0-or-later. `"none"` (the
-  default) leaves the slot empty.
-- `model = "demon2"` fits the A500/A500+ sidecar with 1 MiB of cartridge
-  RAM. It boots in stealth mode with a read-only EPROM and a disconnected
-  USB port. The monitor can enter on reset, on the freeze button, or on
-  its programmed CIA triggers.
-- `rom` requires a fitted cartridge model. For HRTMon, it optionally
-  replaces the bundled image with a compatible one bearing the `HRT!` tag
-  at offset 0 or 4. For DeMoN II, supply the board's 256 KiB EPROM image,
-  such as the DeMoN II hardware build of Action Replay 5. Select it with
-  `--cartridge demon2 --cartridge-rom PATH` or the launcher's
-  **Cartridge ROM** row.
-
-`--cartridge hrtmon` fits the cartridge from the command line, and the
-launcher's **System -> Freezer cartridge** row sets it.
-
-HRTMon maps a 1 MiB bank at `$A10000` and keeps live snapshots of the
-write-only custom and CIA registers. A freeze -- the menu's
-**Freeze (HRTMon)** item, `Cmd+Shift+B` / `Alt+Shift+B`, headless
-`--freeze-after SECS`, or the control protocol's `cartridge.freeze` method --
-asserts a level-7 NMI, which enters the HRTMon monitor at once. Enter `x` in
-the monitor to resume, or `help` for its commands.
-
-Cartridge memory, register snapshots, and an active monitor session are
-preserved across save states and rewind history. Input scripts and
-recordings log the button press itself as `freeze-after SECS`. See
-[](../internals/peripherals) for the architecture.
+Note that `A3000` and `A4000` profiles fit `[rtg] card = "z3660"` by default.
+See [Expansion cards](expansion.md) for Picasso96/AHI/MHI guest setup, ZZ9000
+options, and HRTMon / DeMoN II freezer usage.
 
 ## `[debug]` -- diagnostics
 

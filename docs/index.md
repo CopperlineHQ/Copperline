@@ -3,8 +3,8 @@ abstract: |
   Copperline is an Amiga emulator (OCS, ECS, and AGA) written in Rust.
   This documentation covers running and configuring the emulator, setting up
   machines from the A1000 and A500 to the A4000, CDTV, and CD32, using
-  expansion boards, running headless test sessions, and understanding the
-  emulator's architecture.
+  expansion boards, running headless test sessions, debugging Amiga software,
+  and understanding the emulator's architecture.
 ---
 
 # Copperline
@@ -30,58 +30,65 @@ Spaceballs' *State of the Art* (1992) running in Copperline.
 
 ## Documentation overview
 
-- [](guide/getting-started) -- Installation, building from source, and first boot.
-- [](guide/configuration) -- The `copperline.toml` reference for machine
-  profiles, memory, storage, expansion boards, and input.
-- [](guide/troubleshooting) -- Version matching, configuration upgrades, save-state
-  compatibility, common failures and known emulation limits.
-- [Changelog](changelog.md) -- User-visible changes and earlier compatibility milestones.
-- [](guide/ui) -- Window controls, status bar, keyboard shortcuts, and gamepad mapping.
-- [](guide/terminal) -- Showing and driving the machine inside a Kitty-protocol terminal, including over SSH.
-- [](guide/moonlight) -- Streaming a Linux container's picture, sound and controls to Moonlight.
-- [](guide/whdload) -- Direct launching and library management for WHDLoad packages.
-- [](guide/run) -- Booting straight into cross-compiled Amiga executables.
-- [](guide/fluxbridge) -- Using physical floppy drives through a Greaseweazle.
-- [](guide/host-disks) -- Giving the machine a real disk or storage card of the host's.
-- [](guide/host-cd) -- Playing the disc in one of the host's CD or DVD drives.
-- [](guide/mt32) -- Built-in Roland MT-32 emulation and front panel.
-- [](guide/coppersynth) -- Built-in General MIDI SoundFont synthesizer.
-- [](guide/modem) -- Hayes-compatible AT modem emulation over TCP.
-- [](guide/import-uae) -- Converting WinUAE, Amiberry, and FS-UAE configurations.
-- [](guide/winuae-state) -- Importing supported WinUAE save states and profiling resumed frames.
-- [](guide/netplay) -- Rollback netplay for two to four players across desktop instances or browsers.
-- [](guide/headless) -- Scripted, non-interactive execution for automated testing and CI.
-- [](guide/browser) -- WebAssembly build and web integration details.
-- [](guide/libretro) -- The libretro core for RetroArch and other libretro frontends.
-- [](guide/publishing) -- Bundling standalone player packages for specific games.
-- [](zorro.md) -- Writing data-driven and WebAssembly Zorro II/III expansion board plugins.
-- [Custom chip registers](reference/custom-registers/index.md) -- One reference
-  page per custom chip register (in the HTML manual and the debugger's help, not
-  the PDF).
-- [](debugger/window), [](debugger/console), [](debugger/headless), and
-  [](debugger/gdb) -- The Debug workspace, the debugger console, the headless
-  debugger, and the GDB remote stub.
-- [](debugger/reverse), [](debugger/waveform), and [](debugger/profiling) --
-  Reverse execution, VCD chipset waveform export, and per-frame profiling and
-  guest code coverage.
-- [](debugger/vscode) and [](debugger/vscode-bartman) -- VS Code setup, source debugging, and illustrated CPU/DMA and graphics profiling using the installable Bartman fork.
-- [](debugger/control) -- JSON-RPC control protocol (`copperline-ctl`) for automation, with an MCP server mode for coding agents.
-- [](debugger/dap) -- DAP launch, attach, stepping, and debug-information reference.
-- [](debugger/diverge) -- A/B divergence finder: two builds or two configs in lockstep, narrowed to the first differing frame and instruction.
-- [](debugger/disk-fault) -- Deterministic disk-fault injection for testing guest storage error handling.
-- [](debugger/workflows) -- Worked debugging workflows that combine these tools.
-- [](internals/architecture) -- Source layout, frame loop, and host boundary.
-- [](internals/timing), [](internals/chipset), [](internals/video),
-  [](internals/audio), [](internals/cpu), and [](internals/jit-performance) --
-  The timing model, chipset, video, audio, CPU implementations, and JIT
-  performance benchmarks.
-- [](internals/peripherals), [](internals/toccata), [](internals/mhi),
-  [](internals/copperhf), [](internals/zz9k), [](internals/picasso2), and
-  [](internals/graffity) -- Expansion hardware models and board protocols.
-- [](internals/netplay) and [](internals/savestate) -- Netplay architecture
-  and the save-state format.
-- [](internals/reference-docs) -- The in-repository reference documents behind
-  the timing models.
+### Start here
+
+- [](guide/getting-started.md) -- Installation, 60-second quick start, opening
+  files, and building from source.
+- [](guide/ui.md) -- Window controls, status bar, shortcuts, screenshots,
+  video/GIF recording, and save states.
+- [](guide/launcher.md) -- The interactive machine configuration screen and
+  Create Image workshop.
+- [](guide/input.md) -- Controller ports, mouse capture, keyboard joystick mode,
+  four-player multitap, gamepad calibration, and key remapping.
+- [](guide/troubleshooting.md) -- Common first-hour questions, version matching,
+  save-state compatibility, and known emulation limits.
+
+### Playing software & netplay
+
+- [](guide/whdload.md) -- Direct launching and library management for WHDLoad packages.
+- [](guide/netplay.md) -- Rollback netplay for two to four players and spectators across desktop and browsers.
+- [](guide/browser.md) -- Playing at `copperline.dev/try` and embedding the WebAssembly build.
+- [](guide/libretro.md) -- The libretro core for RetroArch and other libretro frontends.
+
+### Configuration & hardware
+
+- [](guide/configuration.md) -- Starter recipes, CLI flags, machine profiles, CPU, memory, and storage reference.
+- [](guide/display.md) -- Framing, integer scaling, autocrop, CRT shaders, monitor bezels, and custom WGSL shaders.
+- [](guide/networking.md) -- HostSocket (`bsdsocket.library`), A2065 Ethernet, NAT, and bridged LAN setup.
+- [](guide/expansion.md) -- RTG cards (Picasso II/II+, Graffity, Z3660), Toccata, MHI, ZZ9000 crypto, and freezer cartridges.
+- [](guide/toaster.md) -- NewTek Video Toaster 4000, Video Flyer, `flyerclip`, and `flyer-convert`.
+
+### Real hardware & MIDI
+
+- [](guide/fluxbridge.md) -- Physical floppy drives via Greaseweazle.
+- [](guide/host-disks.md) -- Attaching real host disks and CF cards.
+- [](guide/host-cd.md) -- Playing original discs from a host CD or DVD drive.
+- [](guide/mt32.md) and [](guide/coppersynth.md) -- Built-in Roland MT-32 emulation and General MIDI SoundFont synthesis.
+- [](guide/modem.md) -- Hayes-compatible AT modem emulation over TCP with BBS quick-start.
+
+### Development, automation & migration
+
+- [](guide/run.md) -- Booting straight into cross-compiled Amiga executables and `uaelib`.
+- [](guide/headless.md) -- Scripted non-interactive runs, captures, and CI testing.
+- [](guide/terminal.md) and [](guide/moonlight.md) -- Interactive Kitty-protocol terminal display (including over SSH) and Moonlight streaming.
+- [](guide/publishing.md) -- Bundling standalone native and single-file web game players.
+- [](guide/import-uae.md) and [](guide/winuae-state.md) -- Converting WinUAE/Amiberry/FS-UAE configs and importing WinUAE save states.
+
+### Debugging, extending & reference
+
+- [](debugger/overview.md) and [](debugger/workflows.md) -- Choosing the right debugger tool, number-base pitfalls, and worked debugging recipes.
+- [](debugger/window.md), [](debugger/console.md), [](debugger/reverse.md), [](debugger/profiling.md), and [](debugger/waveform.md) -- Built-in Debug workspace, console, reverse stepping, profiling/coverage, and VCD waveforms.
+- [](debugger/vscode.md), [](debugger/vscode-bartman.md), [](debugger/dap.md), and [](debugger/gdb.md) -- Source debugging in VS Code, Bartman's fork, DAP, and GDB.
+- [](debugger/control.md), [](debugger/headless.md), [](debugger/diverge.md), and [](debugger/disk-fault.md) -- JSON-RPC control protocol / MCP server, headless debugger, A/B divergence finder, and disk-fault injection.
+- [](zorro.md) -- Writing TOML RAM and WebAssembly Zorro II/III expansion board plugins.
+- [Custom chip registers](reference/custom-registers/index.md) -- Subsystem-grouped reference for every custom chip register (HTML manual and in-debugger help).
+
+### Internals & release notes
+
+- [](internals/architecture.md), [](internals/timing.md), [](internals/chipset.md), [](internals/video.md), [](internals/audio.md), [](internals/cpu.md), and [](internals/jit-performance.md) -- Architecture, timing model, chipset, video, audio, CPU, and JIT benchmarks.
+- [](internals/peripherals.md), [](internals/zorro.md), [](internals/toccata.md), [](internals/mhi.md), [](internals/copperhf.md), [](internals/zz9k.md), [](internals/picasso2.md), and [](internals/graffity.md) -- Expansion hardware models and autoconfig internals.
+- [](internals/netplay.md), [](internals/savestate.md), [](internals/testing.md), and [](internals/reference-docs.md) -- Netplay internals, save-state format, contributor test suites/diagnostics, and repository references.
+- [Changelog](changelog.md) -- User-visible changes and compatibility notes.
 
 ## Core design principles
 
