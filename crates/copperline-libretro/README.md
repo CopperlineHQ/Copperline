@@ -19,5 +19,5 @@ cargo test -p copperline-libretro
 ```
 
 The built shared library lands in `target/release/` (`libcopperline_libretro.so`,
-`libcopperline_libretro.dylib`, or `copperline_libretro.dll`) alongside
-`copperline_libretro.info`.
+`libcopperline_libretro.dylib`, or `copperline_libretro.dll`); the core info
+file `copperline_libretro.info` lives in `crates/copperline-libretro/`.

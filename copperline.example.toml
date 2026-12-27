@@ -721,7 +721,9 @@ video = "PAL"
 # master = { path = "/host/Games", filesystem = "ofs" }
 #
 # Custom drive timing profile (overrides or extends built-in drive profiles;
-# see docs/guide/configuration.md, "Drive timing" for full descriptions):
+# see docs/guide/configuration.md, "Drive timing" for full descriptions).
+# Specify either cylinders + sectors_per_track (single zone) or zones (multi-zone),
+# not both -- e.g. zones = [{ cylinders = 490, sectors_per_track = 36 }, ...]:
 # [[drive_profile]]
 # id = "quick-conner"
 # base = "conner-cp2064"
@@ -733,8 +735,7 @@ video = "PAL"
 # heads = 4
 # cylinders = 980
 # sectors_per_track = 32
-# zones = []                    # optional multi-zone recording tables
-# skew = 1
+# skew = [1, 1]                 # [track skew, cylinder skew] in sectors
 # overhead_ms = 1.5
 # buffer_kib = 32
 # prefetch_sectors = 16
