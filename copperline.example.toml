@@ -4,6 +4,32 @@
 # explicitly with `--config path/to/file.toml`. Any field can be omitted; a
 # missing field takes the default the comments below give.
 # docs/guide/configuration.md is the full reference.
+#
+# Sections in this file:
+#   Top-level         rom, extended_rom, fmv, fmv_rom, identify
+#   [paths]           output and media search folders
+#   [emulation]       warp, run-ahead, auto-launch, CPU/chipset pacing
+#   [cpu]             model (68000-68060), FPU, MMU, JIT, clock speed
+#   [machine]         profile (A1000..A4000, CDTV, CD32), RTC, battery RAM
+#   [debug]           chipset validation, crash dumps
+#   [cd]              CDTV/CD32 built-in CD drive
+#   [memory]          chip, fast, slow, motherboard, accelerator, Zorro III RAM
+#   [[zorro]]         custom RAM and WebAssembly expansion boards
+#   [a2065]           A2065 Ethernet (NAT, bridge, loopback)
+#   [hostsocket]      host-backed bsdsocket.library board
+#   [toccata] / [mhi] 16-bit audio and MPEG audio decoder boards
+#   [cartridge]       HRTMon and DeMoN II / Action Replay freezer cartridges
+#   [zz9k] / [rtg]    ZZ9000 SDK crypto and Picasso II / Graffity / Z3660 RTG
+#   [scsi] / [lide] / [copperhf] / [sf2000sd]   expansion storage controllers
+#   [chipset]         OCS/ECS/AGA revision, PAL/NTSC, genlock
+#   [video_slot]      NewTek Video Toaster 4000 and Video Flyer
+#   [ide] / [[drive_profile]] / [pcmcia]        onboard IDE, timing, PCMCIA
+#   [whdload]         direct WHDLoad boot and library paths
+#   [[filesys]] / [clipboard]                   host folders and clipboard sharing
+#   [display] / [recording]                     framing, shaders, bezels, video/GIF
+#   [audio] / [input] / [serial] / [parallel]   sound, controllers, MIDI/modem, parallel
+#   [floppy] / [floppy.df0..df3]                floppy drives and FluxBridge
+#   [[host_disk]] / [[tape]]                    physical host disks and SCSI tape
 
 # Kickstart ROM image: 512 KiB, or a 256 KiB Kickstart 1.x part (the A1000
 # profile takes its 64 KiB bootstrap ROM here instead). Byte-swapped EPROM
@@ -525,6 +551,7 @@ slow = "512K"
 # unit0 = "workbench.hdf"
 # unit1 = "data.hdf"
 # unit2 = "game.cue"
+# unit3..unit6 accept the same paths or table forms (up to 7 SCSI targets).
 # unit0 = { path = "workbench.hdf", bootpri = 6 }   # table form, as for [ide]
 
 # A built-in Zorro II IDE board compatible with LIV2's open-source
@@ -585,6 +612,7 @@ slow = "512K"
 # [copperhf]
 # unit0 = "workbench.hdf"
 # unit1 = { path = "data.hdf", bootpri = 6 }   # table form, as for [ide]
+# unit2..unit6 accept the same paths or table forms (up to 7 units).
 
 # The SF2000 accelerator's built-in Zorro II SD card controller: a 64K I/O
 # window over an SPI-mode SD card. card takes the same bare-path/table drive
@@ -693,11 +721,30 @@ video = "PAL"
 # master = { path = "/host/Games", filesystem = "ofs" }
 #
 # Custom drive timing profile (overrides or extends built-in drive profiles;
-# see docs/guide/configuration.md, "Drive timing" for all fields):
+# see docs/guide/configuration.md, "Drive timing" for full descriptions):
 # [[drive_profile]]
 # id = "quick-conner"
 # base = "conner-cp2064"
-# seek_ms = [4, 15, 30]
+# label = "Quick Conner 60 MB"
+# seek_ms = [4, 15, 30]         # [track-to-track, average, full-stroke]
+# write_seek_ms = [5, 16, 31]   # optional separate write seek curve
+# head_switch_ms = 2.0
+# rpm = 3600
+# heads = 4
+# cylinders = 980
+# sectors_per_track = 32
+# zones = []                    # optional multi-zone recording tables
+# skew = 1
+# overhead_ms = 1.5
+# buffer_kib = 32
+# prefetch_sectors = 16
+# read_ahead = true
+# partial_hits = true
+# write_cache = false
+# spin_up_s = 6.0
+# standby_spin_up_s = 4.0
+# idle_park_s = 0.0
+# scsi_kb_per_s = 2000          # optional SCSI bus cap (SCSI drives only)
 
 
 # The A600/A1200 PCMCIA (credit-card) slot, wired through Gayle. One card:
@@ -780,110 +827,52 @@ video = "PAL"
 # share = true
 
 
-# Presentation options. overscan: "tv" (default; mask deep horizontal
-# overscan like a CRT bezel), "smart" (bounded automatic horizontal centring),
-# or "full". Smart waits for 25 stable emulated frames and moves at most eight
-# lo-res pixels; manual centring adds a trim.
-# tv_h_centre / tv_v_centre: centre the TV picture on the glass, like a
-# monitor's front-panel H-CENTER/V-CENTER controls. tv_h_centre in lo-res
-# pixels (-16..16, positive right), tv_v_centre in scan lines (-8..8,
-# positive down); default 0 keeps the standard window centred. Nudging
-# right brings the captured left overscan into view (artwork that leans
-# off the default view, like the CD32 boot logo's leading serif); glass
-# nudged past the captured raster shows black. TV mode only (full
-# overscan already shows everything); captures follow the knobs, and
-# Video Settings -> Screen Centring steps them live.
-# pixel_aspect: "tv" (default; the
-# non-square pixel aspect of a 4:3 CRT) or "square" (one host row per
-# scanline, so a 320x256 lo-res screen is an exact 640x512 -- handy for
-# pixel-exact comparison against square-pixel emulators). scaling: how that
-# canvas reaches the window. "smooth" (default; fit to the window preserving
-# aspect ratio, interpolated) or "integer" (whole-number multiples of the
-# unresampled canvas, centred in black borders and point-sampled, in the
-# spirit of WinUAE/Amiberry integer scaling). In 'tv' aspect mode, horizontal and
-# vertical scaling use independent integer factors to match the 4:3 display ratio
-# (e.g. 4:5 pixel aspect for NTSC on 1080p). In 'square' aspect mode, scaling is
-# uniform. Integer scaling also applies to RTG modes at multiples of native
-# resolution, falling back to smooth scaling if the window is smaller than 1x.
-# Programmable 31 kHz modes (DblNTSC, DblPAL, Productivity) are drawn at
-# their own pixels, a whole number of display pixels per Amiga pixel and
-# per line on each axis.
-# autocrop: automatically crops the window display area to the active display
-# window programmed by hardware (default false), allowing games with smaller
-# viewports to fill more of wide screens. When combined with integer scaling,
-# the integer multiplier is recalculated against the cropped area. Autocrop
-# in smart mode uses the unmasked raster before the TV aperture clips it,
-# preserving the full detected display at the largest fitting integer scale.
-# It only affects window presentation (capture outputs retain full aperture),
-# works with CRT shaders and programmable multisync modes, and is automatically
-# suspended when using monitor bezels or RTG modes.
-# deinterlace: motion-adaptive weaving of interlaced displays (default
-# true); false line-doubles every field, showing interlace bob/flicker like
-# a bare TV.
-# phosphor: CRT persistence fraction (0.0-0.95, default 0.0): fuses
-# field-rate flicker/dither like a real tube at the cost of a slight
-# motion trail.
-# shader: GPU shader pass over the window image. "none" (default),
-# the built-in CRT presets "scanlines", "mask", "crt" (the 1084 monitor)
-# and "tv" (a domestic set fed composite), or the path of a
-# .wgsl file to load a shader of your own (see
-# docs/guide/configuration.md). This is a window-display effect only:
-# interactive screenshots include it; scheduled screenshots, frame dumps,
-# recordings and headless runs bypass it.
-# shader_strength: how strongly the shader is mixed in, 0.0-1.0 (default
-# 1.0, the preset's full effect); 0.0 leaves the picture visually untouched.
-# bezel: frame the picture with a monitor front: "off" (default), "1084"
-# (the monitor the Amiga shipped with) or "classic" (the plainer frame
-# Copperline drew first). Cmd/Alt+M turns the chosen one off and back on.
-# Composes with any shader setting, and like it is a window-display effect
-# included in interactive screenshots; scheduled captures omit it.
-# bezel_stickers: folder of PNG stickers drawn onto the bezel, the way
-# owners dress a real monitor (unset by default: none). Every *.png in
-# the folder becomes a die-cut decal; without further instruction they
-# line up along the cabinet's top band, and an optional stickers.toml in
-# the folder places each one (see the configuration guide). Drawn only
-# while a bezel is; interactive screenshots include them.
-# perf_overlay: show the performance overlay at start (default false; also
-# --perf-overlay, and Cmd/Alt+P toggles it live): emulated fps, speed
-# factor, per-frame emulation cost, host utilization, audio health, and
-# pacer slips in the top-right of the display. Interactive screenshots include
-# it; scheduled captures and recordings omit it.
-# tint: screen tint over the window image. "none" (default, full colour),
-# "bw" (black and white), "green" or "amber" (monochrome-monitor
-# phosphor), or "sepia". Like shader, a window-display effect only:
-# interactive screenshots include it; scheduled captures and RTG stay untinted.
-# full_screen: open the window fullscreen at start (default false; also
-# --full-screen / --windowed, and Cmd/Alt+F toggles it live).
-# maximized: open a bordered, maximized window with the desktop taskbar
-# visible (default false; also --maximized). full_screen takes precedence.
-# monitor: host display, "auto" (default), "primary", a one-based number
-# from --list-monitors (e.g. "2"), or an exact display name. Prefix a name
-# with "name:" if it resembles a number or keyword. Also --monitor.
-# Missing/ambiguous displays fall back to auto. Wayland controls ordinary
-# window placement; only fullscreen can request a particular display.
-# position: [X, Y] of the window's top-left corner, in logical pixels from
-# the selected monitor's top-left (or primary monitor when monitor is auto).
-# Example: position = [100, 80]. Omit to use automatic/centred placement.
-# Also --window-position X Y. Fullscreen and maximized modes ignore it.
-# window_scale: multiply the initial window width and height by 0.5-4.0
-# (default 1.0; also --window-scale). 2 opens at twice the normal size.
-# status_bar: show the status bar at start (default true; also
-# --show-status-bar / --hide-status-bar, and Cmd/Alt+Shift+F toggles it live).
-# track_display: what the status bar's floppy counter reads. "track"
-# (default) is the track number; "cylinder" is CYL.SIDE, e.g. 40.1 for
-# track 81. Video Settings -> Track Display changes it live.
-# menu_scale: how large the pop-up menu is drawn. "1x" (default) or "2x";
-# also --menu-scale, and Video Settings -> Menu Size changes it live.
-# vsync: synchronize desktop presentation to vblank (default true).
-# Video Settings -> VSync changes it live. Off may reduce latency but can
-# tear; normal emulation speed is unchanged. PAL on a fixed 60/120 Hz screen
-# can still have an uneven cadence with vsync on.
-# hidpi_texture: draw the presentation texture at the display's device-pixel
-# density (default true), so a 200% (Retina) window is fed a 2x texture.
-# false keeps it at canvas resolution and lets the GPU scale it -- about a
-# quarter of the per-frame copy and upload, for a slow host that falls short
-# of real time in a high-density window. Integer scaling looks the same
-# either way; the smooth fit selects rows a little more coarsely.
+# Presentation options ----------------------------------------------------
+#
+# Framing & aspect:
+# - overscan: "tv" (default; mask deep horizontal overscan like a CRT bezel),
+#   "smart" (bounded automatic horizontal centring after 25 stable frames,
+#   up to 8 lo-res pixels), or "full".
+# - tv_h_centre / tv_v_centre: front-panel H-CENTER (-16..16 lo-res px) and
+#   V-CENTER (-8..8 scan lines) trim in TV/smart mode (default 0).
+# - pixel_aspect: "tv" (default; 4:3 CRT non-square pixels) or "square"
+#   (1 host row per scanline; 320x256 becomes 640x512).
+# - scaling: "smooth" (default; aspect-preserving interpolated fit) or
+#   "integer" (whole-pixel multiples centred in black borders, including RTG
+#   and 31 kHz programmable modes).
+# - autocrop: crop the window to the hardware display window (default false;
+#   window presentation only; suspended under bezels and RTG).
+#
+# Interlace, CRT shaders, bezels & tints (window presentation only):
+# - deinterlace: motion-adaptive weaving (default true); false line-doubles
+#   each field like a bare TV.
+# - phosphor: CRT persistence fraction 0.0-0.95 (default 0.0; fuses flicker
+#   at the cost of slight motion trails).
+# - shader: "none" (default), "scanlines", "mask", "crt" (1084 monitor),
+#   "tv" (composite domestic set), or a path to a custom .wgsl file.
+# - shader_strength: shader blend strength 0.0-1.0 (default 1.0).
+# - bezel: "off" (default), "1084", or "classic" (Cmd/Alt+M toggles live).
+# - bezel_stickers: folder of PNG decals placed on the bezel (optional
+#   stickers.toml inside the folder sets positions; unset by default).
+# - tint: "none" (default), "bw", "green", "amber", or "sepia".
+#
+# Window placement, HUD & presentation backend:
+# - perf_overlay: show performance overlay at start (default false; Cmd/Alt+P).
+# - full_screen: start fullscreen (default false; Cmd/Alt+F).
+# - maximized: start bordered maximized (default false; full_screen wins).
+# - monitor: "auto" (default), "primary", 1-based index from --list-monitors,
+#   or an exact display name (prefix "name:" if numeric/keyword).
+# - position: [X, Y] logical pixels on the selected monitor (omit for auto).
+# - window_scale: initial window scale multiplier 0.5-4.0 (default 1.0).
+# - title: window title template supporting {app}, {version}, {machine},
+#   and {rom} placeholders (unset uses Copperline's default title format).
+# - status_bar: show status bar at start (default true; Cmd/Alt+Shift+F).
+# - track_display: "track" (default) or "cylinder" (CYL.SIDE, e.g. 40.1).
+# - menu_scale: pop-up menu scale "1x" (default) or "2x".
+# - vsync: sync presentation to vblank (default true).
+# - hidpi_texture: render at full HiDPI pixel density (default true; false
+#   uploads a smaller canvas texture on slower GPUs).
+#
 # [display]
 # overscan = "tv"
 # tv_h_centre = 0
@@ -892,7 +881,7 @@ video = "PAL"
 # scaling = "smooth"
 # autocrop = false
 # deinterlace = true
-# phosphor = 0.4
+# phosphor = 0.4               # example value (default: 0.0)
 # shader = "none"
 # shader_strength = 1.0
 # bezel = "off"
@@ -1256,6 +1245,7 @@ floppy_sounds_volume = 100
 # paths = ["disk1.adf", "disk2.adf"]  # swap playlist, instead of (or after) path
 # write_protected = true
 # enabled = true         # implied by path/paths; false leaves the bay's image out
+# Additional drives use [floppy.df1], [floppy.df2], and [floppy.df3].
 #
 # A bay can drive a real 3.5" floppy drive instead, over a Greaseweazle,
 # reading and writing genuine Amiga disks. The pure-Rust FluxBridge library

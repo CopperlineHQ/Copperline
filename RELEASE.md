@@ -43,10 +43,9 @@ different series from an installed executable. Keep the version identity in
 the publication build, and attach the version-named PDF to every release so
 readers of an older version have a matching manual.
 
-## Before Creating the Public Repository
+## Tracked binary and asset audit
 
-1. Create the public repository from a clean tree with rewritten history.
-2. Confirm the tracked tree has no copyrighted ROM, disk, hard-disk, or CD
+1. Confirm the tracked tree has no copyrighted ROM, disk, hard-disk, or CD
    images:
 
    ```sh
@@ -95,7 +94,7 @@ readers of an older version have a matching manual.
    - `timing-test/*.bin` probe programs (each built from its adjacent `.asm`)
      and `timing-test/golden/*.png`, the blessed golden renders for
      `tests/probe_golden.rs`
-3. Confirm local assets are still ignored:
+2. Confirm local assets are still ignored:
 
    ```sh
    git check-ignore -v KICK13.ROM AmigaTestKit.adf cdtv_single.bin

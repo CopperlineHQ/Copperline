@@ -3,6 +3,7 @@
 
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 
@@ -20,6 +21,37 @@ NATIVE_TABLES = """// Copperline's Markdown tables use integer column counts and
 }
 #let cellx = table.cell"""
 
+# Match fenced raw blocks (``` ... ```) before inline backtick spans so a single
+# backtick inside a fenced block cannot break prose/code parity.
+TYPST_CODE_RE = re.compile(r"(```[\s\S]*?```|`[^`\n]*`)")
+
+
+def configure_manual_root(root_source: Path) -> None:
+    """Turn the lapreprint paper layout into a manual with a table of contents."""
+    text = root_source.read_text()
+    # Replace academic preprint badges/citations with clean manual headers.
+    if 'title: "Copperline",' in text and "open-access:" not in text:
+        text = text.replace(
+            '  title: "Copperline",\n',
+            '  title: "Copperline",\n'
+            '  short-title: "Copperline Manual",\n'
+            '  short-citation: "copperline.dev",\n'
+            '  open-access: false,\n'
+            '  kind: "User & Developer Manual",\n',
+            1,
+        )
+    # Insert a clickable table of contents before the first chapter.
+    imports_marker = '#import "myst-imports.typ": *\n'
+    if imports_marker in text and "#outline(" not in text:
+        text = text.replace(
+            imports_marker,
+            imports_marker
+            + '\n#outline(title: "Contents", depth: 2, indent: auto)\n'
+            + "#pagebreak()\n",
+            1,
+        )
+    root_source.write_text(text)
+
 
 def repair_generated_sources(directory: Path) -> None:
     """Only modify generated sources; Markdown and downloaded templates stay intact."""
@@ -31,14 +63,14 @@ def repair_generated_sources(directory: Path) -> None:
             content = source.read_text()
             calls = re.findall(r"#tablex\(([^\n]+)", content)
             if any(not re.fullmatch(
-                r"columns: [2-6], header-rows: 1, repeat-header: true, "
+                r"columns: [2-8], header-rows: 1, repeat-header: true, "
                 r"\.\.tableStyle, \.\.columnStyle,", call
             ) for call in calls):
                 raise ValueError(f"Unmapped tablex arguments in {source.name}")
             if re.search(r"\b(?:hlinex|vlinex)\s*\(", content):
                 raise ValueError(f"Unmapped tablex lines in {source.name}")
             cells = re.findall(r"\bcellx\(([^\n]+)", content)
-            if any(cell != "align: right, )[" for cell in cells):
+            if any(not re.fullmatch(r"align: (?:left|center|right), \)\[", cell) for cell in cells):
                 raise ValueError(f"Unmapped tablex cell in {source.name}")
         imports.write_text(text.replace(TABLEX_IMPORT, NATIVE_TABLES))
 
@@ -46,7 +78,7 @@ def repair_generated_sources(directory: Path) -> None:
         # MyST 1.10 emits the symbol's name without its Typst expression prefix.
         # Only standalone prose occurrences are changed; raw code is preserved.
         text = source.read_text()
-        parts = re.split(r"(`+[^`]*`+)", text)
+        parts = TYPST_CODE_RE.split(text)
         for index in range(0, len(parts), 2):
             # MyST does not escape a slash in front of emphasis: Markdown
             # "menu/**Open with**" becomes Typst "menu/*Open with*", and "/*" in
@@ -78,12 +110,16 @@ def main() -> None:
     if len(generated) != 1:
         raise RuntimeError(f"Expected one new manual source, found {len(generated)}")
     source = generated.pop()
-    repair_generated_sources(source.parent)
-    subprocess.run([
-        "typst", "compile", str(source),
-        str(DOCS / "_build" / "exports" / "copperline.pdf"),
-    ], cwd=DOCS, check=True)
-    print("Manual compiled with native tables and corrected menu arrows.")
+    try:
+        configure_manual_root(source)
+        repair_generated_sources(source.parent)
+        subprocess.run([
+            "typst", "compile", str(source),
+            str(DOCS / "_build" / "exports" / "copperline.pdf"),
+        ], cwd=DOCS, check=True)
+    finally:
+        shutil.rmtree(source.parent, ignore_errors=True)
+    print("Manual compiled with native tables, table of contents, and corrected menu arrows.")
 
 
 if __name__ == "__main__":
