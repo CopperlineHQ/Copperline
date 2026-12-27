@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise AppImage desktop installation, Exec expansion and removal on Linux."""
 
+import configparser
 import gzip
 import json
 import os
@@ -48,6 +49,13 @@ def main():
             desktop = data / f"applications/{app_id}.desktop"
             run("desktop-file-validate", str(desktop))
             assert f"Icon={app_id}" in desktop.read_text().splitlines()
+            # With no explicit default, a desktop can choose any registered handler.
+            cache = configparser.ConfigParser()
+            cache.read(desktop.with_name("mimeinfo.cache"))
+            handlers = cache["MIME Cache"]
+            assert f"{app_id}.desktop" in handlers["application/x-amiga-disk-format"].split(";")
+            assert "application/zip" not in handlers
+            assert "application/toml" not in handlers
             assert (data / f"icons/hicolor/256x256/apps/{app_id}.png").stat().st_size > 0
             files = [str(root / "Disk 1.adf"), str(root / "Disk café.adf")]
             log.unlink(missing_ok=True)
