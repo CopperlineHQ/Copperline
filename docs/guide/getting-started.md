@@ -197,9 +197,14 @@ Copperline classifies positional file arguments the same way as window drops:
   ./copperline-desktop-setup uninstall
   ```
 
-  Re-run `install` if you move or rename the AppImage. On Wayland, name any
-  custom desktop entry `dev.copperline.Copperline.desktop` so all Copperline
-  windows share the taskbar icon.
+  The helper skips ZIP and TOML registration so the desktop won't pick
+  Copperline as the default for unrelated files. You can still open supported
+  ZIP archives and TOML configurations from the launcher or command line.
+
+  Re-run `install` after updating, moving or renaming the AppImage to refresh
+  the desktop entries. On Wayland, name any custom desktop entry
+  `dev.copperline.Copperline.desktop` so all Copperline windows share the
+  taskbar icon.
 
 (command-line-tools)=
 ## Companion command-line tools

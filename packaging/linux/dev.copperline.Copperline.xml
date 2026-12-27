@@ -21,12 +21,7 @@
     <comment>Amiga Kickstart ROM</comment>
     <glob pattern="*.rom"/>
   </mime-type>
-  <!-- Supply the standard types for desktops with older MIME databases. -->
-  <mime-type type="application/toml">
-    <comment>TOML configuration</comment>
-    <sub-class-of type="text/plain"/>
-    <glob pattern="*.toml"/>
-  </mime-type>
+  <!-- Supply the standard CHD type for desktops with older MIME databases. -->
   <mime-type type="application/x-mame-chd">
     <comment>Compressed hunks of data image</comment>
     <glob pattern="*.chd"/>

@@ -13,7 +13,7 @@ cannot carry them itself:
                          desktop-file-utils). It preserves existing defaults:
                          copperline-desktop-setup install /path/to/Copperline.AppImage
                          copperline-desktop-setup uninstall
-                         Repeat install after moving or renaming the AppImage.
+                         Repeat install after updating, moving or renaming the AppImage.
 
   copperline-import-uae  Converts a WinUAE, Amiberry or FS-UAE config file
                          into a Copperline TOML config:
