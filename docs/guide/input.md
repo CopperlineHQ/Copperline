@@ -42,7 +42,7 @@ the old device's lines while preserving quadrature counters).
 |---|---|
 | `mouse` | Quadrature mouse with left (`/FIRx`), right (`POTxY`), and middle (`POTxX`) buttons. Default on port 1. |
 | `gamepad-mouse` | Port 1 only. Lets a gamepad (d-pad or proportional left stick + fire/button 2) steer the mouse alongside the host mouse. While active, the pad does not drive any joystick port. |
-| `joystick` | Digital switch joystick with fire (`/FIRx`) and second button (`POTxY`). Default on port 2 (non-CD32). |
+| `joystick` | Digital switch joystick driven by a USB or Bluetooth gamepad (or keyboard mode) with fire (`/FIRx`) and second button (`POTxY`). Default on port 2 (non-CD32). |
 | `cd32` | CD32 joypad: digital joystick plus serial Red/Blue/Green/Yellow/Play/Rewind/Forward protocol (`lowlevel.library`). Default on port 2 for CD32. |
 | `analogue` | Analogue paddles/stick on `POTxX`/`POTxY` with buttons on left/right lines. Driven via `--pot-after` scripting or `input.analogue` in the control protocol. |
 | `lightpen` (`lightgun`) | Follows the uncaptured host pointer over the display; latches beam position in `VPOSR`/`VHPOSR` while `BPLCON0.LPEN` is set. Left click activates tip/trigger (`POTxX`). Reaches Agnus only on port 1 (A1000) or port 2 (A500+); wrong-port placement logs a warning. Script via `--pen-after` or `input.pen`. |
@@ -134,6 +134,11 @@ Most controllers work out of the box via Copperline's bundled
 - **Start:** Play/Pause; **Shoulders/Triggers:** Rewind / Forward
 - **Select / Back:** Tap opens/closes the menu; **hold (~1.5 s)** quits
   Copperline with an on-screen countdown. (Guide button opens the menu only.)
+
+On macOS, the standard Sony DualSense uses this layout over USB and Bluetooth,
+including when it switches to enhanced Bluetooth reports. With **Gamepad**
+input and **Joystick** on port 2, hold Cross to fire while steering with the
+D-pad or left stick.
 
 For unrecognized or unusually mapped controllers, run **Input Settings ->
 Calibrate Gamepad...** or `copperline --calibrate-gamepad`.

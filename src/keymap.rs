@@ -1492,7 +1492,7 @@ mod tests {
         assert!(map.mapping(1).keys(JoyControl::Fire).is_empty());
     }
 
-    /// The example in docs/guide/configuration.md ("Remapping Amiga keys").
+    /// The example in docs/guide/input.md ("Remapping Amiga keys").
     #[test]
     fn the_documented_keyboard_example_reads_as_described() {
         let text = r#"

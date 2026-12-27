@@ -108,9 +108,15 @@ offset `0x00` and a fixed magic ID (`0x12345678`) at offset `0x04`:
 
 ```rust
 #![no_std]
+use core::panic::PanicInfo;
 use core::sync::atomic::{AtomicU32, Ordering};
 
 static SCRATCH: AtomicU32 = AtomicU32::new(0);
+
+#[panic_handler]
+fn panic(_info: &PanicInfo) -> ! {
+    core::arch::wasm32::unreachable()
+}
 
 #[no_mangle]
 pub extern "C" fn read(off: u32, _size: u32) -> u32 {
@@ -246,6 +252,7 @@ values such as `-EAGAIN` / `-EINPROGRESS`), use big-endian IPv4 addresses and
 | `sock_connect` | `(h, ip, port) -> i32` | Non-blocking connect (`0` or `-EINPROGRESS`) |
 | `sock_bind` / `sock_listen` / `sock_accept` | `(h, ip, port)` / `(h, backlog)` / `(h)` | Server socket lifecycle (`sock_accept` returns new handle or `-EAGAIN`) |
 | `sock_send` / `sock_recv` / `sock_peek` | `(h, ptr, len_or_cap) -> i32` | Stream send, receive, or `MSG_PEEK` (`0` = EOF on `recv`) |
+| `sock_send_oob` / `sock_recv_oob` | `(h, ptr, len_or_cap) -> i32` | Send or receive TCP out-of-band (`MSG_OOB`) data |
 | `sock_sendto` / `sock_recvfrom` | `(h, ptr, len, ip, port)` / `(h, ptr, cap, out_addr)` | Datagrams with explicit peer address |
 | `sock_poll` / `sock_nread` | `(h) -> i32` | Readiness bitmask (bit 0 readable, 1 writable, 2 error) / readable byte count |
 | `sock_local_addr` / `sock_peer_addr` | `(h, out_ptr) -> i32` | Write 6-byte bound/peer address into `out_ptr` |

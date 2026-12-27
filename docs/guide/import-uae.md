@@ -52,9 +52,11 @@ fast = "8M"
 [cpu]
 jit = true          # approximated: cachesize=8192 -> Copperline JIT
 
-# --- Settings not translated ---
-# gfx_width_windowed=720
-# sound_interpol=sinc
+# --- Settings from the source config that were not translated ---
+# Approximated (semantics differ -- verify by hand):
+#   cachesize = 8192  (Copperline JIT has no configurable cache size)
+# Unsupported (no Copperline equivalent):
+#   gfx_width_windowed = 720  (host window layout is not imported)
 ```
 
 ## Mapped settings overview
