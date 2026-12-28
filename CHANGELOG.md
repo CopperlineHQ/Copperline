@@ -45,6 +45,9 @@ for the earlier release notes.
 - Clearing the long-frame bit in `VPOSW` with interlace off now gives
   short frames: 312 lines on PAL and 262 on NTSC. The bit was ignored
   and every frame stayed long.
+- The WHDLoad support archive is now WHDLoad 21.0. whdload.de replaced
+  the previous release, so the game library's download and the
+  development fetch script rejected the file.
 
 ## 1.5.0 - 2026-12-19
 

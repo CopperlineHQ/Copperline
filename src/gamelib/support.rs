@@ -46,7 +46,7 @@ impl Archive {
     /// What it must hash to.
     pub fn sha256(self) -> &'static str {
         match self {
-            Archive::Whdload => "725b9255e6f55c57a57b2dd52dec221b223df5560d29153607088ffff6ae1bc1",
+            Archive::Whdload => "90b7afeef2505460938b35799ad58d0d3f0ab10e4400ffab837a084774b29d7d",
             Archive::Skick => "02b4d01852d12ab391c6469064f917221a0f7319fd0b3ba6c359403ec1d59f96",
         }
     }
