@@ -1425,6 +1425,22 @@ impl Agnus {
         self.nudge_cck = self.nudge_cck.saturating_add(NUDGE_CCK);
     }
 
+    /// `advance_by_cck` for a step that ends inside the line it began on with
+    /// no light pen aimed: only the horizontal counter moves. Returns false,
+    /// having changed nothing, for any other step.
+    #[inline]
+    pub(crate) fn advance_within_line(&mut self, cck: u32) -> bool {
+        let hpos = self.hpos + cck;
+        if hpos >= self.current_line_cck() || self.nudge_cck != 0 || self.lpen_target.is_some() {
+            return false;
+        }
+        self.hpos = hpos;
+        if hpos >= 2 {
+            self.vpos_read_delay = None;
+        }
+        true
+    }
+
     fn advance_cck(&mut self, mut cck: u32) {
         while cck > 0 {
             let line_cck = self.current_line_cck();
@@ -2326,6 +2342,45 @@ mod tests {
 
         agnus.advance_by_cck(3);
         assert_eq!(agnus.read_vhposr(), 0x2106);
+    }
+
+    #[test]
+    fn a_step_within_the_line_moves_the_beam_as_the_general_advance_does() {
+        let mut taken = 0;
+        for standard in [VideoStandard::Pal, VideoStandard::Ntsc] {
+            for lol in [false, true] {
+                for pen in [None, Some((0x40, 0x30))] {
+                    for hpos in 0..COLORCLOCKS_PER_LINE {
+                        for cck in 0..12 {
+                            let mut agnus = Agnus::with_video_standard_and_revision(
+                                standard,
+                                AgnusRevision::Ecs8372Rev4,
+                            );
+                            agnus.vpos = 0x40;
+                            agnus.hpos = hpos;
+                            agnus.lol = lol;
+                            agnus.vpos_read_delay = (hpos < 2).then_some(0x3F);
+                            agnus.set_light_pen_target(pen);
+                            let before = bincode::serialize(&agnus).unwrap();
+                            let mut general: Agnus = bincode::deserialize(&before).unwrap();
+                            if agnus.advance_within_line(cck) {
+                                let tick = general.advance_by_cck(cck);
+                                assert_eq!((tick.new_lines, tick.new_frames), (0, 0));
+                                taken += 1;
+                            } else {
+                                assert!(pen.is_some() || hpos + cck >= agnus.current_line_cck());
+                            }
+                            assert!(
+                                bincode::serialize(&agnus).unwrap()
+                                    == bincode::serialize(&general).unwrap(),
+                                "{standard:?} lol={lol} pen={pen:?} h={hpos} cck={cck}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        assert!(taken > 10_000);
     }
 
     #[test]

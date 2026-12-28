@@ -18,6 +18,15 @@ advance routine; audio clocks accumulate over the same interval. Differential
 tests compare every serialized bus field against the quantum-by-quantum path,
 including spans crossing scanlines and frames.
 
+The beam step itself has a short form (`Bus::advance_beam_within_line`). A step
+that ends inside the visible line it began on, on a fixed PAL or NTSC scan with
+no interrupt in its recognition pipe, no delayed blitter interrupt, no pending
+Copper restart, no light pen aimed and no beam observer, only moves `hpos` and
+runs the sprite and bitplane captures. Any other step takes the general form
+(`Bus::advance_beam_full`), which retires those deadlines and handles the line
+and field boundaries. `beam_steps_inside_a_line_match_the_general_beam_step`
+holds the two to the same serialized state.
+
 ## Agnus (`agnus.rs`)
 
 Agnus owns the beam: `vpos`/`hpos` counters advanced per colour clock, PAL

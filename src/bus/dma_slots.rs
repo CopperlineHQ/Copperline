@@ -709,6 +709,44 @@ impl Bus {
     }
 
     pub(super) fn advance_beam(&mut self, cck: u32) -> AgnusTick {
+        if self.advance_beam_within_line(cck) {
+            return AgnusTick::default();
+        }
+        self.advance_beam_full(cck)
+    }
+
+    /// Nearly every step ends inside the visible line it began on, with no
+    /// interrupt, field restart or observer pending. Only the display's own
+    /// fetches are left to do there, so skip the line, field and deadline
+    /// bookkeeping of `advance_beam_full`. Returns false, having changed
+    /// nothing, when any of that could be due.
+    #[inline]
+    pub(super) fn advance_beam_within_line(&mut self, cck: u32) -> bool {
+        let vpos = self.agnus.vpos;
+        let old_hpos = self.agnus.hpos;
+        if vpos < RENDER_VISIBLE_START_VPOS
+            || self.irq_latency_mask != 0
+            || self.blit_irq_delay_cck.is_some()
+            || self.pending_copper_frame_start.is_some()
+            || self.current_frame_geometry.programmable
+            || self.wave_on
+            || !self.ui_beam_traps.is_empty()
+            || !self.agnus.advance_within_line(cck)
+        {
+            return false;
+        }
+        let hpos = self.agnus.hpos;
+        let old_emulated_cck = self.emulated_cck;
+        self.emulated_cck = old_emulated_cck.saturating_add(u64::from(cck));
+        self.coper_cpu_irq_delay_cck = self.coper_cpu_irq_delay_cck.saturating_sub(cck);
+        self.capture_sprite_dma_words_if_due(vpos, old_hpos, hpos, old_emulated_cck);
+        self.capture_bitplane_dma_words_if_due(vpos, old_hpos, hpos, old_emulated_cck);
+        true
+    }
+
+    /// The general beam step: any length up to one line boundary, with every
+    /// deadline, observer and field event that can fall inside it.
+    pub(super) fn advance_beam_full(&mut self, cck: u32) -> AgnusTick {
         let old_vpos = self.agnus.vpos;
         let old_hpos = self.agnus.hpos;
         let old_emulated_cck = self.emulated_cck;
