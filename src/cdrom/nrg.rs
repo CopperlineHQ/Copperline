@@ -10,11 +10,10 @@
 //! the NRG file and therefore share `CdImage`'s plain-file backend.
 
 use super::{
-    BinBackend, CdImage, CdTrack, Extent, FileFormat, Source, Storage, TrackKind,
+    media::MediaFile, BinBackend, CdImage, CdTrack, Extent, FileFormat, Source, Storage, TrackKind,
     DATA_SECTOR_BYTES, RAW_SECTOR_BYTES,
 };
 use anyhow::{bail, Context, Result};
-use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
@@ -71,11 +70,10 @@ struct DaoTrack {
 
 pub(super) fn load(path: &Path) -> Result<CdImage> {
     let mut file =
-        File::open(path).with_context(|| format!("opening NRG image {}", path.display()))?;
+        MediaFile::open(path).with_context(|| format!("opening NRG image {}", path.display()))?;
     let file_len = file
-        .metadata()
-        .with_context(|| format!("stat {}", path.display()))?
-        .len();
+        .len()
+        .with_context(|| format!("stat {}", path.display()))?;
     let (version, descriptor_start) = read_footer(&mut file, file_len, path)?;
     let descriptor_end = file_len - version.footer_bytes();
     if descriptor_start >= descriptor_end {
@@ -130,7 +128,7 @@ pub(super) fn load(path: &Path) -> Result<CdImage> {
     })
 }
 
-fn read_footer(file: &mut File, file_len: u64, path: &Path) -> Result<(Version, u64)> {
+fn read_footer(file: &mut MediaFile, file_len: u64, path: &Path) -> Result<(Version, u64)> {
     if file_len < NEW_FOOTER_BYTES {
         bail!(
             "{}: file is too short to contain an NRG footer",
@@ -150,7 +148,7 @@ fn read_footer(file: &mut File, file_len: u64, path: &Path) -> Result<(Version, 
 }
 
 fn read_chunks(
-    file: &mut File,
+    file: &mut MediaFile,
     descriptor_start: u64,
     descriptor_end: u64,
     footer_version: Version,
@@ -256,7 +254,7 @@ fn read_chunks(
 }
 
 fn read_payload(
-    file: &mut File,
+    file: &mut MediaFile,
     length: u64,
     maximum: usize,
     name: &str,
@@ -701,6 +699,7 @@ fn be_u64(bytes: &[u8]) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs::File;
     use std::io::Write;
     use std::path::PathBuf;
 

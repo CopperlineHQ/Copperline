@@ -20,13 +20,13 @@
 //! child module reads the disc in it.
 
 use anyhow::{bail, Context, Result};
-use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 mod audio;
 mod chd;
 pub mod host;
+pub mod media;
 #[cfg(feature = "cd-mp3")]
 mod mp3;
 mod nrg;
@@ -34,6 +34,7 @@ pub(crate) mod subcode;
 mod wav;
 
 pub use audio::FileFormat;
+use media::MediaFile;
 pub use subcode::SUBCODE_FRAME_BYTES;
 
 pub const SECTORS_PER_SECOND: u32 = 75;
@@ -151,7 +152,7 @@ struct BinBackend {
 #[derive(Debug)]
 struct SubFile {
     path: PathBuf,
-    file: File,
+    file: MediaFile,
     /// Sector size of the image file the frames are counted against.
     sector_bytes: u64,
 }
@@ -160,11 +161,10 @@ impl SubFile {
     /// Open `path` as the subcode of an image of `sectors` sectors.
     fn open(path: &Path, sectors: u64, sector_bytes: u64) -> Result<Self> {
         let file =
-            File::open(path).with_context(|| format!("opening subcode {}", path.display()))?;
+            MediaFile::open(path).with_context(|| format!("opening subcode {}", path.display()))?;
         let len = file
-            .metadata()
-            .with_context(|| format!("stat {}", path.display()))?
-            .len();
+            .len()
+            .with_context(|| format!("stat {}", path.display()))?;
         if len != sectors * SUBCODE_FRAME_BYTES as u64 {
             bail!(
                 "{}: {len} bytes is not 96 bytes of subcode for each of the image's \
@@ -204,7 +204,7 @@ struct Source {
 #[derive(Debug)]
 enum SourceData {
     /// Raw sector bytes straight from the file.
-    Binary(File),
+    Binary(MediaFile),
     /// An audio file decoded to CD-DA sectors.
     Audio(Box<audio::AudioSource>),
 }
@@ -213,12 +213,11 @@ impl Source {
     fn open(path: &Path, format: FileFormat) -> Result<Self> {
         let (data, byte_len) = match format {
             FileFormat::Binary => {
-                let file = File::open(path)
+                let file = MediaFile::open(path)
                     .with_context(|| format!("opening CD image {}", path.display()))?;
                 let len = file
-                    .metadata()
-                    .with_context(|| format!("stat {}", path.display()))?
-                    .len();
+                    .len()
+                    .with_context(|| format!("stat {}", path.display()))?;
                 (SourceData::Binary(file), len)
             }
             FileFormat::Wave | FileFormat::Mp3 => {
@@ -251,6 +250,18 @@ impl Source {
                 let sector = u32::try_from(offset / RAW_SECTOR_BYTES as u64)
                     .with_context(|| format!("{}: sector offset {offset}", self.path.display()))?;
                 audio.read_sector(sector, buf)
+            }
+        }
+    }
+
+    /// Have the `len` bytes [`Self::read_at`] would read from `offset` on
+    /// ready; see [`CdImage::request`].
+    fn request(&self, offset: u64, len: u64) -> bool {
+        match &self.data {
+            SourceData::Binary(file) => file.request(offset, len),
+            SourceData::Audio(audio) => {
+                let sector = offset / RAW_SECTOR_BYTES as u64;
+                audio.request(sector, len.div_ceil(RAW_SECTOR_BYTES as u64))
             }
         }
     }
@@ -521,15 +532,17 @@ impl CdImage {
     /// bare `.iso` data image, a Nero `.nrg`, or a `.chd` -- or the disc in
     /// the host optical drive `path` names (see [`host`]).
     pub fn load(path: &Path) -> Result<Self> {
-        if let Some(drive) = host::drive_name(path) {
-            return Self::load_host(&drive);
-        }
-        if host::names_a_device(path) {
-            bail!(
-                "{} is not a CD or DVD drive with a disc in it \
-                 (`copperline --list-cd-drives` lists the host's drives)",
-                path.display()
-            );
+        if !media::is_paged() {
+            if let Some(drive) = host::drive_name(path) {
+                return Self::load_host(&drive);
+            }
+            if host::names_a_device(path) {
+                bail!(
+                    "{} is not a CD or DVD drive with a disc in it \
+                     (`copperline --list-cd-drives` lists the host's drives)",
+                    path.display()
+                );
+            }
         }
         let ext = path.extension().and_then(|e| e.to_str());
         if ext.is_some_and(|e| e.eq_ignore_ascii_case("chd")) {
@@ -607,7 +620,7 @@ impl CdImage {
 
     /// Load a cue sheet and open its image file(s).
     fn load_cue(cue_path: &Path) -> Result<Self> {
-        let text = std::fs::read_to_string(cue_path)
+        let text = media::read_cue(cue_path)
             .with_context(|| format!("reading cue sheet {}", cue_path.display()))?;
         let dir = cue_path.parent().unwrap_or_else(|| Path::new("."));
         // A byte order mark is not whitespace, so it would otherwise hide
@@ -944,6 +957,20 @@ impl CdImage {
         self.total_sectors
     }
 
+    /// Have everything a read of the `count` sectors from `first` on needs
+    /// ready, their stored subcode included. True when it is, which it
+    /// always is for an image in host files; for one in
+    /// [`media::PagedMedia`], false means the missing blocks are now on its
+    /// request list and a read of those sectors would fail. Sectors off the
+    /// disc need nothing.
+    pub fn request(&self, first: u32, count: u32) -> bool {
+        match &self.backend {
+            Backend::Bin(bin) => bin.request(first, count),
+            Backend::Chd(chd) => chd.request(first, count),
+            Backend::Host(_) => true,
+        }
+    }
+
     /// The track kind covering `sector`, if it is on the disc.
     fn sector_kind(&self, sector: u32) -> Option<TrackKind> {
         match &self.backend {
@@ -1188,7 +1215,7 @@ impl BinBackend {
             return;
         };
         let path = source.path.with_extension("sub");
-        if !path.is_file() || self.uniform_sector_bytes().is_none() {
+        if !media::is_file(&path) || self.uniform_sector_bytes().is_none() {
             return;
         }
         match self.open_subcode(&path) {
@@ -1225,6 +1252,42 @@ impl BinBackend {
         }
     }
 
+    fn request(&self, first: u32, count: u32) -> bool {
+        let mut ready = true;
+        for extent in &self.extents {
+            let Some((skip, count)) = overlap(extent.disc_start, extent.sector_count, first, count)
+            else {
+                continue;
+            };
+            let sector_bytes = extent.kind.sector_bytes() as u64;
+            ready &= match extent.storage {
+                Storage::Gap => true,
+                Storage::Source {
+                    source,
+                    byte_offset,
+                } => {
+                    let payload = self.sources[source]
+                        .request(byte_offset + skip * sector_bytes, count * sector_bytes);
+                    let subcode = self.subcode.as_ref().is_none_or(|sub| {
+                        sub.file.request(
+                            (byte_offset / sub.sector_bytes + skip) * SUBCODE_FRAME_BYTES as u64,
+                            count * SUBCODE_FRAME_BYTES as u64,
+                        )
+                    });
+                    payload && subcode
+                }
+                Storage::SourceWithSubcode {
+                    source,
+                    byte_offset,
+                } => self.sources[source].request(
+                    byte_offset + skip * CDG_SECTOR_BYTES,
+                    count * CDG_SECTOR_BYTES,
+                ),
+            };
+        }
+        ready
+    }
+
     fn extent_for_sector(&self, sector: u32) -> Option<&Extent> {
         self.extents
             .iter()
@@ -1253,6 +1316,17 @@ impl BinBackend {
             } => self.sources[source].read_at(byte_offset + in_extent * CDG_SECTOR_BYTES, buf),
         }
     }
+}
+
+/// The part of the `count` sectors from `first` on that lies in a run of
+/// `run_count` sectors starting at `run_start`: how far into the run it
+/// begins, and its length.
+fn overlap(run_start: u32, run_count: u32, first: u32, count: u32) -> Option<(u64, u64)> {
+    let start = first.max(run_start);
+    let end = first
+        .saturating_add(count)
+        .min(run_start.saturating_add(run_count));
+    (start < end).then(|| (u64::from(start - run_start), u64::from(end - start)))
 }
 
 pub(crate) fn to_bcd(v: u8) -> u8 {
@@ -1518,6 +1592,7 @@ impl CdImage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs::File;
     use std::io::Write;
     use std::path::PathBuf;
 

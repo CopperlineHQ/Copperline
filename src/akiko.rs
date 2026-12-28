@@ -81,6 +81,13 @@ const TOC_REPEAT: u32 = 3;
 /// Colour clocks per 1/75th second (one single-speed CD frame).
 const CCK_PER_CD_FRAME: u32 = crate::chipset::paula::PAULA_CLOCK_HZ / 75;
 
+/// Single-speed CD frames of drive work [`Akiko::media_ready`] vouches for:
+/// 107 ms, several video frames at any scan rate.
+const MEDIA_READY_CD_FRAMES: u32 = 8;
+/// Sectors ahead of a running stream [`Akiko::media_ready`] asks for: 1.2 MB
+/// of raw sectors, 3.4 seconds at double speed.
+const MEDIA_AHEAD_SECTORS: u32 = 512;
+
 /// The drive firmware returns its cached TOC over the command channel,
 /// independently of the 75-sector/s optical data path. A single-track TOC
 /// is 12 packets after the mandated three copies of each point; 600 packets/s
@@ -655,6 +662,37 @@ impl Akiko {
         self.disc.as_mut()
     }
 
+    /// Whether the disc can supply every sector the drive will reach in the
+    /// next [`MEDIA_READY_CD_FRAMES`], asking for those it cannot and for
+    /// the [`MEDIA_AHEAD_SECTORS`] after them. Always true of a disc in host
+    /// files; see [`crate::cdrom::media`] for the kind that has to fetch.
+    ///
+    /// A command yet to be issued cannot be foreseen, but it need not be: a
+    /// data read elsewhere on the disc starts with a relocate longer than
+    /// the window, and a play command whose first sector is not there yet
+    /// starts a CD frame later (see `stream_audio_sector`).
+    pub fn media_ready(&self) -> bool {
+        let Some(disc) = self.disc.as_ref() else {
+            return true;
+        };
+        let stream_ready = |position: i64, speed: u32, seek_slots: u32| {
+            // One back, for the end-of-read probe of `run_sector_read`,
+            // which presents the last sector again.
+            let first = u32::try_from(position - 1).unwrap_or(0);
+            disc.request(first, MEDIA_AHEAD_SECTORS);
+            let window = MEDIA_READY_CD_FRAMES * speed.max(1);
+            seek_slots >= window || disc.request(first, window - seek_slots + 2)
+        };
+        let data = self.data_offset < 0
+            || stream_ready(
+                self.data_offset + i64::from(self.sector_counter),
+                self.speed,
+                self.seek_delay,
+            );
+        let audio = !self.playing || stream_ready(self.play_position, 1, 0);
+        data && audio
+    }
+
     /// Whether the drive is actively working: streaming CD audio, a TOC
     /// dump in progress, or a data read with the host still feeding PBX
     /// buffer slots (the same gate as run_sector_read). Feeds the
@@ -1212,6 +1250,9 @@ impl Akiko {
             return;
         }
         let sector = self.play_position as u32;
+        if !disc.request(sector, 1) {
+            return; // the host is still fetching it; retry next CD frame
+        }
         self.current_sector = self.play_position;
         if disc.is_audio_sector(sector) {
             let mut raw = [0u8; crate::cdrom::RAW_SECTOR_BYTES];
@@ -3048,6 +3089,105 @@ mod tests {
                                             // Both slots consumed, PBX interrupt raised.
         assert_eq!(akiko.pbx, 0);
         assert_ne!(akiko.intreq & CDINT_PBX, 0);
+    }
+
+    /// A disc of `sectors` cooked sectors in media fetched on request, each
+    /// filled with the low byte of its number.
+    fn paged_data_disc(sectors: u32) -> (crate::cdrom::media::testing::Page, CdImage) {
+        let iso: Vec<u8> = (0..sectors)
+            .flat_map(|sector| std::iter::repeat_n(sector as u8, DATA_SECTOR_BYTES))
+            .collect();
+        let mut page = crate::cdrom::media::testing::Page::new(&[("disc.iso", &iso)]);
+        let disc = page.load("disc.iso").unwrap();
+        (page, disc)
+    }
+
+    #[test]
+    fn a_data_read_is_fetched_during_its_seek_and_waits_for_nothing_after_it() {
+        let (mut page, disc) = paged_data_disc(20_000);
+        let mut akiko = Akiko::new();
+        akiko.insert_disc(disc);
+        assert!(akiko.media_ready(), "an idle drive needs nothing");
+        assert!(!page.media.is_waiting());
+
+        akiko.data_offset = 9_000;
+        akiko.data_end = 19_000;
+        akiko.speed = 2;
+        akiko.seek_delay = 40;
+        assert!(akiko.media_ready(), "still seeking");
+        assert!(page.media.is_waiting(), "but the fetch has begun");
+        akiko.seek_delay = 3;
+        assert!(!akiko.media_ready(), "the head is about to arrive");
+        page.fetch();
+        assert!(akiko.media_ready());
+
+        // Streaming on, the read-ahead stays in front of the drive: no
+        // sector it reaches is ever missing.
+        let fetched = page.fetched;
+        akiko.seek_delay = 0;
+        for sector in 0..2_000 {
+            akiko.sector_counter = sector;
+            assert!(akiko.media_ready(), "sector {sector} of the read");
+            page.fetch();
+        }
+        assert!(page.fetched > fetched);
+        assert!(page.fetched < 6 << 20, "read {} bytes", page.fetched);
+    }
+
+    #[test]
+    fn a_sector_not_fetched_yet_holds_the_stream_where_it_is() {
+        const PBX: u32 = 0x4000;
+        let (mut page, disc) = paged_data_disc(4_096);
+        let mut chip = vec![0u8; 0x20000];
+        let mut akiko = Akiko::new();
+        akiko.insert_disc(disc);
+        akiko.addressdata = PBX;
+        akiko.pbx = 0xFFFF;
+        akiko.flags = CDFLAG_ENABLE | CDFLAG_PBX;
+        akiko.data_offset = 3_000;
+        akiko.data_end = 3_010;
+
+        akiko.run_sector_read(chip.as_mut_slice());
+        assert_eq!((akiko.sector_counter, akiko.pbx), (0, 0xFFFF));
+        assert_eq!(akiko.intreq & CDINT_PBX, 0);
+
+        page.fetch();
+        akiko.run_sector_read(chip.as_mut_slice());
+        assert_eq!((akiko.sector_counter, akiko.pbx), (1, 0x7FFF));
+        assert_ne!(akiko.intreq & CDINT_PBX, 0);
+        let slot = PBX as usize + 15 * 4096;
+        assert_eq!(chip[slot + 16], 3_000u32 as u8);
+    }
+
+    #[test]
+    fn cd_audio_not_fetched_yet_starts_late_and_drops_nothing() {
+        let mut bin = Vec::new();
+        for sector in 0..400u32 {
+            bin.extend(std::iter::repeat_n(
+                sector as u8 | 1,
+                crate::cdrom::RAW_SECTOR_BYTES,
+            ));
+        }
+        let cue = "FILE \"cd.bin\" BINARY\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n";
+        let mut page = crate::cdrom::media::testing::Page::new(&[
+            ("cd.cue", cue.as_bytes()),
+            ("cd.bin", &bin),
+        ]);
+        let mut akiko = Akiko::new();
+        akiko.insert_disc(page.load("cd.cue").unwrap());
+        akiko.playing = true;
+        akiko.play_position = 200;
+        akiko.play_end = 300;
+
+        let mut chip = no_chip();
+        let mut ring = CdAudioRing::default();
+        akiko.stream_audio_sector(chip.as_mut_slice(), &mut ring);
+        assert_eq!(akiko.play_position, 200);
+        assert!(!akiko.media_ready());
+        page.fetch();
+        assert!(akiko.media_ready());
+        akiko.stream_audio_sector(chip.as_mut_slice(), &mut ring);
+        assert_eq!(akiko.play_position, 201);
     }
 
     #[test]

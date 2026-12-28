@@ -9,13 +9,16 @@
 //! read ahead of the sector being served: a WAV is random access, so
 //! the reader just seeks when playback jumps.
 
+use super::media::{MediaFile, Pager};
 use anyhow::{anyhow, bail, Context, Result};
-use std::fs::File;
-use std::io::BufReader;
+use std::io::{BufReader, Seek};
 use std::path::{Path, PathBuf};
 
 pub(super) struct WavPcm {
-    reader: hound::WavReader<BufReader<File>>,
+    reader: hound::WavReader<BufReader<MediaFile>>,
+    /// For a file in paged media, what its blocks are asked for by, with
+    /// where in the file the sample data lies.
+    paged: Option<(Pager, SampleData)>,
     path: PathBuf,
     channels: usize,
     bits: u16,
@@ -25,6 +28,14 @@ pub(super) struct WavPcm {
     frames: u64,
     /// The frame the reader is positioned at; `u64::MAX` forces a seek.
     next: u64,
+}
+
+/// The place of the sample data in a WAVE file.
+struct SampleData {
+    /// Offset of frame 0.
+    start: u64,
+    /// Bytes per sample frame.
+    frame_bytes: u64,
 }
 
 impl std::fmt::Debug for WavPcm {
@@ -45,8 +56,24 @@ const MAX_SAMPLE_RATE: u32 = 768_000;
 
 impl WavPcm {
     pub(super) fn open(path: &Path) -> Result<Self> {
-        let reader = hound::WavReader::open(path)
-            .map_err(|e| anyhow!("{}: not a readable WAVE file: {e}", path.display()))?;
+        let unreadable =
+            |e: hound::Error| anyhow!("{}: not a readable WAVE file: {e}", path.display());
+        let mut input = MediaFile::open(path)
+            .map(BufReader::new)
+            .map_err(|e| unreadable(e.into()))?;
+        let pager = input.get_ref().pager();
+        // hound stops reading where the samples start, but does not say
+        // where that was.
+        let start = match pager {
+            Some(_) => {
+                hound::WavReader::new(&mut input).map_err(unreadable)?;
+                let start = input.stream_position()?;
+                input.rewind()?;
+                start
+            }
+            None => 0,
+        };
+        let reader = hound::WavReader::new(input).map_err(unreadable)?;
         let spec = reader.spec();
         match (spec.sample_format, spec.bits_per_sample) {
             (hound::SampleFormat::Int, 8 | 16 | 24 | 32) | (hound::SampleFormat::Float, 32) => {}
@@ -66,6 +93,10 @@ impl WavPcm {
         }
         Ok(Self {
             frames: u64::from(reader.duration()),
+            paged: pager.map(|pager| {
+                let frame_bytes = u64::from(spec.channels) * u64::from(spec.bits_per_sample / 8);
+                (pager, SampleData { start, frame_bytes })
+            }),
             reader,
             path: path.to_path_buf(),
             channels: usize::from(spec.channels),
@@ -84,9 +115,26 @@ impl WavPcm {
         self.frames
     }
 
+    /// Have the bytes of `count` sample frames from `first` on ready; see
+    /// [`super::CdImage::request`].
+    pub(super) fn request(&self, first: u64, count: u64) -> bool {
+        self.paged.as_ref().is_none_or(|(pager, data)| {
+            pager.request(
+                data.start + first * data.frame_bytes,
+                count * data.frame_bytes,
+            )
+        })
+    }
+
     /// Read sample frames `[first, first + out.len())` as 16-bit stereo.
     /// The caller keeps the range inside the file.
     pub(super) fn fill(&mut self, first: u64, out: &mut [(i16, i16)]) -> Result<()> {
+        // hound seeks relative to the samples it has counted, and counts
+        // one it failed to read, so a read must not start on bytes that
+        // are not all there.
+        if !self.request(first, out.len() as u64) {
+            bail!("{}: sample data not fetched yet", self.path.display());
+        }
         if first != self.next {
             // hound addresses frames as u32: a WAV file is under 4 GB.
             let frame = u32::try_from(first).with_context(|| {

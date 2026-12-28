@@ -1575,6 +1575,35 @@ test holds it to that down to 8 kbps streams.
 A save state records each file's path, format, and sector byte length and
 reopens (re-indexes) it on load.
 
+(paged-disc-images)=
+### Paged disc images (`cdrom/media.rs`)
+
+A browser can read any part of a file the visitor picked, but only
+asynchronously, which nothing in the synchronous core can wait for in the
+middle of a frame. `PagedMedia` bridges the two for the cue, ISO, NRG and
+CHD backends (an MP3 cue track, which is indexed from end to end at load,
+is refused). The frontend registers the files and their lengths; reads go
+through a least-recently-used cache of 64 KiB blocks, at most 256 of them
+(16 MiB) over the whole set, and a missing block is recorded as wanted and
+fails the read with `WouldBlock`. The frontend takes the wanted ranges,
+neighbouring blocks joined up to 1 MiB, and supplies their bytes when they
+arrive.
+
+The guest must never see that failure, so the frontend asks
+`Bus::cd_media_ready` before each frame. For the CD32 that is
+`Akiko::media_ready`: whether the sectors the drive can reach in its next
+8 single-speed CD frames of work are cached. It also asks for the 512
+sectors ahead of a running stream, 1.2 MB, so that in ordinary play they
+are there before the drive is. While it says no, the frontend steps no
+frame. The guest's clock stands still, and what the guest sees does not
+depend on how fast the host's storage is, with one known exception: a CD
+audio play command whose first sector is not cached starts one CD frame
+late.
+
+`crates/copperline-web/src/cd.rs` is the only user. Opening an image and
+loading a save state with a disc in the drive read through the same cache,
+so both are retried until their blocks are in.
+
 ## Host optical drives (`cdrom/host.rs`)
 
 A host CD/DVD drive is a third `CdImage` backend beside the plain-file and

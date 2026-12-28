@@ -94,6 +94,17 @@ impl Pcm {
     }
 }
 
+impl Pcm {
+    fn request(&self, first: u64, count: u64) -> bool {
+        match self {
+            Pcm::Wav(wav) => wav.request(first, count),
+            // Always a host file (see `AudioSource::open`).
+            #[cfg(feature = "cd-mp3")]
+            Pcm::Mp3(_) => true,
+        }
+    }
+}
+
 /// One audio file of a cue sheet presented as CD-DA sectors.
 pub(super) struct AudioSource {
     pcm: Pcm,
@@ -133,6 +144,13 @@ impl AudioSource {
             }
             #[cfg(feature = "cd-mp3")]
             FileFormat::Mp3 => {
+                // Indexing the stream's frames reads the whole file.
+                if super::media::is_paged() {
+                    bail!(
+                        "{}: MP3 audio tracks are not supported on paged media",
+                        path.display()
+                    );
+                }
                 let mp3 = super::mp3::Mp3Pcm::open(path)?;
                 let (rate, frames) = (mp3.rate(), mp3.frames());
                 (Pcm::Mp3(Box::new(mp3)), rate, frames)
@@ -166,6 +184,18 @@ impl AudioSource {
     /// The file's length in CD-DA bytes: what the cue layout sees.
     pub(super) fn byte_len(&self) -> u64 {
         u64::from(self.sectors) * RAW_SECTOR_BYTES as u64
+    }
+
+    /// Have what `count` CD-DA sectors from `sector` on decode from ready;
+    /// see [`super::CdImage::request`].
+    pub(super) fn request(&self, sector: u64, count: u64) -> bool {
+        // As `read_sector` reaches: the source frames under the sectors,
+        // and the neighbour the last interpolation reads.
+        let (rate, cdda) = (u64::from(self.rate), u64::from(CDDA_RATE));
+        let first = sector * FRAMES_PER_SECTOR as u64 * rate / cdda;
+        let end = (sector + count) * FRAMES_PER_SECTOR as u64 * rate / cdda + 2;
+        let end = end.min(self.src_frames);
+        first >= end || self.pcm.request(first, end - first)
     }
 
     /// Read CD-DA sector `sector` of the file into `buf` (2352 bytes in

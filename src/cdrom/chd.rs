@@ -13,11 +13,11 @@
 //! disc out. CD-DA frames are stored with big-endian samples and are
 //! swapped back to the little-endian disc byte order on read.
 
-use super::{CdTrack, TrackKind, DATA_SECTOR_BYTES, MODE2_SECTOR_BYTES, RAW_SECTOR_BYTES};
+use super::media::{MediaFile, Pager};
+use super::{overlap, CdTrack, TrackKind, DATA_SECTOR_BYTES, MODE2_SECTOR_BYTES, RAW_SECTOR_BYTES};
 use anyhow::{anyhow, bail, Context, Result};
 use chd::metadata::KnownMetadata;
 use chd::Chd;
-use std::fs::File;
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
 
@@ -37,7 +37,9 @@ const MAX_HUNK_BYTES: u32 = 65536 * 256;
 const MAX_DISC_FRAMES: u64 = 100 * 60 * 75;
 
 pub(super) struct ChdImage {
-    chd: Chd<BufReader<File>>,
+    chd: Chd<BufReader<MediaFile>>,
+    /// For an image in paged media, what its blocks are asked for by.
+    pager: Option<Pager>,
     path: PathBuf,
     regions: Vec<Region>,
     frames_per_hunk: u32,
@@ -102,7 +104,7 @@ struct RawTrack {
 /// logical size and hunk size, which together fix the hunk count. Only the
 /// fields needed for the bounds are decoded; everything else is left to the
 /// crate, which re-reads the header from offset 0.
-fn bound_raw_header(reader: &mut BufReader<File>, path: &Path) -> Result<()> {
+fn bound_raw_header(reader: &mut BufReader<MediaFile>, path: &Path) -> Result<()> {
     use std::io::{Read, Seek, SeekFrom};
 
     const MAGIC: &[u8; 8] = b"MComprHD";
@@ -211,8 +213,9 @@ fn bound_raw_header(reader: &mut BufReader<File>, path: &Path) -> Result<()> {
 impl ChdImage {
     /// Open a CHD CD image and lay its tracks out on the logical disc.
     pub(super) fn load(path: &Path) -> Result<(Self, Vec<CdTrack>, u32)> {
-        let file =
-            File::open(path).with_context(|| format!("opening CD image {}", path.display()))?;
+        let file = MediaFile::open(path)
+            .with_context(|| format!("opening CD image {}", path.display()))?;
+        let pager = file.pager();
         let mut reader = BufReader::new(file);
         bound_raw_header(&mut reader, path)?;
         let mut chd = Chd::open(reader, None)
@@ -349,6 +352,7 @@ impl ChdImage {
         Ok((
             Self {
                 chd,
+                pager,
                 path: path.to_path_buf(),
                 regions,
                 frames_per_hunk,
@@ -426,6 +430,82 @@ impl ChdImage {
             }
         }
         Ok(())
+    }
+
+    /// See [`super::CdImage::request`].
+    pub(super) fn request(&self, first: u32, count: u32) -> bool {
+        let Some(pager) = &self.pager else {
+            return true;
+        };
+        let mut ready = true;
+        for region in &self.regions {
+            let (Some(chd_frame), Some((skip, count))) = (
+                region.chd_frame,
+                overlap(region.disc_start, region.sector_count, first, count),
+            ) else {
+                continue;
+            };
+            let frame = u64::from(chd_frame) + skip;
+            let per_hunk = u64::from(self.frames_per_hunk);
+            for hunk in frame / per_hunk..=(frame + count - 1) / per_hunk {
+                ready &= self.request_hunk(pager, hunk);
+            }
+        }
+        ready
+    }
+
+    /// Have the stored bytes of one hunk ready: its own, or those of the
+    /// hunk it is a copy of.
+    fn request_hunk(&self, pager: &Pager, hunk: u64) -> bool {
+        use chd::map::{CompressionTypeLegacy as Legacy, CompressionTypeV5 as V5, MapEntry::*};
+        /// Where a hunk's bytes are.
+        enum At {
+            File(u64, u32),
+            Hunk(u64),
+        }
+        // chdman points a copy straight at the original. A chain longer
+        // than this is not one it wrote, and reading will say so.
+        const MAX_COPIES: usize = 16;
+        let mut hunk = hunk;
+        for _ in 0..MAX_COPIES {
+            if self.cached_hunk.map(u64::from) == Some(hunk) {
+                return true;
+            }
+            let entry = usize::try_from(hunk)
+                .ok()
+                .and_then(|hunk| self.chd.map().get_entry(hunk));
+            // A hunk with no bytes in the file (all zero, a repeated
+            // pattern, or one that cannot be read at all) needs none.
+            let at = match entry {
+                Some(V5Compressed(entry)) => match entry.hunk_type() {
+                    Ok(
+                        V5::CompressionType0
+                        | V5::CompressionType1
+                        | V5::CompressionType2
+                        | V5::CompressionType3
+                        | V5::CompressionNone,
+                    ) => At::File(entry.block_offset(), entry.block_size()),
+                    Ok(V5::CompressionSelf) => At::Hunk(entry.block_offset()),
+                    _ => return true,
+                },
+                Some(V5Uncompressed(entry)) if entry.block_offset() != 0 => {
+                    At::File(entry.block_offset(), entry.block_size())
+                }
+                Some(LegacyEntry(entry)) => match entry.hunk_type() {
+                    Ok(Legacy::Compressed | Legacy::Uncompressed) => {
+                        At::File(entry.block_offset(), entry.block_size())
+                    }
+                    Ok(Legacy::SelfHunk) => At::Hunk(entry.block_offset()),
+                    _ => return true,
+                },
+                _ => return true,
+            };
+            match at {
+                At::File(offset, len) => return pager.request(offset, u64::from(len)),
+                At::Hunk(original) => hunk = original,
+            }
+        }
+        true
     }
 
     fn load_hunk(&mut self, hunk: u32) -> Result<()> {
@@ -690,6 +770,30 @@ mod tests {
                 crate::cdrom::subcode::q_channel_of(&frame),
                 crate::cdrom::subcode::q_channel_position(image.tracks(), sector)
             );
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// The same disc read from blocks supplied on request: every sector is
+    /// readable once `request` says so, and reads as it does from a file.
+    #[test]
+    fn a_disc_in_paged_media_reads_as_it_does_from_a_host_file() {
+        let path = temp_path("paged.chd");
+        write_mixed_disc(&path);
+        let bytes = std::fs::read(&path).unwrap();
+        let mut hosted = CdImage::load(&path).unwrap();
+        let mut page = crate::cdrom::media::testing::Page::new(&[("disc.chd", &bytes)]);
+        let mut paged = page.load("disc.chd").unwrap();
+        assert_eq!(paged.tracks(), hosted.tracks());
+        for sector in 0..hosted.total_sectors() {
+            while !paged.request(sector, 1) {
+                page.fetch();
+            }
+            let mut a = [0u8; RAW_SECTOR_BYTES];
+            let mut b = [0u8; RAW_SECTOR_BYTES];
+            hosted.read_raw_sector(sector, &mut a).unwrap();
+            paged.read_raw_sector(sector, &mut b).unwrap();
+            assert_eq!(a, b, "sector {sector}");
         }
         let _ = std::fs::remove_file(&path);
     }
