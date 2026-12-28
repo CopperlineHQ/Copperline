@@ -58,7 +58,10 @@ function ensureDf1Controls() {
     const label = document.createElement('label');
     const df0Label = df0.closest('label');
     if (df0Label) label.className = df0Label.className;
-    label.append('Insert DF1\u2026 ');
+    // Text goes in as a node throughout this file: append() also takes a
+    // plain string, but some content blockers wrap it with a hook that reads
+    // nodeName off its argument, so a string throws and stops the module.
+    label.append(document.createTextNode('Insert DF1\u2026 '));
     const input = document.createElement('input');
     input.id = 'df1';
     input.type = 'file';
@@ -2323,7 +2326,7 @@ function buildFloppyImageControls() {
     writable.type = 'checkbox';
     writable.id = 'writable-floppies';
     label.appendChild(writable);
-    label.append(' Open disks writable');
+    label.append(document.createTextNode(' Open disks writable'));
     host.appendChild(label);
   }
 
@@ -7087,7 +7090,7 @@ function showBuildInfo() {
   el.textContent = '';
   const m = /^.+ \(([0-9a-f]{6,40})\)$/.exec(info);
   if (m) {
-    el.append('build: ');
+    el.append(document.createTextNode('build: '));
     const a = document.createElement('a');
     a.href = `https://github.com/CopperlineHQ/Copperline/commit/${m[1]}`;
     a.target = '_blank';
@@ -7095,7 +7098,7 @@ function showBuildInfo() {
     a.textContent = info;
     el.appendChild(a);
   } else {
-    el.append(`build: ${info}`);
+    el.append(document.createTextNode(`build: ${info}`));
   }
 }
 
