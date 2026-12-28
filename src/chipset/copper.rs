@@ -8,7 +8,7 @@
 
 #[cfg(test)]
 use super::agnus::{COLORCLOCKS_PER_LINE, PAL_LINES};
-use super::dma_ram::AsDmaRam;
+use super::dma_ram::{AsDmaRam, DmaRam};
 
 pub const DMACON_COPEN: u16 = 1 << 7;
 
@@ -531,6 +531,74 @@ impl Copper {
         }
     }
 
+    /// The word the Copper reads at `pc`, or `None` past the end of memory.
+    ///
+    /// On a board that routes Agnus's second DRAM bank separately, the PC
+    /// decodes as Agnus does there: A19 picks the bank, the first bank
+    /// repeats smaller chip RAM, and the 20-bit address wraps
+    /// (crate::chipset::dma_ram).
+    #[inline]
+    fn list_word(ram: &DmaRam<'_>, pc: u32) -> Option<u16> {
+        ram.routed_word(pc).or_else(|| {
+            let pc = pc as usize;
+            let bytes = ram.chip.get(pc..pc + 2)?;
+            Some(u16::from_be_bytes([bytes[0], bytes[1]]))
+        })
+    }
+
+    /// How many colour clocks of the list ahead cannot affect anything but
+    /// the picture, looking no further than `limit`: a lower bound on when
+    /// the first other instruction could complete, counted from when the
+    /// next one can.
+    ///
+    /// A MOVE takes two Copper cycles and a WAIT at least three, so each
+    /// instruction passed over counts four colour clocks. Passed over are
+    /// WAITs and MOVEs to the display window, fetch, bitplane, sprite and
+    /// colour registers, to FMODE and to the empty $1FE: none raises an
+    /// interrupt, starts a DMA channel or moves the beam. BPLCON0 is not
+    /// among them, because its ERSY and LPEN bits reach the beam counters.
+    /// Any other MOVE, a SKIP and the end of the list stop the search.
+    ///
+    /// The answer holds while nothing rewrites the list, which is for the
+    /// caller to know.
+    pub fn quiet_cck<M: AsDmaRam + ?Sized>(&self, ram: &M, limit: u32) -> u32 {
+        const LOOK_AHEAD: u32 = 48;
+        if !matches!(
+            self.state,
+            CopperState::Running | CopperState::Waiting { .. }
+        ) {
+            return 0;
+        }
+        let ram = ram.dma_ram();
+        let mut pc = self.pc & !1;
+        let mut next_word = || {
+            let word = Self::list_word(&ram, pc);
+            pc = pc.wrapping_add(2);
+            word
+        };
+        let mut fetched = self.pending_first.as_ref().map(|first| first.word);
+        let mut quiet = 0;
+        while quiet < limit.min(LOOK_AHEAD * 4) {
+            let (Some(first), Some(second)) = (fetched.take().or_else(&mut next_word), next_word())
+            else {
+                break;
+            };
+            let passed_over = match CopperInstruction::decode(first, second) {
+                CopperInstruction::Move { register, .. } => matches!(
+                    register,
+                    0x08E..=0x094 | 0x0E0..=0x0FE | 0x102..=0x1BE | 0x1FC | 0x1FE
+                ),
+                CopperInstruction::Wait(wait) => !wait.is_end_of_list(),
+                CopperInstruction::Skip(_) => false,
+            };
+            if !passed_over {
+                break;
+            }
+            quiet += 4;
+        }
+        quiet
+    }
+
     /// Whether the Copper has halted (illegal register write): it fetches
     /// nothing further until a COPJMP strobe or vertical blank restarts it.
     pub fn is_stopped(&self) -> bool {
@@ -698,21 +766,9 @@ impl Copper {
         }
         let ram = ram.dma_ram();
         let word_pc = self.pc & !1;
-        // On a board that routes Agnus's second DRAM bank separately, the
-        // PC decodes as Agnus does there: A19 picks the bank, the first
-        // bank repeats smaller chip RAM, and the 20-bit address wraps
-        // (crate::chipset::dma_ram).
-        let word = match ram.routed_word(word_pc) {
-            Some(word) => word,
-            None => {
-                let chip_ram = ram.chip;
-                let pc = word_pc as usize;
-                if pc + 2 > chip_ram.len() {
-                    self.stop();
-                    return CopperFetch::Idle;
-                }
-                u16::from_be_bytes([chip_ram[pc], chip_ram[pc + 1]])
-            }
+        let Some(word) = Self::list_word(&ram, word_pc) else {
+            self.stop();
+            return CopperFetch::Idle;
         };
         self.pc = self.pc.wrapping_add(2) & !1;
 
@@ -921,6 +977,61 @@ mod tests {
             CopperInstruction::Skip(CopperWait::new(0x5007, 0xFFFF))
         );
         assert!(CopperWait::new(0xFFFF, 0xFFFE).is_end_of_list());
+    }
+
+    /// The colour clocks `Copper::quiet_cck` finds in a list of words.
+    fn quiet(words: &[u16], limit: u32) -> u32 {
+        let ram: Vec<u8> = words.iter().flat_map(|word| word.to_be_bytes()).collect();
+        let mut copper = Copper::new();
+        copper.jump(0);
+        copper.quiet_cck(&ram, limit)
+    }
+
+    #[test]
+    fn the_quiet_look_ahead_passes_over_display_writes_and_waits_only() {
+        const SOFTINT: [u16; 2] = [0x009C, 0x8004];
+        // Every register, one MOVE each, then the interrupt request.
+        for register in (0..0x200u16).step_by(2) {
+            let display = matches!(
+                register,
+                0x08E..=0x094 // DIW, DDF
+                    | 0x0E0..=0x0FE // BPLxPT
+                    | 0x102..=0x1BE // BPLCON1 to COLOR31
+                    | 0x1FC // FMODE
+                    | 0x1FE // no register
+            );
+            let words = [register, 0x0123, SOFTINT[0], SOFTINT[1]];
+            assert_eq!(
+                quiet(&words, 100),
+                u32::from(display) * 4,
+                "{register:#05x}"
+            );
+        }
+        assert_eq!(quiet(&[0x5001, 0xFFFE, 0x0180, 0, 0x009C, 0], 100), 8);
+        // A SKIP, the end of the list and the end of memory stop it.
+        assert_eq!(quiet(&[0x0180, 0, 0x5001, 0xFFFF, 0x0180, 0], 100), 4);
+        assert_eq!(quiet(&[0x0180, 0, 0xFFFF, 0xFFFE, 0x0180, 0], 100), 4);
+        assert_eq!(quiet(&[0x0180, 0, 0x0180], 100), 4);
+        // So do the caller's limit and the search's own.
+        assert_eq!(quiet(&[0x0180; 400], 10), 12);
+        assert_eq!(quiet(&[0x0180; 400], u32::MAX), 192);
+    }
+
+    #[test]
+    fn the_quiet_look_ahead_starts_at_a_half_fetched_instruction() {
+        let ram: Vec<u8> = [0x0180u16, 0x0123, 0x0182, 0x0456, 0x009C, 0x8004]
+            .iter()
+            .flat_map(|word| word.to_be_bytes())
+            .collect();
+        let mut copper = Copper::new();
+        copper.jump(0);
+        assert!(matches!(
+            copper.fetch_decode(&ram),
+            CopperFetch::FirstWord { .. }
+        ));
+        assert_eq!(copper.quiet_cck(&ram, 100), 8);
+        copper.stop();
+        assert_eq!(copper.quiet_cck(&ram, 100), 0);
     }
 
     #[test]

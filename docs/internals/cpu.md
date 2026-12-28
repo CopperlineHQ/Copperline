@@ -1316,6 +1316,19 @@ DMA or request the bus without the CPU touching it. Each device reports its
 own; an expansion board through `ZorroDevice::next_deadline`, the CD32's
 Akiko from its command, DMA and CD-frame countdowns.
 
+The Copper's part is when it could next complete an instruction that
+matters to the CPU. For a running Copper that would be two colour clocks
+away at all times, so on a 68020 or later the horizon looks at the list
+ahead (`Copper::quiet_cck`) and passes over instructions that change only
+the picture: WAITs, and MOVEs to the display window, fetch, bitplane, sprite
+and colour registers and FMODE. Any other MOVE, a SKIP or the end of the
+list stops the search, and so does BPLCON0, whose ERSY and LPEN bits reach
+the beam counters. A new register belongs in that list only if nothing it
+does can wake the CPU, start a DMA channel or move the beam. The look-ahead
+is off while a blit or disk DMA runs, since either can rewrite the list and
+display writes move the end of a blit. The 68000 keeps the two-clock steps:
+its interrupt sampling follows a four-clock grid laid by the step sizes.
+
 Some sources cannot be predicted, and the horizon fails safe for them
 rather than treating them as idle:
 

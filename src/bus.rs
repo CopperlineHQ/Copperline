@@ -8897,9 +8897,39 @@ impl Bus {
             if self.copper.is_stopped() {
                 return None;
             }
-            return Some(2);
+            return Some(2 + self.copper_quiet_cck(2, before));
         };
-        self.copper_wait_wakeup_cck(wait, before)
+        let cck = self.copper_wait_wakeup_cck(wait, before)?;
+        Some(cck.saturating_add(self.copper_quiet_cck(cck, before)))
+    }
+
+    /// How much longer than `base` colour clocks from now the Copper leaves
+    /// the CPU alone, `base` being when it can next complete an instruction:
+    /// the time the display-only instructions ahead of it take
+    /// ([`Copper::quiet_cck`]). `before` is the caller's own limit, past
+    /// which the answer does not matter.
+    fn copper_quiet_cck(&self, base: u32, before: Option<u32>) -> u32 {
+        // The 68000 samples its interrupt pins on a four-clock grid that
+        // follows the sizes of the steps it is advanced by, so it keeps the
+        // short ones. A running blit or disk read can rewrite the list being
+        // looked at, and display writes that free bus slots bring the end of
+        // a blit forward from where it was predicted.
+        if !self.cpu_short_bus_cycle()
+            || self.blitter.busy
+            || self.floppy.dma_active(self.agnus.dmacon)
+        {
+            return 0;
+        }
+        let wanted = before.map_or(u32::MAX, |before| before.saturating_sub(base));
+        if wanted == 0 {
+            return 0;
+        }
+        let quiet = self
+            .copper
+            .quiet_cck(&self.dma_ram(), wanted.saturating_add(8));
+        // Copper cycles keep the beam's parity, so an odd-length line puts
+        // two of them next to each other where it ends.
+        quiet.saturating_sub(1 + quiet / self.agnus.current_line_cck().max(1))
     }
 
     /// Exact deadline before which the Copper state is invariant: either a

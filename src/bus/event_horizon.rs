@@ -264,6 +264,135 @@ mod tests {
         }
     }
 
+    fn put_words(bus: &mut Bus, at: usize, words: &[u16]) {
+        for (index, word) in words.iter().enumerate() {
+            let at = at + index * 2;
+            bus.mem.chip_ram[at..at + 2].copy_from_slice(&word.to_be_bytes());
+        }
+    }
+
+    /// Colour clocks from now to the Copper's own interrupt request.
+    fn step_to_copper_interrupt(bus: &mut Bus) -> u32 {
+        let mut cck = 0;
+        while bus.paula.intreq & INT_COPER == 0 {
+            bus.advance_chipset(1);
+            cck += 1;
+            assert!(cck < 200_000, "the list never reached its MOVE to INTREQ");
+        }
+        cck
+    }
+
+    /// Looking past display writes must not put the horizon behind an
+    /// interrupt the list raises after them. Without the look-ahead a running
+    /// Copper is polled every two colour clocks, so the request may already
+    /// be one old when it is noticed; the look-ahead may not add to that.
+    #[test]
+    fn the_copper_look_ahead_never_passes_an_interrupt_the_list_raises() {
+        let mut random = 0x9E37_79B9u32;
+        let mut next = |below: u32| {
+            random ^= random << 13;
+            random ^= random >> 17;
+            random ^= random << 5;
+            random % below
+        };
+        let mut looked_ahead = 0;
+        for case in 0..6_000 {
+            let mut bus = horizon_bus();
+            bus.set_cpu_short_bus_cycle(true);
+            let vpos = 0x40 + next(8);
+            let mut list = Vec::new();
+            for _ in 0..next(40) {
+                list.extend(match next(10) {
+                    0 => [((vpos + next(3)) << 8 | next(0xE0) | 1) as u16, 0xFFFE],
+                    1 => [(next(0xE0) | 1) as u16, 0x00FE],
+                    2 => [0x01FE, 0],
+                    3 => [0x0092, 0x0038],
+                    _ => [(0x0180 + next(32) * 2) as u16, 0x0123],
+                });
+            }
+            list.extend([0x009C, 0x8010, 0xFFFF, 0xFFFE]);
+            put_words(&mut bus, 0x1000, &list);
+            bus.agnus.dmacon = DMACON_DMAEN | DMACON_COPEN;
+            bus.agnus.vpos = vpos;
+            bus.agnus.hpos = next(226);
+            bus.copper.jump(0x1000);
+            for _ in 0..next(60) {
+                bus.advance_chipset(1);
+            }
+            if bus.paula.intreq & INT_COPER != 0 {
+                continue;
+            }
+            let Some(horizon) = bus.next_copper_wakeup_cck() else {
+                continue;
+            };
+            bus.set_cpu_short_bus_cycle(false);
+            let polled = bus.next_copper_wakeup_cck().unwrap();
+            looked_ahead += u32::from(horizon > polled);
+            let raised = step_to_copper_interrupt(&mut bus);
+            assert!(
+                horizon <= raised + 1,
+                "case {case}: horizon {horizon}, raised after {raised}: {list:04X?}"
+            );
+        }
+        assert!(looked_ahead > 2_000, "{looked_ahead}");
+    }
+
+    /// A blit may write into the part of the list that was looked at, so
+    /// while one runs the Copper is polled as if there were no look-ahead.
+    #[test]
+    fn the_copper_look_ahead_waits_for_a_blit_that_could_rewrite_the_list() {
+        let mut bus = horizon_bus();
+        bus.set_cpu_short_bus_cycle(true);
+        // Colour writes, whose first words the blit turns into MOVEs to
+        // INTREQ from the fourth on.
+        let mut list = [0x0180, 0x8010].repeat(40);
+        list.extend([0xFFFF, 0xFFFE]);
+        put_words(&mut bus, 0x1000, &list);
+        bus.agnus.vpos = 0x40;
+        bus.agnus.hpos = 0x20;
+        bus.copper.jump(0x1000);
+        bus.agnus.dmacon = DMACON_DMAEN | DMACON_COPEN | DMACON_BLTEN;
+        assert!(bus.next_copper_wakeup_cck().unwrap() > 100);
+        for (register, value) in [
+            (0x040, 0x01F0), // D = A
+            (0x042, 0x0000),
+            (0x044, 0xFFFF),
+            (0x046, 0xFFFF),
+            (0x054, 0x0000),
+            (0x056, 0x100C),
+            (0x066, 0x0002),
+            (0x074, 0x009C),
+            (0x058, (30 << 6) | 1),
+        ] {
+            bus.write_custom_word_from(register, value, BeamWriteSource::Cpu);
+        }
+        assert!(bus.blitter.busy);
+        while bus.blitter.busy && bus.paula.intreq & INT_COPER == 0 {
+            let horizon = bus.next_copper_wakeup_cck().unwrap();
+            assert!(horizon <= 2, "{horizon}");
+            bus.advance_chipset(1);
+        }
+        assert_ne!(bus.paula.intreq & INT_COPER, 0, "raised under the blit");
+    }
+
+    /// So does a disk read, and the 68000 keeps the short steps throughout.
+    #[test]
+    fn the_copper_look_ahead_is_off_under_disk_dma_and_on_a_68000() {
+        let mut bus = horizon_bus();
+        put_words(&mut bus, 0x1000, &[0x0180, 0x0123].repeat(40));
+        bus.agnus.dmacon = DMACON_DMAEN | DMACON_COPEN | DMACON_DSKEN;
+        bus.copper.jump(0x1000);
+        assert_eq!(bus.next_copper_wakeup_cck(), Some(2));
+        bus.set_cpu_short_bus_cycle(true);
+        assert!(bus.next_copper_wakeup_cck().unwrap() > 100);
+        // With DF0 selected, two writes arm DSKLEN.
+        bus.floppy.write_prb(0xF7);
+        assert!(!bus.floppy.write_dsklen(0x8001, 0));
+        assert!(!bus.floppy.write_dsklen(0x8001, 0));
+        assert!(bus.floppy.dma_active(bus.agnus.dmacon));
+        assert_eq!(bus.next_copper_wakeup_cck(), Some(2));
+    }
+
     #[test]
     fn an_unknown_device_does_not_hide_a_known_deadline() {
         use DeviceDeadline::*;

@@ -32,6 +32,8 @@ for the earlier release notes.
   correctly. The mouse no longer accelerates by default.
 - The CPU core is now
   [m68k 0.20.0](https://github.com/benletchford/m68k-rs/releases/tag/m68k-v0.20.0).
+- With `[cpu] jit`, a screen with a Copper colour gradient takes less host
+  CPU while a program runs from fast RAM. Emulated timing is unchanged.
 
 ### Fixed
 
