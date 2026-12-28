@@ -13,6 +13,11 @@ for the earlier release notes.
 - Right-click a numbered floppy button in the status bar to toggle write
   protection on the mounted image. A padlock marks protected disks
   ([#1183](https://github.com/CopperlineHQ/Copperline/issues/1183)).
+- The browser version runs CD32 discs from CUE, CHD, NRG and ISO images. It
+  reads the image from your disk as the drive needs it, so the disc is not
+  loaded into memory, and it keeps the CD32's save memory between visits.
+- The browser version has the desktop's Warp Speed, with an optional limit,
+  and its TV shader, alone or with either monitor surround.
 
 ### Changed
 

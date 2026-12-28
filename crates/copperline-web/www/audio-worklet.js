@@ -6,7 +6,9 @@
 // quanta. Single-threaded pipeline: no SharedArrayBuffer, just transferred
 // buffers. Underruns emit silence; a queue past MAX_QUEUE_FRAMES drops the
 // oldest chunks (timeline jump or a backgrounded tab). Queue depth is
-// reported back every ~10 quanta so the pacer can trim drift.
+// reported back every ~10 quanta so the pacer can trim drift, sound playing or
+// not: the reports are also the page's clock while it gets no animation
+// frames. The string "flush" empties the queue.
 
 const MAX_QUEUE_FRAMES = 11025; // ~250 ms at 44.1 kHz
 const PREBUFFER_FRAMES = 2646; // ~60 ms: gate playback until this much queued
@@ -22,6 +24,13 @@ class CopperlineAudio extends AudioWorkletProcessor {
     this.prebuffering = true;
     this.port.onmessage = (e) => {
       const chunk = e.data;
+      if (chunk === 'flush') {
+        this.chunks = [];
+        this.offset = 0;
+        this.queuedFrames = 0;
+        this.prebuffering = true;
+        return;
+      }
       if (!(chunk instanceof Float32Array) || chunk.length < 2) return;
       this.chunks.push(chunk);
       this.queuedFrames += chunk.length >> 1;
@@ -34,6 +43,12 @@ class CopperlineAudio extends AudioWorkletProcessor {
   }
 
   process(inputs, outputs) {
+    if (++this.quanta % 10 === 0) {
+      this.port.postMessage({
+        queuedMs: (this.queuedFrames / sampleRate) * 1000,
+        underruns: this.underruns,
+      });
+    }
     const left = outputs[0][0];
     const right = outputs[0].length > 1 ? outputs[0][1] : outputs[0][0];
     // After a start or a hard drain, hold silence until a small cushion is
@@ -64,12 +79,6 @@ class CopperlineAudio extends AudioWorkletProcessor {
         left[i] = 0;
         right[i] = 0;
       }
-    }
-    if (++this.quanta % 10 === 0) {
-      this.port.postMessage({
-        queuedMs: (this.queuedFrames / sampleRate) * 1000,
-        underruns: this.underruns,
-      });
     }
     return true;
   }

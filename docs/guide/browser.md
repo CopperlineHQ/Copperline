@@ -11,9 +11,10 @@ locally, and embedding the emulator in your own web pages.
 
 The web version runs at [copperline.dev/try](https://copperline.dev/try/):
 
-- **Machine models:** Choose between an Amiga 500 (68000, 512 KiB chip RAM, 512 KiB slow RAM)
-  or an AGA Amiga 1200 (68EC020, 2 MiB chip RAM). Selecting a model while the system
-  is running reboots the machine with the selected profile. URL query parameter: `?machine=A1200`.
+- **Machine models:** Choose between an Amiga 500 (68000, 512 KiB chip RAM, 512 KiB slow RAM),
+  an AGA Amiga 1200 (68EC020, 2 MiB chip RAM) or a [CD32](#browser-cd32). Selecting a model
+  while the system is running reboots the machine with the selected profile. URL query
+  parameter: `?machine=A1200`.
 - **Video standards:** Toggle between PAL (default) and NTSC. URL query parameter: `?video=NTSC`.
 - **Boot ROMs:** The open-source AROS Kickstart replacement is fetched automatically at load.
   You can also load 512 KiB or 256 KiB Kickstart ROM files via the **Kickstart ROM** picker or
@@ -30,10 +31,21 @@ The web version runs at [copperline.dev/try](https://copperline.dev/try/):
   anywhere else on the page just inserts.
 - **Floppy speed:** 100, 200, 400 or 800 percent, or turbo. URL query parameter:
   `?fdspeed=400` (`0` or `turbo` for turbo).
+- **Warp:** Runs the whole machine faster than real time, without sound, like the
+  desktop's Warp Speed. **Warp limit** caps it at 2, 4, 8 or 16 times real time;
+  **Max** (default) runs as fast as the browser can. While you hold a key or a button on
+  the guest's mouse, and for 0.75 s after you let go, warp drops to real-time speed so
+  that keys do not repeat and double-clicks still count; clear **Warp yields to input**
+  to keep it at full speed. Joystick and gamepad play never slows it. The browser
+  remembers the limit and the yield choice, but always starts with warp off. URL query
+  parameter: `?warp=max` (or `2`, `4`, `8`, `16`).
 - **Display options:**
   - **Monitor presentation:** Combine the CRT shader with the 1084 cabinet or the Classic
     bezel: **1084 (CRT + cabinet)** (default), **Classic (CRT + bezel)**, **CRT filter**,
-    **1084 cabinet**, **Classic bezel**, or **Plain**.
+    **1084 cabinet**, **Classic bezel**, or **Plain**. **TV + 1084 cabinet**, **TV +
+    Classic bezel** and **TV filter** use the desktop's [TV shader](display.md) instead:
+    composite colour bleed, beams that swell with brightness, a slot mask and a glow in
+    the face glass.
   - **View (Overscan):** TV keeps the fixed aperture; Smart corrects stable horizontal display offsets; Full overscan shows the captured raster.
   - **Scaling:** **Smooth** (default) fits the picture to the display element using
     linear interpolation. **Integer** matches desktop `[display] scaling = "integer"`:
@@ -50,15 +62,45 @@ The web version runs at [copperline.dev/try](https://copperline.dev/try/):
   - **Deinterlacing:** Motion-adaptive field merging for interlaced display modes.
   - **Phosphor persistence:** Simulates CRT phosphor decay trails.
 
+(browser-cd32)=
+### CD32 discs
+
+Choose **CD32** under **Machine**, or insert a disc before anything has booted and the
+page chooses it for you.
+
+- **Insert CD** takes a `.cue` with the files it lists, or a `.chd`, `.nrg` or `.iso`
+  (a `.sub` file can come along). Select all the files of the disc together, or drop
+  them on the page together. **Eject CD** empties the drive. Cue sheets with MP3 tracks
+  are not supported in the browser.
+- **The disc is not copied into memory or browser storage.** The page reads the parts the
+  drive gets to from the files on your disk and keeps at most 16 MiB of them. If a read
+  is late, the machine waits for it rather than the game seeing a read error. Leave the
+  files where they are while the disc is in the drive: a file that moves or changes can
+  no longer be read, and the page then ejects the disc and says so.
+- **ROMs:** The bundled AROS ROMs start CD32 discs, but compatibility is better with the
+  CD32's own Kickstart and extended ROM. **Load Kickstart** accepts the two files
+  together, one after the other, or as a single 1 MiB dump. The page tells the two apart
+  by their contents and remembers them separately from the Kickstart of the other
+  machines.
+- **Saved games:** The CD32's 1 KiB of save memory is kept in the browser between visits.
+- **Controls:** Unless you have chosen a joystick mode, a CD32 starts with the keyboard
+  mapped to its pad (**CD32** mode), or the on-screen pad on a touch screen.
+- **Save states** name the disc but do not contain it. Insert the same disc before you
+  load one. Loading a state brings back the save memory of that moment, but it replaces
+  what the browser keeps only once the game writes to it.
+
+The CD32 has no floppy drives, and netplay is not available on it.
+
 ### URL query parameters
 
 | Parameter | Values | Effect |
 |---|---|---|
-| `machine` | `A500`, `A1200` | Initial machine profile |
+| `machine` | `A500`, `A1200`, `CD32` | Initial machine profile |
 | `video` | `PAL`, `NTSC` | Video standard |
-| `kick` | Same-origin URL | Load a 256/512 KiB Kickstart ROM |
+| `kick` | Same-origin URL | Load a 256/512 KiB Kickstart ROM; give it twice for the CD32's Kickstart and extended ROM |
 | `df0`, `df1` | Same-origin URL | Mount floppy image(s) in `DF0:` / `DF1:` |
 | `fdspeed` | `100`, `200`, `400`, `800`, `0`/`turbo` | Floppy speed multiplier |
+| `warp` | `2`, `4`, `8`, `16`, `max` | Start at warp speed, with this limit |
 | `joy` | `off`, `keys`, `cd32`, `touch` | Joystick emulation mode |
 
 URL parameters override defaults in [`copperline.json`](#browser-page-config).
@@ -72,7 +114,7 @@ URL parameters override defaults in [`copperline.json`](#browser-page-config).
   with latching modifier keys (`Shift`, `Ctrl`, `Alt`, `Amiga`) for mobile and tablet devices.
 - **Joystick emulation:** Cycle between off, **Keys** (arrow keys + Ctrl/Alt), **CD32**
   (adds C/X/D/S/Enter/Z/A), and, on touch screens, **Touch** (virtual on-screen D-pad and
-  fire buttons). URL query parameter: `?joy=off|keys|cd32|touch`.
+  fire button, plus the CD32 pad's other six buttons while a CD32 runs). URL query parameter: `?joy=off|keys|cd32|touch`.
 - **Gamepads:** Standard USB and Bluetooth gamepads are detected automatically via the
   browser Gamepad API. The first gamepad drives Amiga port 2 (the joystick port); a second
   one takes port 1 for two-player games, and the mouse returns to port 1 when it
@@ -130,6 +172,10 @@ The browser implementation consists of the following components:
   HTML5 `<canvas>` via `putImageData` or WebGL2 textures with custom CRT fragment shaders.
 - **Audio pipeline:** Stereo 44.1 kHz float samples are transferred directly to an
   `AudioWorklet` processor for low-latency playback.
+- **CD images:** `www/cd-files.js` reads slices of the files the visitor picked, and
+  `WebCd` hands them to the core's block cache (`copperline::cdrom::media`). The core
+  asks for blocks ahead of the drive and steps no frame that could reach a missing one;
+  see [Paged disc images](../internals/peripherals.md#paged-disc-images).
 - **Netplay:** The Rust core owns the shared rollback timeline and bounded packet
   queues. `www/netplay.js` builds the netplay panel and the `RtcLink` peer
   connection on top of `www/netplay-rtc.js` (WebRTC and manual codes) and
@@ -138,6 +184,9 @@ The browser implementation consists of the following components:
   host disk changes on confirmed frame boundaries, and `www/netplay-watch.js` serves
   and receives the spectator feed. `try.js` owns the session lifecycle and locks
   controls that change the machine.
+- **Tested page rules:** `www/warp.js` (warp limits and the input yield) and
+  `www/rom-images.js` (telling the CD32's ROMs apart) are kept free of the DOM for the
+  page tests.
 - **Shared page modules:** `www/input-map.js` (keyboard-joystick and gamepad
   mapping), `www/audio-gate.js` (audio-clock pacing) and `www/present-2d.js`
   (Canvas 2D placement and pointer scale) hold the parts `try.js` shares with
@@ -241,6 +290,9 @@ requestAnimationFrame(renderLoop);
 - `run(nowMs, maxFrames)` / `run_hidden(nowMs, maxFrames)`: Step emulated time up to
   `performance.now()`, at most `maxFrames` frames per call; `run_hidden` skips rendering
   for a hidden page.
+- `run_warp(nowMs, multiple, budgetMs, render)`: `run` at up to `multiple` times real
+  time (0 = as fast as possible), returning after about `budgetMs` milliseconds of host
+  time. Discard `take_audio()` while warping.
 - `insert_floppy(driveIndex, diskBytes, label)`: Insert read-only floppy image.
 - `insert_floppy_writable(driveIndex, diskBytes, label)`: Insert writable in-memory floppy image.
 - `export_floppy(driveIndex)`: Export current in-memory floppy image as `Uint8Array`.
@@ -254,6 +306,8 @@ requestAnimationFrame(renderLoop);
 - `set_port_device(port, device)`: Configure controller port device (`port` 1 or 2, e.g., `"mouse"`, `"joystick"`, `"cd32"`, `"analogue"`, `"none"`).
 - `save_state()`: Export full machine state as `Uint8Array`.
 - `load_state(stateBytes)`: Restore machine state from `Uint8Array`.
+- `insert_cd(disc, name)` / `eject_cd()` / `load_state_with_cd(stateBytes, disc)`: The
+  CD32's drive; see [CD images](#embedding-cd-images).
 - `set_overscan(mode)`: `"tv"` (default), `"smart"` or `"full"` presentation overscan.
 - `set_scaling(mode)`: `"smooth"` (default) or `"integer"`. Under `"integer"`, 60 Hz
   standard scans present captured apertures at native scanlines without resampling.
@@ -288,8 +342,45 @@ Other methods cover the rest of the page:
   it is false).
 - Front panel: `power_led()`, `fdd_led()`, `fdd_drive_led(drive)`, `fdd_track()`,
   `hdd_led()`, `cd_led()` and `caps_lock_led()`.
+- CD32: `cd_name()`, `cd_ready()`, `cd32_nvram()` and `load_cd32_nvram(bytes)` (the save
+  memory, 1 KiB; load it before the first `run`).
 - Serial port: `serial_send(bytes)`, `serial_take()`, `serial_input_backlog()`,
   `serial_dtr()` and `serial_set_carrier(connected)`.
+
+(embedding-cd-images)=
+### CD images
+
+A CD image is not passed as bytes. Create a `WebCd`, name its files and their sizes, and
+serve the byte ranges it asks for from wherever the files are:
+
+```js
+import { WebCd } from './pkg/copperline_web.js';
+
+const disc = new WebCd();
+const files = [...fileInput.files]; // for example game.cue and game.bin
+for (const file of files) disc.add_file(file.name, file.size); // returns 0, 1, ...
+
+async function serve() {
+  const wanted = disc.take_requests(); // [file, offset, length, file, offset, ...]
+  for (let i = 0; i < wanted.length; i += 3) {
+    const [id, offset, length] = wanted.slice(i, i + 3);
+    const part = await files[id].slice(offset, offset + length).arrayBuffer();
+    disc.supply(id, offset, new Uint8Array(part));
+  }
+}
+
+const emu = new WebEmu('CD32', 'PAL');
+emu.load_rom(kickstartBytes, extendedRomBytes);
+while (!emu.insert_cd(disc, 'game.cue')) await serve();
+```
+
+`insert_cd` returns `false` while it needs parts of the files to open the image, and
+throws if the image is not usable. Afterwards call `serve()` after every `run`,
+`run_hidden` or `run_warp`, without waiting for it. While `cd_ready()` is false those
+calls step no frames, so a slow read pauses the guest and never fails its command. If a
+range cannot be read, call `eject_cd()`; otherwise the machine waits forever.
+`load_state_with_cd` works like `insert_cd` for a state saved with that disc in the
+drive. `www/cd-files.js` wraps all of this for picked files.
 
 ### Embedding netplay
 
@@ -375,7 +466,10 @@ When using the bundled `try.js` harness, standard UI elements can be connected b
 - `#machine`: `<select>` element for machine model selection.
 - `#video`: `<select>` element for PAL / NTSC switching.
 - `#floppy-speed`: `<select>` for floppy drive speed multiplier (`100`, `200`, `400`, `800`, `0` for turbo).
-- `#monitor`: `<select>` for CRT shader and bezel style.
+- `#warp`: button that toggles warp speed, with `#warp-speed` (`<select>`, option values
+  `2`, `4`, `8`, `16`, or `0` for no limit) and `#warp-yield` (checkbox).
+- `#cd`: `<input type="file" multiple>` for a CD image's files, with the button `#ejectcd`.
+- `#monitor`: `<select>` for CRT or TV shader and bezel style.
 - `#overscan`: `<select>` for TV, Smart or Full overscan framing.
 - `#scaling`: `<select>` for smooth vs. integer scaling (`smooth` / `integer`).
 - `#autocrop`: `<input type="checkbox">` for the autocrop presentation. A shell can ship
@@ -383,6 +477,8 @@ When using the bundled `try.js` harness, standard UI elements can be connected b
 - `#df0list` / `#kicklist`: `<select>` elements populated from remote disk/ROM manifests.
 - `#bezel-stickers`: optional `<script type="application/json">` decal placement manifest for the monitor bezel.
 - `#pause`, `#screenshot`, `#keyboard`: Action button triggers.
+
+The glue inserts the warp and CD controls itself when the page does not have them.
 
 (browser-page-config)=
 ### Page configuration file (`copperline.json`)
@@ -405,13 +501,15 @@ fetches `./copperline.json`):
 ```
 
 Every key is optional. The file accepts `machine`, `video`, `kick` (a same-origin ROM
-path), `df0`, `df1`, `floppy_speed` (100/200/400/800, or 0 for turbo), `floppy_sounds`,
+path, or a list of two for the CD32), `df0`, `df1`, `floppy_speed` (100/200/400/800, or 0
+for turbo), `warp` (`"max"`, 2, 4, 8 or 16, or `true` for the visitor's own limit),
+`floppy_sounds`,
 `mono_audio`, `overscan` (`tv`/`smart`/`full`), `tint` (`none`/`bw`/`green`/`amber`/`sepia`),
-`monitor` (`1084`/`classic`/`crt`/`cabinet`/`bezel`/`plain`), `scaling`, `autocrop`,
+`monitor` (`1084`/`classic`/`crt`/`tv-1084`/`tv-classic`/`tv`/`cabinet`/`bezel`/`plain`), `scaling`, `autocrop`,
 `deinterlace`, `phosphor` (0 to 0.95), `joy` (`off`/`keys`/`cd32`/`touch`),
 `background_run`, `serial_url`, `serial_raw` and `autoboot` (power on once everything
 has loaded). The link parameters (`?df0=`, `?df1=`, `?kick=`, `?machine=`, `?video=`,
-`?joy=`, `?fdspeed=`) override the file. Display choices (`overscan`, `tint`, `monitor`,
+`?joy=`, `?fdspeed=`, `?warp=`) override the file. Display choices (`overscan`, `tint`, `monitor`,
 `scaling`, `autocrop`, `deinterlace`, `phosphor`) and `background_run` are starting
 points for first-time visitors: a visitor's own remembered choice wins.
 
