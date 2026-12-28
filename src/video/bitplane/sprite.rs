@@ -41,6 +41,9 @@ impl SpriteLine {
 }
 
 pub(super) const SPRITE_LINE_MAX_BITS: usize = 64;
+/// 35 ns samples in the framebuffer columns one sprite line can touch: every
+/// bit at the lo-res pitch of four, and a half column at either end.
+pub(super) const SPRITE_LINE_MAX_SAMPLES: usize = SPRITE_LINE_MAX_BITS * 4 + 2;
 
 pub(super) struct SpriteLineSampler<'a> {
     pub(super) line: &'a SpriteLine,
@@ -119,6 +122,26 @@ impl<'a> SpriteLineSampler<'a> {
             .div_euclid(2)
             .min(FB_WIDTH as i32);
         (start < stop).then_some((start, stop))
+    }
+
+    /// The non-transparent bits as `(first, end, value)` runs of 35 ns
+    /// samples, clipped to the line's own span and to `start..stop`.
+    fn painted_spans(&self, start: i32, stop: i32) -> impl Iterator<Item = (i32, i32, u8)> + '_ {
+        let (clip_start, clip_stop) = self.clip_subpixels();
+        let (start, stop) = (clip_start.max(start), clip_stop.min(stop));
+        self.bit_values[..self.bit_count]
+            .iter()
+            .zip(self.bit_stops_subpixels.windows(2))
+            .filter(|&(&value, _)| value != 0)
+            .map(move |(&value, stops)| (stops[0].max(start), stops[1].min(stop), value))
+            .filter(|&(first, end, _)| first < end)
+    }
+
+    /// `subpixel_bits_at` for each of the zeroed `samples`, from `start` on.
+    pub(super) fn sample_from(&self, start: i32, samples: &mut [u8]) {
+        for (first, end, value) in self.painted_spans(start, start + samples.len() as i32) {
+            samples[(first - start) as usize..(end - start) as usize].fill(value);
+        }
     }
 
     pub(super) fn subpixel_bits_at(&self, subpixel: i32) -> u8 {
@@ -1314,24 +1337,12 @@ pub(super) fn sample_attached_sprite_row(
         let mask = 3 << shift;
         for line in lines.iter().filter(|line| line.beam_y == beam_y) {
             let sampler = SpriteLineSampler::new(line, control, segments);
-            let (clip_start, clip_stop) = sampler.clip_subpixels();
-            let clip_start = clip_start.max(0);
-            let clip_stop = clip_stop.min(samples.len() as i32);
-            for bit in 0..sampler.bit_count {
-                let value = sampler.bit_values[bit] << shift;
-                if value == 0 {
-                    continue;
-                }
-                let left = sampler.bit_stops_subpixels[bit].max(clip_start);
-                let right = sampler.bit_stops_subpixels[bit + 1].min(clip_stop);
-                if left >= right {
-                    continue;
-                }
+            for (left, right, value) in sampler.painted_spans(0, samples.len() as i32) {
                 start = start.min(left as usize);
                 stop = stop.max(right as usize);
                 for sample in &mut samples[left as usize..right as usize] {
                     if *sample & mask == 0 {
-                        *sample |= value;
+                        *sample |= value << shift;
                     }
                 }
             }
@@ -1639,9 +1650,11 @@ pub(super) fn draw_sprite_line(
     x_stop = x_stop.min(clip.x_stop as i32);
     let mut clxdat = 0u16;
 
-    for x in x_start..x_stop {
-        let left_idx = sampler.subpixel_bits_at(x * 2);
-        let right_idx = sampler.subpixel_bits_at(x * 2 + 1);
+    let mut samples = [0u8; SPRITE_LINE_MAX_SAMPLES];
+    let samples = &mut samples[..(x_stop - x_start).max(0) as usize * 2];
+    sampler.sample_from(x_start * 2, samples);
+    for (x, sample) in (x_start..x_stop).zip(samples.chunks_exact(2)) {
+        let (left_idx, right_idx) = (sample[0], sample[1]);
         if left_idx == 0 && right_idx == 0 {
             continue;
         }

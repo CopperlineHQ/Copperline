@@ -3859,6 +3859,79 @@ fn attached_sprite_rows_match_individual_samples_across_width_and_resolution_cha
     }
 }
 
+/// The row sampler of an unattached line against the point sampler, for
+/// every position, width, sub-pixel offset, clip and sprite resolution,
+/// changes along the line included.
+#[test]
+fn sprite_line_samples_match_individual_samples() {
+    let mut random = 0x9E37_79B9u32;
+    let mut next = |below: u32| {
+        random ^= random << 13;
+        random ^= random >> 17;
+        random ^= random << 5;
+        random % below
+    };
+    let mut widest = 0;
+    for case in 0..20_000 {
+        let mut control = ControlState {
+            agnus_revision: if case & 1 == 0 {
+                AgnusRevision::AgaAlice
+            } else {
+                AgnusRevision::Ocs
+            },
+            ..ControlState::default()
+        };
+        let mut spres = || (next(4) << 6) as u16;
+        control.bplcon3 = spres();
+        let mut segments = Vec::new();
+        if case % 3 == 0 {
+            let changed = ControlState {
+                bplcon3: spres(),
+                ..control
+            };
+            segments.push(ControlSegment {
+                x: next(FB_WIDTH as u32) as usize,
+                control: changed,
+            });
+        }
+        let clip_from = if case % 5 == 0 {
+            next(FB_WIDTH as u32)
+        } else {
+            0
+        };
+        let line = SpriteLine {
+            beam_y: PAL_VISIBLE_LINE0,
+            hstart: SPRITE_HSTART_FB0 - 80 + next(FB_WIDTH as u32 / 2 + 100) as i32,
+            hsub_70ns: next(2) != 0,
+            hsub_35ns: next(2) != 0,
+            x_start: clip_from as usize,
+            x_stop: (clip_from as usize + 1 + next(FB_WIDTH as u32) as usize).min(FB_WIDTH),
+            data: next(0x1_0000) as u16,
+            datb: next(0x1_0000) as u16,
+            data_ext: [next(0x1_0000) as u16, 0xffff, next(0x1_0000) as u16],
+            datb_ext: [next(0x1_0000) as u16, 0, next(0x1_0000) as u16],
+            width_words: [1, 2, 4][next(3) as usize],
+            attached: false,
+        };
+        let sampler = SpriteLineSampler::new(&line, control, &segments);
+        let Some((start, stop)) = sampler.framebuffer_range() else {
+            continue;
+        };
+        let mut samples = [0u8; SPRITE_LINE_MAX_SAMPLES];
+        let samples = &mut samples[..(stop - start) as usize * 2];
+        widest = widest.max(samples.len());
+        sampler.sample_from(start * 2, samples);
+        for (offset, &sample) in samples.iter().enumerate() {
+            assert_eq!(
+                sample,
+                sampler.subpixel_bits_at(start * 2 + offset as i32),
+                "case {case}, sample {offset} from column {start}"
+            );
+        }
+    }
+    assert_eq!(widest, SPRITE_LINE_MAX_SAMPLES);
+}
+
 #[test]
 fn bplcon3_spres_hires_applies_to_attached_sprite_pairs() {
     let mut state = RenderState {
