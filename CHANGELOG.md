@@ -19,9 +19,24 @@ for the earlier release notes.
 - With `[cpu] jit`, reading and writing a hard disk on the A600, A1200 or
   A4000 IDE port takes less host CPU: about a quarter fewer cycles for a
   benchmark of small-file work on an A1200. Emulated timing is unchanged.
+- The CPU core is now
+  [m68k 0.20.0](https://github.com/benletchford/m68k-rs/releases/tag/m68k-v0.20.0).
 
 ### Fixed
 
+- On a 68060, returning from an interrupt or taking an exception no longer
+  stalls the CPU when the jump goes far up in memory. With motherboard RAM
+  on an A4000, each return from ROM could cost about half a second. This
+  came in with 1.5.0.
+- On the 68000, the clocks of a register shift now fall before the next
+  bus access, as on the real CPU. Loops that poll the beam position with a
+  shift see it a few colour clocks differently, and match vAmiga more
+  closely.
+- A 68040 instruction restarted after a write fault no longer repeats the
+  reads and writes it had already completed, and several 68040 and 68060
+  FPU exception and rounding errors are corrected.
+- A CPU whose bus or address error handler is at an odd address now halts,
+  as real hardware does, instead of running on from a bad address.
 - On macOS, a standard Sony DualSense now responds over Bluetooth when
   it sends enhanced reports. Previously it connected but the joystick
   stayed neutral ([#1189](https://github.com/CopperlineHQ/Copperline/issues/1189)).

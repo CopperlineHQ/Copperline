@@ -4,9 +4,7 @@
 
 `M68kMachine` (`src/cpu.rs`) uses the pure-Rust m68k core. Copperline and the
 conformance runner use the same crates.io release,
-[`m68k` 0.19.0](https://github.com/benletchford/m68k-rs/releases/tag/m68k-v0.19.0).
-It includes the native polling-loop support previously carried in the
-CopperlineHQ fork.
+[`m68k` 0.20.0](https://github.com/benletchford/m68k-rs/releases/tag/m68k-v0.20.0).
 
 The core sees
 the machine through an adapter implementing its `AddressBus` trait, so
@@ -608,6 +606,12 @@ mutates the CCR before that delay on the 68000.
 microcode on the bus: each long transfer writes the low word at `An-2`
 before the high word at `An-4`, leaving memory big-endian while matching
 the observed access order.
+`JSR` on the 68000 fetches the first word at its target, pushes the return
+address, then fetches the second word, so a failed first fetch leaves the
+stack pointer alone.
+A register shift or rotate on the 68000 does its final prefetch first. Its
+remaining `2 + 2n` clocks (`4 + 2n` for a long) follow and are billed inside
+the instruction, so the next bus access starts after them.
 For `Bcc`/`BRA`/`BSR`, the branch-long `$FF` displacement-byte sentinel is
 gated to 68020 and later; on the 68000/010 the same byte remains the signed
 8-bit displacement `-1`, so no extension word is consumed.
@@ -824,7 +828,7 @@ walker and TC[15] enable; PTEST is gone (undefined F-line) and PLPAR/PLPAW trans
 an address into An, faulting with the format $4 frame.
 
 **Timing.**
-[`timing_060.rs`](https://github.com/benletchford/m68k-rs/blob/m68k-v0.19.0/src/core/timing_060.rs)
+[`timing_060.rs`](https://github.com/benletchford/m68k-rs/blob/m68k-v0.20.0/src/core/timing_060.rs)
 uses the MC68060UM Chapter 10 dispatch classes and clock counts. The
 opcode selects the base cost. Extension words supply details such as the
 index format, the register count for MOVEM and the FPU operation.
@@ -930,7 +934,7 @@ instruction cache, a three-stage pipeline, execution overlap, dynamic bus
 sizing, and alignment-dependent transfers, so an opcode does not have one
 context-free cycle count.
 
-[`timing_020.rs`](https://github.com/benletchford/m68k-rs/blob/m68k-v0.19.0/src/core/timing_020.rs)
+[`timing_020.rs`](https://github.com/benletchford/m68k-rs/blob/m68k-v0.20.0/src/core/timing_020.rs)
 transcribes the integer timing tables from section 8.2 of the
 [MC68020 User's Manual](https://www.nxp.com/docs/en/data-sheet/MC68020UM.pdf).
 The manual publishes Best Case (cached with maximum execution overlap),
@@ -1077,7 +1081,7 @@ claim that the full 020 pipeline is cycle-exact.
 
 ## 68040 timing
 
-[`timing_040.rs`](https://github.com/benletchford/m68k-rs/blob/m68k-v0.19.0/src/core/timing_040.rs)
+[`timing_040.rs`](https://github.com/benletchford/m68k-rs/blob/m68k-v0.20.0/src/core/timing_040.rs)
 uses the MC68040UM section 10 tables for the integer and floating-point
 pipelines. Address calculation and the lead time of an operation can
 overlap the preceding instruction. The core tracks when each stage
@@ -1157,14 +1161,14 @@ with the cache, and under `[cpu] jit` most of the host time went to table
 walks.
 
 A 68040 table walk costs three descriptor fetches, far too much to pay on every
-access, so the 040 walker is fronted by an address-translation cache
-(`mmu::atc` in the `m68k` crate, 64 entries like the real ATC): a
-direct-mapped cache of (logical page -> physical page) keyed by page frame
-and supervisor flag. It is a pure cache -- never serialized (restored
-empty) -- and is flushed when the mapping could change: a write to TC / a
-root pointer / a TTR, or a PFLUSH. As on real hardware, a plain write to a
-descriptor does not auto-flush; software must PFLUSH, which is where the
-ATC is cleared.
+access, so the 040 walker is fronted by address-translation caches
+(`mmu::atc` in the `m68k` crate). As on the real 68040 and 68060,
+instruction fetches and data accesses have separate four-way caches of 64
+entries each, mapping a logical page to a physical page, keyed by page frame
+and supervisor flag. Save states keep both. They are flushed when the
+mapping could change: a write to TC / a root pointer / a TTR, or a PFLUSH.
+As on real hardware, a plain write to a descriptor does not auto-flush;
+software must PFLUSH, which is where the ATCs are cleared.
 
 The 68040 enforces page protection: a write to a write-protected page (the W
 bit, accumulated across the table and page descriptors) or a user access to a
@@ -1188,7 +1192,15 @@ instruction's matching write; MuGuardianAngel completes an allowed write by
 storing WB3D to WB3A itself. A handler that completes the writeback manually
 but leaves V set gets the restart's store instead (a double store to plain
 memory, the restart-model gap). The other writeback slots and continuation
-fields stay clear; mid-instruction continuation is not modelled.
+fields stay clear.
+
+Real silicon goes on from the pending write, so the restart must not repeat
+what the instruction had already done. The core logs the data accesses an
+instruction completes
+([`replay_040.rs`](https://github.com/benletchford/m68k-rs/blob/m68k-v0.20.0/src/core/replay_040.rs)),
+files the log under the fault's stack frame, and answers the restarted
+instruction's accesses from it until it runs out. A read before the fault
+therefore keeps its first value and an earlier write is not applied twice.
 
 Any access through an invalid/unconfigured descriptor raises an access
 fault, instruction fetches included -- data faults are how Enforcer/MuForce
