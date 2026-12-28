@@ -42,7 +42,7 @@ class Copperline < Formula
   # fetch script's header lists.
   resource "whdload" do
     url "https://www.whdload.de/whdload/WHDLoad_usr.lha", using: :nounzip
-    sha256 "725b9255e6f55c57a57b2dd52dec221b223df5560d29153607088ffff6ae1bc1"
+    sha256 "90b7afeef2505460938b35799ad58d0d3f0ab10e4400ffab837a084774b29d7d"
   end
 
   resource "skick" do
