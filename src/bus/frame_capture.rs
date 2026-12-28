@@ -1351,6 +1351,27 @@ impl Bus {
             self.capture_bitplane_dma_words_fsm(vpos, old_hpos, new_hpos, old_emulated_cck);
             return;
         }
+        // Most colour clocks of a wide-FMODE line fetch nothing, and an
+        // unchanged line has already published which ones do.
+        if self.wide_bitplane_dynamic_vpos.get() != Some(vpos)
+            && self
+                .wide_bitplane_hot_line
+                .captures_nothing_in(vpos, old_hpos, new_hpos)
+        {
+            return;
+        }
+        self.capture_wide_bitplane_dma_words(vpos, old_hpos, new_hpos, old_emulated_cck);
+    }
+
+    /// Capture the wide-FMODE fetches of `old_hpos..new_hpos`, whether or not
+    /// the line has published a plan.
+    pub(super) fn capture_wide_bitplane_dma_words(
+        &mut self,
+        vpos: u32,
+        old_hpos: u32,
+        new_hpos: u32,
+        old_emulated_cck: u64,
+    ) {
         let display_bplcon0 = self.effective_bitplane_bplcon0_at(old_emulated_cck);
         let mode = BitplaneMode::from_bplcon0(display_bplcon0, self.aga_enabled());
         let display_planes = mode.display_planes();

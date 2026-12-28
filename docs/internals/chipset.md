@@ -10,10 +10,11 @@ bus or the renderer live in `src/bus/tests.rs` and
 specification of the modelled behaviour.
 
 Inactive spans between fixed DMA slots can advance in one call. The scheduler
-stops before the next fetch from the cached DDF sequencer, a Copper WAIT wake,
-a pending Copper restart, a delayed blitter interrupt, refresh or line rollover.
-A busy blitter, posted CPU write, wide FMODE fetch mode or slot observer keeps
-the per-colour-clock path. Beam and capture bookkeeping still use the ordinary
+stops before the next fetch from the cached DDF sequencer or a wide-FMODE
+line's published slot mask, a Copper WAIT wake, a pending Copper restart, a
+delayed blitter interrupt, refresh or line rollover. A busy blitter, posted CPU
+write, slot observer or wide-FMODE line whose fetch registers changed under way
+keeps the per-colour-clock path. Beam and capture bookkeeping still use the ordinary
 advance routine; audio clocks accumulate over the same interval. Differential
 tests compare every serialized bus field against the quantum-by-quantum path,
 including spans crossing scanlines and frames.

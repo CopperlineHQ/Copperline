@@ -1578,6 +1578,66 @@ fn wide_bitplane_hot_line_matches_dynamic_slot_arbitration() {
     }
 }
 
+/// Skipping the capture on a wide-FMODE line is only sound where a clock by
+/// clock capture of that line would have fetched nothing.
+#[test]
+fn wide_capture_skips_only_colour_clocks_that_fetch_nothing() {
+    let (mut skipped, mut busy) = (0u32, 0u32);
+    for fmode in [0x0001, 0x0002, 0x0003] {
+        for bplcon0 in [
+            0x1000, 0x3000, 0x6000, 0x7000, 0x0010, // lo-res, 1 to 8 planes
+            0x9000, 0xC000, 0x8010, // hi-res
+            0x1040, 0x4040, // super-hi-res
+        ] {
+            for (ddfstrt, ddfstop) in [(0x18, 0xD8), (0x38, 0xD0), (0x3A, 0xA0), (0x60, 0x90)] {
+                let mut bus = empty_bus();
+                bus.set_chipset_revisions(AgnusRevision::AgaAlice, DeniseRevision::AgaLisa);
+                bus.agnus.write_fmode(fmode);
+                bus.agnus.dmacon = DMACON_DMAEN | DMACON_BPLEN;
+                bus.agnus.vpos = 0x2C;
+                bus.denise.diwstrt = 0x2C81;
+                bus.denise.diwstop = 0x2DC1;
+                bus.denise.ddfstrt = ddfstrt;
+                bus.denise.ddfstop = ddfstop;
+                bus.denise.bplcon0 = bplcon0;
+                let vpos = bus.agnus.vpos;
+                let start_cck = bus.emulated_cck;
+                bus.bitplane_slot_active_at(vpos, 0);
+                assert!(bus.wide_bitplane_hot_line.is_current(vpos));
+                // Which clocks move a bitplane pointer, one at a time. The
+                // last one also adds the modulo, zero here.
+                let captures: Vec<bool> = (0..227)
+                    .map(|hpos| {
+                        let before = bus.display_dma_bplpt;
+                        let cck = start_cck + u64::from(hpos);
+                        bus.capture_wide_bitplane_dma_words(vpos, hpos, hpos + 1, cck);
+                        before != bus.display_dma_bplpt
+                    })
+                    .collect();
+                for from in 0..227usize {
+                    for to in from + 1..=(from + 24).min(227) {
+                        let fetches = captures[from..to].contains(&true);
+                        busy += u32::from(fetches);
+                        if bus.wide_bitplane_hot_line.captures_nothing_in(
+                            vpos,
+                            from as u32,
+                            to as u32,
+                        ) {
+                            assert!(
+                                !fetches,
+                                "fmode={fmode} bplcon0={bplcon0:#06x} \
+                                 ddf={ddfstrt:#x}-{ddfstop:#x} clocks {from:#x}..{to:#x}"
+                            );
+                            skipped += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(skipped > 100_000 && busy > 100_000, "{skipped} {busy}");
+}
+
 /// The Agnus vertical display gate is a flop (set on a DIWSTRT.V match,
 /// reset on a DIWSTOP.V match), not a level comparison of the live
 /// registers. A program that closes its main window and rewrites the whole
@@ -4470,13 +4530,26 @@ fn assert_wait_deadline_bus_equivalent(actual: &Bus, expected: &Bus) {
 
 #[test]
 fn inactive_spans_match_every_serialized_field_of_quantum_execution() {
-    for display in [false, true] {
+    // No display, a sequenced (FMODE 0) one, and wide-FMODE ones in lo-res
+    // and hi-res.
+    for (display, fmode, bplcon0) in [
+        (false, 0, 0),
+        (true, 0, 0x6600),
+        (true, 0x0003, 0x0210),
+        (true, 0x0003, 0x5200),
+        (true, 0x0001, 0xC200),
+    ] {
         let make_bus = || {
             let mut bus = if display {
                 sleeping_copper_with_display_dma()
             } else {
                 empty_bus()
             };
+            if fmode != 0 {
+                bus.set_chipset_revisions(AgnusRevision::AgaAlice, DeniseRevision::AgaLisa);
+                bus.write_custom_word_from(0x1FC, fmode, BeamWriteSource::Cpu);
+                bus.write_custom_word_from(0x100, bplcon0, BeamWriteSource::Cpu);
+            }
             bus.blit_irq_delay_cck = Some(83);
             bus
         };
@@ -4492,7 +4565,8 @@ fn inactive_spans_match_every_serialized_field_of_quantum_execution() {
             assert_wait_deadline_bus_equivalent(&actual, &expected);
             assert!(
                 bincode::serialize(&actual).unwrap() == bincode::serialize(&expected).unwrap(),
-                "all persistent hardware and capture state, display={display}, span {index}"
+                "all persistent hardware and capture state, display={display}, \
+                 fmode={fmode}, bplcon0={bplcon0:#06x}, span {index}"
             );
         }
     }
@@ -4518,6 +4592,56 @@ fn inactive_spans_stop_before_fetches_and_observers_use_quantum_path() {
     display.agnus.hpos = 0x34;
     if let Some((span, _)) = display.advance_inactive_chip_bus_span(100) {
         assert!(span <= 0x40 - 0x34, "Copper WAIT wake bounds the span");
+    }
+}
+
+/// An idle span on a wide-FMODE line may run up to the next bitplane slot
+/// and no further: a slot inside it would be granted to nobody.
+#[test]
+fn inactive_spans_on_wide_fetch_lines_never_cover_a_bitplane_slot() {
+    for (fmode, bplcon0) in [
+        (0x0003, 0x0010),
+        (0x0003, 0x5000),
+        (0x0001, 0x3000),
+        (0x0003, 0xC000),
+        (0x0001, 0x8010),
+    ] {
+        let mut bus = empty_bus();
+        bus.set_chipset_revisions(AgnusRevision::AgaAlice, DeniseRevision::AgaLisa);
+        bus.agnus.write_fmode(fmode);
+        bus.agnus.dmacon = DMACON_DMAEN | DMACON_BPLEN;
+        bus.agnus.vpos = 0x2C;
+        bus.denise.diwstrt = 0x2C81;
+        bus.denise.diwstop = 0x2DC1;
+        bus.denise.ddfstrt = 0x0038;
+        bus.denise.ddfstop = 0x00D0;
+        bus.denise.bplcon0 = bplcon0;
+        bus.agnus.hpos = 0x34;
+        let (mut idle, mut slots) = (0u32, 0u32);
+        while bus.agnus.hpos < 0xE0 {
+            let (vpos, from) = (bus.agnus.vpos, bus.agnus.hpos);
+            if let Some((span, _)) = bus.advance_inactive_chip_bus_span(64) {
+                for hpos in from..from + span {
+                    assert!(
+                        !bus.dynamic_bitplane_slot_active_at(vpos, hpos),
+                        "fmode={fmode} bplcon0={bplcon0:#06x} span {from:#x}+{span}"
+                    );
+                }
+                idle += span;
+            } else {
+                slots += u32::from(bus.bitplane_slot_active_at(vpos, from));
+                bus.advance_chipset(1);
+            }
+        }
+        assert!(idle > 20 && slots > 10, "{idle} idle, {slots} slots");
+
+        // The mask no longer describes a line whose fetch registers change.
+        bus.agnus.hpos = 0x40;
+        bus.ddf_seq_invalidate_line();
+        while bus.agnus.hpos < 0xE0 {
+            assert!(bus.advance_inactive_chip_bus_span(64).is_none());
+            bus.agnus.hpos += 1;
+        }
     }
 }
 
