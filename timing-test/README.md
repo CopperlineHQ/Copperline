@@ -656,6 +656,42 @@ line 157 with none.
 In the timing table, rows 0, 8, 9, 15 and 17 moved by one tick and row 23
 by ten. Row 22, the first VERTB poll, went from $16 back to $22.
 
+The 2026-12-28 refresh to `afa478e0f5` came with m68k 0.20.0. Eight renders
+changed; the other 101 matched pixel for pixel. Both CPU cores were run on
+both ROMs to separate the two causes.
+
+The ROM enters the probe at $30000 on line 263 instead of 158 on the OCS and
+ECS machines, 0.027 s later in the boot, and on line 75 instead of 120 on the
+AGA machine. That alone explains five renders. With the boot block that waits
+for a beam line and runs a few NOPs, the old ROM and old core reproduced
+`a500-display-boundaries` (line 235, five NOPs), `jit-bus-boundary`,
+`irqprobe-window` and `memprobe-chipmirror` (all on line 40) exactly. For
+`a500-cia-request` they reproduced the INTREQR, PRB and beam columns on line
+146. Only the inherited timer-B bit in the ICR column still differed.
+
+m68k 0.20.0 bills the internal clocks of a 68000 register shift inside the
+instruction, after its final prefetch. The next bus access used to start too
+early whenever that prefetch had to wait for the chip bus. Loops that read
+VHPOSR and shift it therefore sample the beam at other positions:
+
+- `regprobe-bytemirror`: the first stripe starts one colour clock later, at
+  pixel 16 instead of 12. vAmiga draws all three edges where the new core
+  does. The start phase has no effect: each core drew the same image from
+  48 different starts.
+- `posprobe-v8`: the sampling loop delays itself with `LSL.L`. From the same
+  start line, the new core matches vAmiga pixel for pixel on lines 120, 200
+  and 265 and the old core on none of the six lines tried.
+- `timing-test`: twelve rows move, nine of them by four counts or fewer. Row
+  22 goes from $22 to $18, row 23 from $272B to $2735 and row 31 from $1316
+  to $12FF. From controlled starts on lines 40 and 120, rows 22 and 23 now
+  equal vAmiga's; the old core never matched it on row 22.
+
+Row 31 moves because its DIVU loop starts 40 colour clocks later in the line,
+after polling helpers that contain shifts. That is 4 colour clocks from
+vAmiga's start; it was 36. Run from the same position, the loop itself costs
+the same on both cores, about 1% less than on vAmiga, except for two starts at the
+line wrap.
+
 The OneROM A500 CIA/interrupt timing corrections refresh these two references:
 the timing table changes with the corrected CIA transfer, START/STOP,
 running FORCE LOAD hold, interrupt timing and fixed-DMA starvation counting;

@@ -19,6 +19,12 @@ for the earlier release notes.
 - With `[cpu] jit`, reading and writing a hard disk on the A600, A1200 or
   A4000 IDE port takes less host CPU: about a quarter fewer cycles for a
   benchmark of small-file work on an A1200. Emulated timing is unchanged.
+- The bundled boot ROM is now [AROS_ROM `afa478e0f5`](https://github.com/CopperlineHQ/AROS_ROM/commit/afa478e0f56951cf792778947765be6b40186d74),
+  Copperline ROM 46.15. More CD32 and CDTV discs start and play with it:
+  it has the CDTV system interfaces, streams data from the disc faster
+  and reads both CD32 pads. Copper lists added by programs, AGA
+  scan-doubled screens and classic half-bright palettes also display
+  correctly. The mouse no longer accelerates by default.
 - The CPU core is now
   [m68k 0.20.0](https://github.com/benletchford/m68k-rs/releases/tag/m68k-v0.20.0).
 
