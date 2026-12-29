@@ -32,6 +32,8 @@ for the earlier release notes.
   correctly. The mouse no longer accelerates by default.
 - The CPU core is now
   [m68k 0.20.0](https://github.com/benletchford/m68k-rs/releases/tag/m68k-v0.20.0).
+- With `[cpu] jit`, a screen with a Copper colour gradient takes less host
+  CPU while a program runs from fast RAM. Emulated timing is unchanged.
 
 ### Fixed
 
@@ -48,6 +50,8 @@ for the earlier release notes.
   FPU exception and rounding errors are corrected.
 - A CPU whose bus or address error handler is at an odd address now halts,
   as real hardware does, instead of running on from a bad address.
+- With `[cpu] jit`, an interrupt request that a program enables for only a
+  few clocks at a time is no longer missed.
 - On macOS, a standard Sony DualSense now responds over Bluetooth when
   it sends enhanced reports. Previously it connected but the joystick
   stayed neutral ([#1189](https://github.com/CopperlineHQ/Copperline/issues/1189)).

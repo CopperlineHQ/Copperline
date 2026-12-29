@@ -11712,6 +11712,175 @@ mod tests {
         Ok(())
     }
 
+    /// A source that software unmasks and masks again reaches the CPU as a
+    /// short pulse after both writes (`Bus::note_cpu_masked_irq_sources`). A
+    /// batch must neither run past its start nor, when the SR mask drops
+    /// while it lasts, run on past the instruction that dropped it. The
+    /// Copper is idle, or is running display writes that the horizon looks
+    /// past.
+    #[test]
+    fn jit_batches_take_a_request_masked_again_before_it_was_recognized() -> Result<()> {
+        use crate::chipset::agnus::DMACON_DMAEN;
+        use crate::chipset::copper::DMACON_COPEN;
+        use crate::chipset::paula::INT_DSKBLK;
+        let pc = FAST_RAM_BASE as u32 + 0x100;
+        let handler = FAST_RAM_BASE as u32 + 0x2000;
+        let unmask = [0x33FC, 0x8002, 0x00DF, 0xF09A];
+        let mask = [0x33FC, 0x0002, 0x00DF, 0xF09A];
+        let run = |sr: u16, copper: bool, model: CpuModel, chunk: usize| -> Result<(u64, u32)> {
+            let mut bus = test_bus_with_pc(pc);
+            let mut program = Vec::new();
+            program.extend(unmask);
+            program.extend(mask);
+            if sr != 0x2000 {
+                program.extend([0x4E71; 8]);
+                program.extend([0x46FC, 0x2000]); // MOVE #$2000,SR
+            }
+            program.extend([0x4E71; 512]);
+            program.extend([0x4E72, 0x2700]);
+            write_program(&mut bus, pc, &program);
+            write_program(&mut bus, handler, &[0x702A, 0x4E72, 0x2700]);
+            set_autovector(&mut bus, 1, handler);
+            bus.irq_latency_setting = 6;
+            bus.paula.intena = INT_MASTER;
+            bus.paula.intreq = INT_DSKBLK;
+            if copper {
+                for at in (0x1000..0x1000 + 48 * 4).step_by(4) {
+                    write_program(&mut bus, at, &[0x0180, 0x0123]);
+                }
+                write_program(&mut bus, 0x1000 + 48 * 4, &[0xFFFF, 0xFFFE]);
+                bus.agnus.dmacon = DMACON_DMAEN | DMACON_COPEN;
+                bus.agnus.vpos = 0x40;
+                bus.agnus.hpos = 0x20;
+                bus.copper.jump(0x1000);
+            }
+            let mut machine = M68kMachine::new(bus, model, true)?;
+            machine.set_jit_enabled(true);
+            machine.cpu.set_sr(sr);
+            for _ in 0..4096 {
+                if machine.step_slice(chunk)?.stopped {
+                    return Ok((machine.bus().emulated_cck(), machine.d(0)));
+                }
+            }
+            panic!("the program never reached a STOP");
+        };
+        for model in [CpuModel::M68020, CpuModel::M68030, CpuModel::M68040] {
+            for sr in [0x2000, 0x2700] {
+                for copper in [false, true] {
+                    let single = run(sr, copper, model, 1)?;
+                    let case = format!("{model:?} sr={sr:#06x} copper={copper}");
+                    assert_eq!(single.1, 42, "{case}: the handler runs");
+                    assert_eq!(run(sr, copper, model, 4096)?, single, "{case}");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Random programs that mask, unmask and request interrupts under a
+    /// random Copper list: every handler entry must fall on the instruction
+    /// and at the beam position it does when each instruction is a slice of
+    /// its own, whatever the event horizon let a batch run past.
+    #[test]
+    fn jit_batches_take_every_interrupt_where_single_steps_do() -> Result<()> {
+        use crate::chipset::agnus::DMACON_DMAEN;
+        use crate::chipset::copper::DMACON_COPEN;
+        // TBE, DSKBLK, SOFT, COPER, VERTB, BLIT, RBF, DSKSYN: PORTS and EXTER
+        // follow their CIA's level.
+        const BITS: [u16; 8] = [1, 2, 4, 0x10, 0x20, 0x40, 0x0800, 0x1000];
+        const LOG_BYTES: usize = 64 * 6;
+        let pc = FAST_RAM_BASE as u32 + 0x100;
+        let handler = FAST_RAM_BASE as u32 + 0x4000;
+        let log = FAST_RAM_BASE as u32 + 0x5000;
+        let mut random = 0x9E37_79B9u32;
+        let mut next = |below: usize| {
+            random ^= random << 13;
+            random ^= random >> 17;
+            random ^= random << 5;
+            random as usize % below
+        };
+        let mut entries = 0;
+        for case in 0..400 {
+            let mut program = vec![0x41F9, (log >> 16) as u16, log as u16]; // LEA log,A0
+            while program.len() < 900 {
+                let bit = BITS[next(8)];
+                match next(12) {
+                    0 | 1 => program.extend([0x33FC, 0x8000 | bit, 0x00DF, 0xF09A]),
+                    2 | 3 => program.extend([0x33FC, bit, 0x00DF, 0xF09A]),
+                    4 => program.extend([0x33FC, 0x8000 | bit, 0x00DF, 0xF09C]),
+                    5 => program.extend([0x33FC, [0x4000, 0xC000][next(2)], 0x00DF, 0xF09A]),
+                    6 | 7 => program.extend([0x46FC, [0x2000, 0x2000, 0x2700][next(3)]]),
+                    8 => program.extend(vec![0x4E71; next(150)]),
+                    _ => program.extend(vec![0x4E71; next(12)]),
+                }
+            }
+            program.extend([0x46FC, 0x2700, 0x4E72, 0x2700]);
+            let mut list = Vec::new();
+            for _ in 0..next(300) {
+                let bit = BITS[next(8)];
+                list.extend(match next(24) {
+                    0 => [((0x40 + next(6)) << 8 | next(0xE0) | 1) as u16, 0xFFFE],
+                    1 => [0x009C, 0x8000 | bit],
+                    2 => [0x009C, bit],
+                    3 => [0x009A, [0, 0x8000][next(2)] | bit],
+                    _ => [(0x0180 + next(32) * 2) as u16, 0x0123],
+                });
+            }
+            list.extend([0xFFFF, 0xFFFE]);
+            let copper = next(4) != 0;
+            let hpos = next(220) as u32;
+            let requested = BITS[next(8)] | BITS[next(8)];
+            let model = [CpuModel::M68020, CpuModel::M68030, CpuModel::M68040][case % 3];
+            let run = |chunk: usize| -> Result<(u64, u32, Vec<u8>)> {
+                let mut bus = test_bus_with_pc(pc);
+                write_program(&mut bus, pc, &program);
+                write_program(
+                    &mut bus,
+                    handler,
+                    &[
+                        0x20EF, 0x0002, // MOVE.L 2(A7),(A0)+: the interrupted PC
+                        0x30F9, 0x00DF, 0xF006, // MOVE.W VHPOSR,(A0)+
+                        0x5287, // ADDQ.L #1,D7
+                        0x33FC, 0x7FFF, 0x00DF, 0xF09C, // MOVE.W #$7FFF,INTREQ
+                        0x4E73, // RTE
+                    ],
+                );
+                for level in 1..=6 {
+                    set_autovector(&mut bus, level, handler);
+                }
+                bus.irq_latency_setting = 6;
+                bus.paula.intena = INT_MASTER;
+                bus.paula.intreq = requested;
+                write_program(&mut bus, 0x1000, &list);
+                if copper {
+                    bus.agnus.dmacon = DMACON_DMAEN | DMACON_COPEN;
+                }
+                bus.agnus.vpos = 0x40;
+                bus.agnus.hpos = hpos;
+                bus.copper.jump(0x1000);
+                let mut machine = M68kMachine::new(bus, model, true)?;
+                machine.set_jit_enabled(true);
+                machine.cpu.set_sr(0x2700);
+                for _ in 0..60_000 {
+                    if machine.step_slice(chunk)?.stopped {
+                        let log = machine.debug_read_memory(log, LOG_BYTES);
+                        return Ok((machine.bus().emulated_cck(), machine.d(7), log));
+                    }
+                }
+                panic!("case {case} never reached its STOP");
+            };
+            let single = run(1)?;
+            entries += single.1;
+            assert!(
+                run(4096)? == single,
+                "case {case}: {model:?} copper={copper} entries={}",
+                single.1
+            );
+        }
+        assert!(entries > 800, "{entries} interrupts");
+        Ok(())
+    }
+
     /// Code fetched from chip RAM runs in lump-billed batches with no boundary
     /// checks, so a level unmasked inside one is recognized when it ends.
     #[test]

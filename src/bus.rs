@@ -8518,6 +8518,16 @@ impl Bus {
         }
     }
 
+    /// The level the sources inside a masked-source pulse present
+    /// (see cpu_masked_irq_pulse).
+    pub(crate) fn masked_pulse_ipl(&self) -> u8 {
+        if self.gary_interrupts_disabled() {
+            0
+        } else {
+            pending_ipl(self.cpu_masked_irq_pulse())
+        }
+    }
+
     pub fn cpu_visible_intreq(&self) -> u16 {
         self.cpu_poll_intreq(0)
     }
@@ -8580,19 +8590,32 @@ impl Bus {
         self.irq_latency_last_pending = pending;
     }
 
-    /// Colour clocks until the earliest interrupt still inside its
-    /// recognition deadline becomes eligible, for bounding an idle
-    /// STOP nap. `None` when nothing is in flight.
+    /// Colour clocks until the earliest interrupt still on its way to the
+    /// IPL inputs becomes eligible there, for bounding a STOP nap or a JIT
+    /// batch. `None` when nothing is in flight. A source the CPU has masked
+    /// again is no longer in `irq_latency_mask`, but the pulse it leaves
+    /// behind is just as much on its way
+    /// (see note_cpu_masked_irq_sources).
     pub fn next_irq_visible_cck(&self) -> Option<u32> {
-        let mut delayed = self.irq_latency_mask;
         let mut soonest: Option<u64> = None;
+        let mut note = |at: u64| {
+            if at > self.emulated_cck {
+                let remaining = at - self.emulated_cck;
+                soonest = Some(soonest.map_or(remaining, |s| s.min(remaining)));
+            }
+        };
+        let mut delayed = self.irq_latency_mask;
         while delayed != 0 {
             let bit = delayed.trailing_zeros() as usize;
             delayed &= delayed - 1;
-            let at = self.irq_latency_visible_at[bit];
-            if at > self.emulated_cck {
-                let remaining = at - self.emulated_cck;
-                soonest = Some(soonest.map_or(remaining, |s: u64| s.min(remaining)));
+            note(self.irq_latency_visible_at[bit]);
+        }
+        let mut pulses = self.irq_masked_pulse & self.paula.intreq;
+        while pulses != 0 {
+            let bit = pulses.trailing_zeros() as usize;
+            pulses &= pulses - 1;
+            if self.irq_masked_pulse_from[bit] < self.irq_masked_pulse_until[bit] {
+                note(self.irq_masked_pulse_from[bit]);
             }
         }
         soonest.map(|cck| cck.min(u64::from(u32::MAX)) as u32)
@@ -8897,9 +8920,39 @@ impl Bus {
             if self.copper.is_stopped() {
                 return None;
             }
-            return Some(2);
+            return Some(2 + self.copper_quiet_cck(2, before));
         };
-        self.copper_wait_wakeup_cck(wait, before)
+        let cck = self.copper_wait_wakeup_cck(wait, before)?;
+        Some(cck.saturating_add(self.copper_quiet_cck(cck, before)))
+    }
+
+    /// How much longer than `base` colour clocks from now the Copper leaves
+    /// the CPU alone, `base` being when it can next complete an instruction:
+    /// the time the display-only instructions ahead of it take
+    /// ([`Copper::quiet_cck`]). `before` is the caller's own limit, past
+    /// which the answer does not matter.
+    fn copper_quiet_cck(&self, base: u32, before: Option<u32>) -> u32 {
+        // The 68000 samples its interrupt pins on a four-clock grid that
+        // follows the sizes of the steps it is advanced by, so it keeps the
+        // short ones. A running blit or disk read can rewrite the list being
+        // looked at, and display writes that free bus slots bring the end of
+        // a blit forward from where it was predicted.
+        if !self.cpu_short_bus_cycle()
+            || self.blitter.busy
+            || self.floppy.dma_active(self.agnus.dmacon)
+        {
+            return 0;
+        }
+        let wanted = before.map_or(u32::MAX, |before| before.saturating_sub(base));
+        if wanted == 0 {
+            return 0;
+        }
+        let quiet = self
+            .copper
+            .quiet_cck(&self.dma_ram(), wanted.saturating_add(8));
+        // Copper cycles keep the beam's parity, so an odd-length line puts
+        // two of them next to each other where it ends.
+        quiet.saturating_sub(1 + quiet / self.agnus.current_line_cck().max(1))
     }
 
     /// Exact deadline before which the Copper state is invariant: either a

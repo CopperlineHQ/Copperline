@@ -14208,10 +14208,14 @@ fn cpu_masked_source_still_reaches_the_ipl_inputs_as_a_pulse() {
     assert_eq!(bus.cpu_visible_intreq() & INT_DSKBLK, 0);
     bus.write_custom_word_from(0x09A, INT_DSKBLK, BeamWriteSource::Cpu);
     assert_eq!(bus.cpu_masked_irq_pulse(), 0, "unmask deadline not reached");
+    // The CPU may not be run past the moment it arrives.
+    assert_eq!(bus.next_irq_visible_cck(), Some(3));
     bus.advance_chipset(2);
     assert_eq!(bus.cpu_masked_irq_pulse(), 0, "five cck after the unmask");
+    assert_eq!(bus.next_irq_visible_cck(), Some(1));
     bus.advance_chipset(1);
     assert_eq!(bus.cpu_masked_irq_pulse(), INT_DSKBLK, "the unmask arrives");
+    assert_eq!(bus.next_irq_visible_cck(), None);
     bus.advance_chipset(2);
     assert_eq!(bus.cpu_masked_irq_pulse(), INT_DSKBLK);
     bus.advance_chipset(1);
