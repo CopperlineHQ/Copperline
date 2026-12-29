@@ -183,7 +183,9 @@ This builds the browser bundle first (see
 [Building the WebAssembly package locally](browser.md#building-the-web-bundle)
 for the prerequisites: the `wasm32-unknown-unknown` target and the pinned
 `wasm-bindgen` CLI; `wasm-opt` from binaryen is used when it is installed),
-then writes `target/publish/<id>.html`. Python 3.11 or newer is needed.
+then writes `target/publish/<id>.html`. Python 3.11 or newer is needed. The
+bundle it builds is not profile-guided; for a faster page, build one into
+`crates/copperline-web/pkg` as that section describes and pass `--skip-build`.
 
 | Option | Effect |
 |---|---|

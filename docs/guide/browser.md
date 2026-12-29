@@ -225,6 +225,23 @@ into the shared `target/` directory at the repository root.
 The compiled JavaScript loader (`copperline_web.js`) and WebAssembly binary
 (`copperline_web_bg.wasm`) are output to the `pkg/` directory.
 
+The published bundle is also profile-guided and passed through binaryen's
+`wasm-opt`, which together take about 30% off the time per frame. To build it
+the same way, install Node, binaryen and `rustup component add llvm-tools`,
+then replace the `cargo build` line above and add a last step:
+
+```sh
+../../tools/pgo-build-web.sh
+wasm-bindgen --target web --out-dir pkg \
+  ../../target/wasm32-unknown-unknown/release/copperline_web.wasm
+wasm-opt -O3 --one-caller-inline-max-function-size=500 \
+  pkg/copperline_web_bg.wasm -o pkg/copperline_web_bg.wasm
+```
+
+It takes about twice as long as a plain build. The measurements, and why the
+inlining limit matters to Safari, are in
+[The browser bundle](../internals/jit-performance.md#the-browser-bundle).
+
 From the repository root, `node tools/check-web-netplay.mjs` exercises this release
 bundle with two emulators, packet loss/reordering, input changes and different
 presentation settings, and `node tools/check-web-netplay-swaps.mjs` adds the
