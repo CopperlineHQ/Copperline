@@ -634,7 +634,9 @@ classic single-width canvas byte-identical; their SHRES playfield and
 sprite subpixel pairs are blended into each 70 ns pixel. The renderer keeps
 the two playfield colours and priority masks separate until sprite
 composition. Sprite-to-sprite collisions keep a 70 ns column pitch: two
-35 ns sprite samples that share a column meet.
+35 ns sprite samples that share a column meet. Attached and unattached lines
+are both expanded into a row of samples one sprite bit at a time
+(`SpriteLineSampler::painted_spans`) rather than looked up per column.
 
 Lisa positions and scrolls below the hi-res pitch in every display mode.
 SPRxCTL bit 4 moves a sprite by 70 ns and bit 3 by 35 ns whatever the
