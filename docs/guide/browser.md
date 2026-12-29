@@ -80,7 +80,9 @@ page chooses it for you.
   files in it. The browser unpacks a compressed file in one go when the drive first gets to
   it, which can hold the machine up for a moment and takes as much temporary storage as
   the file. A ZIP made without compression (`zip -0`) has neither cost, and little is lost:
-  CD audio hardly compresses, and MP3 not at all.
+  CD audio hardly compresses, and MP3 not at all. If files of the disc are in different
+  folders and share a name, use a ZIP that has the folders: files you select or drop come
+  without them.
 - **The disc is not copied into memory or browser storage.** The page reads the parts the
   drive gets to from the files on your disk and keeps at most 16 MiB of them. If a read
   is late, the machine waits for it rather than the game seeing a read error. Leave the
@@ -120,6 +122,10 @@ restarts a running machine. **Remove WHDLoad game** takes it out again.
   browser and is there when you open the same package again. The game pauses for about three
   seconds each time it saves. **All saves** lists what is kept and deletes it. If you
   replace the package with a different version, that version starts with no saves.
+- **Names in a package:** The game goes on an Amiga disk, where names have at most 30
+  characters. The page leaves out a file with a longer one, except that a longer name on the
+  folder around the whole game does no harm. If the game's `.slave` cannot go on the disk,
+  the page says so.
 - **Save states** contain the whole game, so they load without the package. Loading one
   brings back the saves of that moment, but they replace what the browser keeps only once
   the game writes to its disk.
@@ -426,10 +432,12 @@ while (!emu.insert_cd(disc, 'game.cue')) await serve();
 ```
 
 `insert_cd` returns `false` while it needs parts of the files to open the image, and
-throws if the image is not usable. Afterwards call `serve()` after every `run`,
-`run_hidden` or `run_warp`, without waiting for it. While `cd_ready()` is false those
-calls step no frames, so a slow read pauses the guest and never fails its command. If a
-range cannot be read, call `eject_cd()`; otherwise the machine waits forever.
+throws if the image is not usable. If two files share a name, put their directories
+in the names you give `add_file`, as in `data/track.bin`, and in the one you give
+`insert_cd`. Afterwards call `serve()` after every `run`, `run_hidden` or `run_warp`,
+without waiting for it. While `cd_ready()` is false those calls step no frames, so a slow
+read pauses the guest and never fails its command. If a range cannot be read, call
+`eject_cd()`; otherwise the machine waits forever.
 `load_state_with_cd` works like `insert_cd` for a state saved with that disc in the
 drive. `www/cd-files.js` wraps all of this for picked files.
 
@@ -456,9 +464,9 @@ if (saves) emu.load_whdload_saves(saves); // before the first run
 A1200's own Kickstart 3.1 was among the images and is fitted already. `whdload_saves()`
 returns what the game has written to its disk so far; keep it under `whdload_id()`, which
 stays the same for the same package contents. Call it every second or so and store a result
-once you have seen it twice in a row, so that you do not keep a half-written file. The
-other methods are `id()` and `title()` of `WebWhdGame` and its static
-`is_kickstart(bytes, key)`.
+once you have seen it twice in a row, so that you do not keep a half-written file, and
+once more before you free the machine. The other methods are `id()` and `title()` of
+`WebWhdGame` and its static `is_kickstart(bytes, key)`.
 
 ### Embedding netplay
 

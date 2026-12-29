@@ -1101,9 +1101,9 @@ async function boot(request = null) {
     while (model === 'CD32' && cdDisc && cdDisc !== disc) {
       disc = cdDisc; // another can be picked, or this one ejected, meanwhile
       try {
-        const { cd, main } = disc;
+        const { cd, main, path } = disc;
         setLoadStatus(`CD: opening ${main}...`);
-        await disc.open(() => machine.insert_cd(cd, main));
+        await disc.open(() => machine.insert_cd(cd, path));
       } catch (e) {
         if (cdDisc !== disc) continue;
         discProblem = ` - CD not inserted: ${cdError(e)}`;
@@ -1138,7 +1138,9 @@ async function boot(request = null) {
       }
     }
     if (model !== 'CD32') pendingDisks.fill(null);
-    keepCd32Nvram(); // the outgoing machine's, before this one reads it
+    // The outgoing machine's, whatever replaces it.
+    keepWhdSaves(false);
+    keepCd32Nvram(); // before this one reads it
     loadCd32Nvram(machine);
     machine.set_volume_percent(Number($('vol').value));
     machine.set_floppy_sounds(snapshot?.floppySounds ?? floppySoundsToggle?.checked ?? configFloppySounds ?? true);
@@ -2735,6 +2737,9 @@ function forgetDisc() {
 // The disc on its way into a running CD32: parts of it are read before it
 // can go in.
 let cdOpening = null;
+// Counts picks and ejects, for a drop that has yet to turn out to be a disc:
+// what the visitor did since then stands.
+let cdPicks = 0;
 
 function cancelCdOpen() {
   cdOpening?.close();
@@ -2753,6 +2758,7 @@ function ejectCd() {
 // is reason enough to choose the CD32. Returns false when another pick or
 // Eject cancelled this one, which has then been reported.
 async function insertCd(files) {
+  cdPicks++;
   requireLocalPage();
   if (!HAS_CD) throw new Error('this build of the page has no CD drive');
   if (files.some(({ name }) => isZipFile(name))) {
@@ -2786,7 +2792,7 @@ async function insertCd(files) {
       await disc.open(() => {
         if (disc !== cdOpening) throw new Error('cancelled');
         if (machine !== emu) throw new Error('the machine was replaced');
-        return machine.insert_cd(disc.cd, disc.main);
+        return machine.insert_cd(disc.cd, disc.path);
       });
     } catch (e) {
       if (disc !== cdOpening) return false;
@@ -2830,6 +2836,7 @@ $('cd')?.addEventListener('change', async (e) => {
 });
 
 $('ejectcd')?.addEventListener('click', () => {
+  cdPicks++;
   if (!cdDisc && !cdOpening && emu?.cd_name?.() === undefined) return;
   try {
     ejectCd();
@@ -2923,6 +2930,7 @@ ensureWhdloadControls();
 
 let whdWaiting = null; // a game that is short of a Kickstart
 let whdPicks = 0; // the last pick wins, however long each takes to read
+let whdOpening = 0; // the pick that is being read, if any
 let whdRoms = { files: [], key: null }; // [{ bytes, name }], and rom.key's bytes
 let whdSupport = null; // promise of [WHDLoad_usr.lha, skick346.lha]
 
@@ -2997,6 +3005,15 @@ async function insertWhdload(files) {
   if (!HAS_WHDLOAD) throw new Error('this build of the page cannot run WHDLoad games');
   if (!wasm) throw new Error('the emulator is still loading');
   const pick = ++whdPicks;
+  whdOpening = pick;
+  try {
+    await openWhdload(files, pick);
+  } finally {
+    if (whdOpening === pick) whdOpening = 0;
+  }
+}
+
+async function openWhdload(files, pick) {
   const { game: file, roms, key } = sortWhdloadFiles(files);
   if (file) setLoadStatus(`WHDLoad: opening ${file.name}...`);
   if (roms.length || key) await addWhdRoms(roms, key);
@@ -3076,11 +3093,11 @@ $('whdload')?.addEventListener('change', async (e) => {
 
 $('ejectwhdload')?.addEventListener('click', () => {
   try {
-    if (!whdGame && !whdWaiting && !whdRunning()) return;
+    const nothing = !whdGame && !whdWaiting && !whdOpening && !whdRunning();
     if (removeWhdGame()) {
       keepUploadedDisksForRebuild();
       boot();
-    } else {
+    } else if (!nothing) {
       setLoadStatus('WHDLoad game removed');
     }
   } catch (err) {
@@ -3093,16 +3110,30 @@ $('ejectwhdload')?.addEventListener('click', () => {
 // the same game starts again. A save state brings its own copy of the disk;
 // as with the CD32's save memory, that replaces the browser's only once the
 // game writes to it.
-let whdKept = null; // what storage has for the running game; null = do not store
+let whdKept = null; // the running game's as last kept; null = do not keep them
 let whdSeen = null; // the disk's changes when last looked at
+// Kept saves that storage has yet to take: id -> record. One stays until it
+// has, so a write that fails is tried again, and until then it is here that
+// the game finds them.
+const whdUnstored = new Map();
+let whdStoring = false; // storeWhdSaves is at work
+let whdStoreFailed = false; // its last write did not succeed, and that was said
+let whdStorage = Promise.resolve(); // uses of the store take turns
+
+function withWhdSaves(mode, run) {
+  const turn = whdStorage.then(() => withDb(SAVE_STORE, mode, run));
+  whdStorage = turn.catch(() => {});
+  return turn;
+}
 
 // Put a game's saves into a machine that has not run yet. Returns what to
 // tell the visitor if that fails. Whatever is stored is then left alone.
 async function loadWhdSaves(machine) {
   try {
-    await keepWhdSaves(false); // the running machine may have the same game
     const id = machine.whdload_id();
-    const record = await withDb(SAVE_STORE, 'readonly', (store) => store.get(id));
+    const stored = await withWhdSaves('readonly', (store) => store.get(id));
+    keepWhdSaves(false); // the running machine may have the same game
+    const record = whdUnstored.get(id) ?? stored;
     if (record?.saves) machine.load_whdload_saves(record.saves);
     return '';
   } catch (e) {
@@ -3117,25 +3148,45 @@ function watchWhdSaves(keep = true) {
   whdKept = keep && whdRunning() ? emu.whdload_saves() : null;
 }
 
-// Store what the game has written since last time; with `settled`, only once
+// Keep what the game has written since last time; with `settled`, only once
 // the disk has been left alone between two looks, for a file half written is
-// no use to anyone.
-async function keepWhdSaves(settled = true) {
-  if (!whdKept || !whdRunning()) return;
-  const saves = emu.whdload_saves();
-  const still = sameBytes(saves, whdSeen);
-  whdSeen = saves;
-  if ((settled && !still) || sameBytes(saves, whdKept)) return;
-  whdKept = saves;
-  const record = { saves, name: whdName(), saved: new Date() };
-  const id = emu.whdload_id();
-  try {
-    await withDb(SAVE_STORE, 'readwrite', (store) => store.put(record, id));
-  } catch (e) {
-    showOsd(`could not keep the game's saves: ${e.message ?? e}`);
-    return;
+// no use to anyone. The machine is done with when this returns, which is
+// before the promise resolves: a caller may free it at once.
+function keepWhdSaves(settled = true) {
+  if (whdKept && whdRunning()) {
+    const saves = emu.whdload_saves();
+    const still = sameBytes(saves, whdSeen);
+    whdSeen = saves;
+    if ((still || !settled) && !sameBytes(saves, whdKept)) {
+      whdKept = saves;
+      const id = emu.whdload_id();
+      whdUnstored.delete(id); // to the end, where storeWhdSaves has yet to come
+      whdUnstored.set(id, { saves, name: whdName(), saved: new Date() });
+    }
   }
-  refreshStatesPanel();
+  return storeWhdSaves();
+}
+
+async function storeWhdSaves() {
+  if (whdStoring || !whdUnstored.size) return;
+  whdStoring = true;
+  let stored = false;
+  let failure = null;
+  for (const [id, record] of whdUnstored) {
+    try {
+      await withWhdSaves('readwrite', (store) => store.put(record, id));
+      if (whdUnstored.get(id) === record) whdUnstored.delete(id);
+      stored = true;
+    } catch (e) {
+      failure = e;
+    }
+  }
+  whdStoring = false;
+  if (failure && !whdStoreFailed) {
+    showOsd(`could not keep the game's saves, trying again: ${failure.message ?? failure}`);
+  }
+  whdStoreFailed = !!failure;
+  if (stored) refreshStatesPanel();
 }
 
 // --- fullscreen ------------------------------------------------------------
@@ -5424,7 +5475,8 @@ async function listWhdSaves() {
 
 async function deleteWhdSaves(id, name) {
   try {
-    await withDb(SAVE_STORE, 'readwrite', (store) => store.delete(id));
+    whdUnstored.delete(id);
+    await withWhdSaves('readwrite', (store) => store.delete(id));
   } catch (e) {
     setLoadStatus(`delete failed: ${e.message ?? e}`);
     return;
@@ -8615,9 +8667,11 @@ function showDropHint(on, zone = 'insert') {
 async function handleDroppedFiles(files, zone = 'insert') {
   const list = Array.from(files ?? []);
   if (!list.length) return;
+  const [cdPick, whdPick] = [cdPicks, whdPicks];
   const kind = await dropKind(list);
   // A ROM dropped while a game waits for one is for the game.
   if (kind === 'whdload' || (whdWaiting && areRoms(list))) {
+    if (whdPick !== whdPicks) return;
     try {
       await insertWhdload(list);
     } catch (err) {
@@ -8628,6 +8682,7 @@ async function handleDroppedFiles(files, zone = 'insert') {
   // The files of a disc come together, are never read whole, and so are
   // not held to the size of a floppy image.
   if (kind === 'cd') {
+    if (cdPick !== cdPicks) return;
     try {
       const inserted = await insertCd(list);
       if (inserted && zone === 'reset' && emu && discInDrive()) {
@@ -8974,6 +9029,8 @@ if (typeof WebEmu.prototype.start_netplay === 'function') {
         netplayMachineReady = false;
         document.exitPointerLock?.();
         forgetVirtualKeys();
+        keepCd32Nvram();
+        keepWhdSaves(false);
         emu?.free();
         emu = null;
         window.__emu = null;
