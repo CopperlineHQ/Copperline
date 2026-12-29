@@ -6689,6 +6689,11 @@ fn test_emulator(
     for word in rom[8..4096].chunks_exact_mut(2) {
         word.copy_from_slice(&0x4E71u16.to_be_bytes());
     }
+    // The rest of the ROM runs as ORI.B #0,D0. Jump back to the start at its
+    // end: past it the CPU would execute the vector table, take an address
+    // error through an odd vector and halt after about seven frames.
+    rom[ROM_SIZE - 8..ROM_SIZE - 6].copy_from_slice(&0x4EF9u16.to_be_bytes());
+    rom[ROM_SIZE - 6..ROM_SIZE - 2].copy_from_slice(&pc.to_be_bytes());
     for (idx, word) in program.iter().enumerate() {
         let at = 8 + idx * 2;
         rom[at..at + 2].copy_from_slice(&word.to_be_bytes());

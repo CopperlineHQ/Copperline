@@ -17,6 +17,73 @@ The two halves are consumed exactly as WinUAE and FS-UAE take them.
 
 ## Provenance
 
+Copperline ROM 46.15 was built on 2026-12-28 from
+[`CopperlineHQ/AROS_ROM` at `afa478e0f5`](https://github.com/CopperlineHQ/AROS_ROM/commit/afa478e0f56951cf792778947765be6b40186d74)
+on `main`, without local patches. The fork starts from
+[upstream AROS `06b625d7f2`](https://github.com/aros-development-team/AROS/commit/06b625d7f2a965aed05efcedad02493273697243).
+
+Changes since the 2026-12-18 build (`8a2d531c06`):
+
+- CD32 and CDTV:
+  - cdtv.device (`72fdf6d389`), bookmark.device (`e0f05e7782`),
+    playerprefs.library and debox.library (`6d0b49484e`) load on demand for
+    discs that use the CDTV interfaces.
+  - Large and nearly sequential reads stream from the disc without
+    rereading sectors (`4bb479f4ff`, `12cee58135`, `4c306045ce`).
+  - CD buffers and task stacks stay clear of the Chip RAM that some games
+    load to without allocating it (`9b3dd1a8a3`, `16caaec2eb`).
+  - lowlevel.library reads both pads, turns controller changes into key
+    events and repeats held keys (`72fbc9df56`, `2469c19c04`,
+    `2a0f11f0d8`).
+- Boot and memory:
+  - Exec's MaxLocMem covers the first Chip RAM bank. It was zero on
+    machines with only Chip RAM (`27600be736`).
+  - A machine with 1 MiB of Chip RAM keeps the low-memory startup
+    (`e90e340669`).
+- Display:
+  - Copper lists that programs add or edit are merged into the display
+    and kept up to date (`77479daaae`, `9622316fe7`, `de850a65b3`).
+  - AGA scan-doubled modes are supported (`1c5830d613`).
+  - `MoveScreen()` keeps a front screen visible when it uncovers the one
+    behind (`0ae9bd9eb8`).
+  - Masked `Flood()` is faster, and the half-bright colours of classic
+    six-plane screens are back (`8c79f69bb1`).
+- Interrupts: handlers that programs install for the serial, blitter,
+  vertical blank and Copper interrupts see their own requests
+  (`75f7d628e1`, `86496d5e43`), and so do CIA-B alarm handlers
+  (`d8c403b316`).
+- Input: the mouse moves without acceleration by default (`185fa10baa`).
+- DOS and Shell:
+  - A failed program load reports its real cause (`4c70e7bfc7`).
+  - A `C:` path with no file falls back to the resident command
+    (`53e29451a0`).
+  - `|` is an ordinary character in scripts unless pipes are turned on
+    (`2521463171`).
+- Workbook: icons stay selected on repeated clicks (`33d8e52fbf`), window
+  titles show just the volume or drawer name (`a047b51538`), and a missing
+  volume brings up a requester (`1bb7d6a1cd`).
+
+Built with GCC 6.5.0 and binutils 2.32, the main bank uses 519,808 bytes
+(4,480 spare) and the extended bank uses 510,964 bytes (13,324 spare).
+They hold 80 resident modules: the 76 of the previous build and the four
+CDTV modules above, in the extended bank. gameport.device and
+mathieeesingbas.library move from the main bank to the extended bank.
+
+Free memory at `--run` entry, from a bare assembler probe calling
+`AvailMem(0)` with `--factory` and no Fast RAM. Both columns use the same
+probe, which is 40 bytes smaller in memory than the one used for the
+previous build:
+
+| Machine                       | `8a2d531c06` | `afa478e0f5` | Change |
+|-------------------------------|-------------:|-------------:|-------:|
+| A500, 512K chip + 512K slow   |      882,704 |      882,736 |    +32 |
+| A500, 1 MB chip only          |      882,880 |      882,840 |    -40 |
+| A1200, 2 MB chip only         |    1,878,744 |    1,878,688 |    -56 |
+
+On the 512K chip + 512K slow A500, free chip RAM stays at 522,744 bytes.
+
+## Earlier builds
+
 Copperline ROM 46.12 was built on 2026-12-18 from
 [`CopperlineHQ/AROS_ROM` at `8a2d531c06`](https://github.com/CopperlineHQ/AROS_ROM/commit/8a2d531c062aa985ba9d92c482a34836b8bd54fb)
 on `main`, without local patches. The fork starts from
@@ -67,8 +134,6 @@ Both columns use the same probe:
 
 On the 512K chip + 512K slow A500, free chip RAM rises from 509,112 to
 522,744 bytes.
-
-## Earlier builds
 
 Copperline ROM 46.12 was built on 2026-12-12 from
 [`CopperlineHQ/AROS_ROM` at `cce29f497e`](https://github.com/CopperlineHQ/AROS_ROM/commit/cce29f497e8c976f3bf55f43db3e43ec137c879f)
@@ -825,7 +890,7 @@ build cleanly on macOS. To use the source revision shipped here, run
 
     git clone https://github.com/CopperlineHQ/AROS_ROM.git
     cd AROS_ROM
-    git checkout --detach 8a2d531c062aa985ba9d92c482a34836b8bd54fb
+    git checkout --detach afa478e0f56951cf792778947765be6b40186d74
     git submodule update --init --recursive
     mkdir ../build && cd ../build
     ../AROS_ROM/configure --target=amiga-m68k    # needs python3-mako and python3-yaml

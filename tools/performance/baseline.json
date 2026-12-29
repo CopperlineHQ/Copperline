@@ -6,8 +6,8 @@
   "max_regression_percent": 10,
   "sample_timeout_seconds": 120,
   "rom_sha256": {
-    "aros-amiga-m68k-rom.bin": "527b85cc5b94f8f09376656e10829b3d9afa80c89929b6da940948ba2225d9fa",
-    "aros-amiga-m68k-ext.bin": "54feb89c51a95cc0a0f919bab72a9b0ca37443f0c56aac78baefaf3c0d0ea2dc"
+    "aros-amiga-m68k-rom.bin": "2251c0695794bce79f163dfef3a3fbf5903948c297eee6e9320c3145f7541c18",
+    "aros-amiga-m68k-ext.bin": "20efce715fa832a118eb02f14b9527493e34fd1566b94b2b27ab3206b9ea74ba"
   },
   "workloads": [
     {"name": "a500-pal", "config": "a500-pal.toml"},
