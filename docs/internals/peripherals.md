@@ -120,11 +120,14 @@ Zorro III space begins, gated only on a 32-bit CPU
 ## Gayle IDE (`gayle.rs`)
 
 A600/A1200 machines get the Gayle gate array: the ID register at
-`$DE1000`, the IDE interface at `$DA0000` (the task file at `$DA2000` with
-a 4-byte stride, byte registers on the odd word half), and the IDE
-interrupt and status bits. The drives, task file, and command engine are
-the shared ATA core in `ata.rs`, over the shared drive backend described
-below; on an untimed drive PIO transfers complete synchronously within
+`$DE1000`, the IDE interface at `$DA0000`, and the IDE interrupt and
+status bits. The task file has a 4-byte stride, with its byte registers on
+the even half, and the control block is at `+$1018`. A13 is not decoded, so
+both appear at `$DA0000` and again at `$DA2000`: Kickstart's `scsi.device`
+uses the second image, AROS and Linux the first. The drives, task file, and
+command engine are the shared ATA core in `ata.rs`, over the shared drive
+backend described below; on an untimed drive PIO transfers complete
+synchronously within
 the access, and a drive with period mechanics holds BSY until its
 mechanism has the data (see "Drive mechanics" below). A timed drive's
 INTRQ can rise from the bus tick rather than a register access, so Gayle
