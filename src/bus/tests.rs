@@ -4498,6 +4498,103 @@ fn inactive_spans_match_every_serialized_field_of_quantum_execution() {
     }
 }
 
+/// The in-line beam step is a shortcut through the general one, so the two
+/// must leave the same machine behind whatever is pending when they start.
+#[test]
+fn beam_steps_inside_a_line_match_the_general_beam_step() {
+    fn next(random: &mut u32) -> u32 {
+        *random ^= *random << 13;
+        *random ^= *random >> 17;
+        *random ^= *random << 5;
+        *random
+    }
+    for (aga, fmode, programmable) in [
+        (false, 0, false),
+        (true, 0, false),
+        (true, 0x000F, false),
+        (true, 0, true),
+    ] {
+        let make_bus = || {
+            let mut bus = if programmable {
+                programmable_blank_glass_bus()
+            } else {
+                empty_bus()
+            };
+            if aga {
+                bus.set_chipset_revisions(AgnusRevision::AgaAlice, DeniseRevision::AgaLisa);
+            }
+            let mut fill = 0x2545_F491u32;
+            for byte in bus.mem.chip_ram.iter_mut() {
+                *byte = next(&mut fill) as u8;
+            }
+            for (register, value) in [
+                (0x08E, 0x2C81),
+                (0x090, 0x2CC1),
+                (0x092, 0x0038),
+                (0x094, 0x00D0),
+                (0x100, 0x5200),
+                (0x1FC, fmode),
+                (0x096, 0x8320), // DMAEN, BPLEN, SPREN
+            ] {
+                bus.write_custom_word_from(register, value, BeamWriteSource::Cpu);
+            }
+            bus
+        };
+        let mut actual = make_bus();
+        let mut expected = make_bus();
+        let mut random = 0x0BAD_CAFEu32;
+        let (mut short, mut general) = (0u32, 0u32);
+        for step in 0..20_000 {
+            // Now and then leave something pending that only the general
+            // step may retire, or change what the line fetches.
+            let event = next(&mut random) % 400;
+            let value = next(&mut random);
+            for bus in [&mut actual, &mut expected] {
+                match event {
+                    0 => bus.blit_irq_delay_cck = Some(1 + value % 40),
+                    1 => bus.arm_irq_latency_bits(1 << (value % 14), 1 + value % 9),
+                    2 => bus
+                        .agnus
+                        .set_light_pen_target(Some((bus.agnus.vpos + 1, value % 0xE0))),
+                    3 => bus.agnus.set_light_pen_target(None),
+                    4 => bus.pending_copper_frame_start = Some(value % 8),
+                    5 => {
+                        let bplcon0 = [0x5200, 0x5208, 0xC200, 0x0200][value as usize % 4];
+                        bus.write_custom_word_from(0x100, bplcon0, BeamWriteSource::Cpu);
+                    }
+                    6 => {
+                        let dmacon = [0x0020, 0x8020, 0x0100, 0x8100][value as usize % 4];
+                        bus.write_custom_word_from(0x096, dmacon, BeamWriteSource::Cpu);
+                    }
+                    _ => {}
+                }
+            }
+            let cck = 1 + next(&mut random) % 12;
+            if actual.advance_beam_within_line(cck) {
+                let tick = expected.advance_beam_full(cck);
+                assert_eq!((tick.new_lines, tick.new_frames), (0, 0));
+                short += 1;
+            } else {
+                let a = actual.advance_beam_full(cck);
+                let b = expected.advance_beam_full(cck);
+                assert_eq!((a.new_lines, a.new_frames), (b.new_lines, b.new_frames));
+                general += 1;
+            }
+            assert_wait_deadline_bus_equivalent(&actual, &expected);
+            if step % 64 == 0 {
+                assert!(
+                    bincode::serialize(&actual).unwrap() == bincode::serialize(&expected).unwrap(),
+                    "all persistent state, aga={aga}, fmode={fmode:#x}, \
+                     programmable={programmable}, step {step}"
+                );
+            }
+        }
+        assert!(general > 1_500, "{general} general steps");
+        assert_eq!(programmable, short == 0);
+        assert!(programmable || short > 7_000, "{short} short steps");
+    }
+}
+
 #[test]
 fn inactive_spans_stop_before_fetches_and_observers_use_quantum_path() {
     let mut bus = empty_bus();
