@@ -6,11 +6,11 @@
 //!
 //! Decode and register layout follow the Commodore schematics as captured by
 //! the Linux `gayle.c` IDE driver, the `amigayle.h` header (disassembled
-//! from card.resource), and WinUAE's `gayle.cpp`: the IDE task file lives at
-//! $DA2000 with a 4-byte stride (byte registers on the odd word half, offset
-//! base+4*reg+2), and the control block register at base+$101A. None of
-//! this is on the chip bus; the CPU reaches it through
-//! `cpu_external_access`.
+//! from card.resource), and WinUAE's `gayle.cpp`: the IDE task file has a
+//! 4-byte stride with the byte registers on the even (D15-D8) half, and the
+//! control block one A12 page above it. A13 is not decoded, so the pair
+//! appears at $DA0000/$DA1018 and again at $DA2000/$DA3018. None of this is
+//! on the chip bus; the CPU reaches it through `cpu_external_access`.
 //!
 //! The PCMCIA side: Gayle samples the slot's CD, BVD1, BVD2, WP, and
 //! READY/IREQ pins into the status register at $DA8000, latches every
@@ -477,14 +477,18 @@ impl Gayle {
         }
     }
 
-    /// A600/A1200 IDE decode, as the ROM scsi.device drives it (verified
-    /// against ROM 40.063 boot probes): task file at $DA2000 with a 4-byte
-    /// stride, byte registers on the even (D15-D8) byte, the 16-bit data
-    /// port at $DA2000, and the control block one A12 page up ($DA3018).
+    /// A600/A1200 IDE decode: the task file with a 4-byte stride, its byte
+    /// registers on the even (D15-D8) byte and the 16-bit data port at the
+    /// base, and the control block one A12 page up (+$1018).
+    ///
+    /// A13 is not decoded, so both appear twice, and both images are in use:
+    /// Kickstart's scsi.device drives the one at $DA2000 (verified against
+    /// ROM 40.063 boot probes), Linux and AROS's ata.device the one at
+    /// $DA0000.
     fn ide_reg(addr: u32) -> Option<IdeReg> {
-        match addr & 0x7FFF {
-            off @ 0x2000..=0x201F => task_file_reg(off - 0x2000),
-            0x3018 | 0x301A => Some(IdeReg::AltStatusDevCtl),
+        match addr & 0x5FFF {
+            off @ 0x0000..=0x001F => task_file_reg(off),
+            0x1018 | 0x101A => Some(IdeReg::AltStatusDevCtl),
             _ => None,
         }
     }
@@ -673,6 +677,27 @@ mod tests {
         a1200.write(GAYLE_ID_REG, 1, 0);
         let bits: Vec<u32> = (0..8).map(|_| a1200.read(GAYLE_ID_REG, 1)).collect();
         assert_eq!(bits, [0x80, 0x80, 0x00, 0x80, 0x00, 0x00, 0x00, 0x80]);
+    }
+
+    /// A13 is undecoded, so the registers are the same at $DA0000 as at
+    /// $DA2000. A driver looks for a drive by writing the scratch registers
+    /// and reading them back at the image it uses.
+    #[test]
+    fn the_task_file_answers_at_both_of_its_images() {
+        let (mut g, path) = gayle_with_drive(16 * 32 * 2);
+        g.write(0x00DA_0018, 1, 0xE0);
+        g.write(0x00DA_000C, 1, 0x55);
+        g.write(0x00DA_0010, 1, 0xAA);
+        assert_eq!(g.read(0x00DA_000C, 1), 0x55);
+        assert_eq!(g.read(0x00DA_0010, 1), 0xAA);
+        assert_eq!(g.read(0x00DA_001C, 1) as u8, ST_DRDY | ST_DSC);
+        g.write(0x00DA_200C, 1, 0x77);
+        assert_eq!(g.read(0x00DA_000C, 1), 0x77);
+        assert_eq!(g.read(0x00DA_1018, 1), g.read(0x00DA_3018, 1));
+        assert!(g.data_port(0x00DA_0000).is_some());
+        assert!(g.data_port(0x00DA_2000).is_some());
+        assert_eq!(g.read(0x00DA_401C, 1), 0, "A14 is decoded");
+        std::fs::remove_file(&path).ok();
     }
 
     #[test]

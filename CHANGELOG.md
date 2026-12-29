@@ -44,6 +44,8 @@ for the earlier release notes.
 
 ### Fixed
 
+- AROS finds the hard disks and CD-ROM drives on the IDE port of an A600 or
+  A1200, and boots from them.
 - On a 68060, returning from an interrupt or taking an exception no longer
   stalls the CPU when the jump goes far up in memory. With motherboard RAM
   on an A4000, each return from ROM could cost about half a second. This
