@@ -6,6 +6,12 @@ name: Browser demo
 # always matches the latest release. A workflow_dispatch trigger allows
 # re-publishing from whatever ref it is run on without cutting a release.
 #
+# The bundle is built with profile-guided optimisation
+# (tools/pgo-build-web.sh): an instrumented build, training runs under Node
+# that need only files in this repository, then the build that ships. A pull
+# request that changes this workflow or those scripts builds and smoke-tests
+# the bundle and publishes nothing, so a release is not their first run.
+#
 # The page shell (try/index.html) is hand-written in the website repository
 # and left alone. This workflow replaces the parts that must change together
 # with the emulator: the wasm-bindgen bundle (try/pkg), the JS glue that
@@ -21,6 +27,12 @@ name: Browser demo
 on:
   push:
     tags: ["v*"]
+  pull_request:
+    paths:
+      - "tools/pgo-build-web.sh"
+      - "tools/pgo-train-web.mjs"
+      - "tools/pgo-web-runtime.rs"
+      - ".github/workflows/wasm-demo.yml"
   workflow_dispatch:
 
 concurrency:
@@ -37,11 +49,16 @@ jobs:
     needs: release-branch
     if: needs.release-branch.outputs.publish == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # Two fat-LTO builds and the training runs between them.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
       - name: Install the wasm target
-        run: rustup target add wasm32-unknown-unknown
+        # llvm-tools has the llvm-profdata that merges the training profiles;
+        # it has to come from the same LLVM as rustc.
+        run: |
+          rustup target add wasm32-unknown-unknown
+          rustup component add llvm-tools
       - name: Install wasm-bindgen-cli
         # The CLI must match the crate dependency exactly; the version is
         # pinned in crates/copperline-web/Cargo.toml and parsed from there so
@@ -69,6 +86,7 @@ jobs:
           echo "$PWD/binaryen-$V/bin" >> "$GITHUB_PATH"
       - name: Build the web crate
         working-directory: crates/copperline-web
+        # tools/pgo-build-web.sh builds the wasm with a profile and simd128.
         # simd128: every wasm-capable browser has had fixed-width SIMD for
         # years, and the render passes vectorize measurably (+6% whole-run
         # on an Ice Lake laptop). wasm-opt -O3 then shrinks the bundle by
@@ -76,12 +94,17 @@ jobs:
         # but is about 4% faster than thin LTO in the controlled Chrome AROS
         # workload; an earlier standalone-V8 regression did not reproduce in
         # the actual browser after the hot-path profiling work landed.
+        #
+        # The inlining cap: -O3 inlines a function with one caller whatever
+        # its size, and Safari never gives a function past about 100 KB its
+        # top compiler tier. Uncapped, the CPU step loop is past it (in a
+        # build without the profile, the renderer is). tools/publish-web
+        # passes the same flags.
         run: |
-          RUSTFLAGS="-C target-feature=+simd128" \
-            cargo build --release --target wasm32-unknown-unknown --locked
+          ../../tools/pgo-build-web.sh
           wasm-bindgen --target web --out-dir pkg \
             ../../target/wasm32-unknown-unknown/release/copperline_web.wasm
-          wasm-opt -O3 \
+          wasm-opt -O3 --one-caller-inline-max-function-size=500 \
             pkg/copperline_web_bg.wasm -o pkg/copperline_web_bg.wasm
           test -s pkg/copperline_web_bg.wasm
       - name: Smoke-load the optimized bundle
@@ -141,12 +164,14 @@ jobs:
           node ../../tools/check-web-netplay-swaps.mjs pkg
           rm pkg-smoke.mjs pkg-smoke-glue.mjs
       - name: Check out the website repository
+        if: github.event_name != 'pull_request'
         uses: actions/checkout@v7
         with:
           repository: CopperlineHQ/copperline.github.io
           ssh-key: ${{ secrets.SITE_DEPLOY_KEY }}
           path: site
       - name: Replace the generated parts of /try
+        if: github.event_name != 'pull_request'
         # The hand-written page shell must already exist in the site repo;
         # refuse to publish a bundle onto a site that has no page for it.
         run: |
@@ -178,6 +203,7 @@ jobs:
              assets/aros/aros-amiga-m68k-ext.bin \
              assets/aros/LICENSE assets/aros/ACKNOWLEDGEMENTS site/try/aros/
       - name: Commit and push
+        if: github.event_name != 'pull_request'
         working-directory: site
         run: |
           git config user.name "github-actions[bot]"

@@ -680,7 +680,8 @@ class BundleBuild(unittest.TestCase):
         self.assertEqual(bindgen[:5],
                          ["/bin/wasm-bindgen", "--target", "web", "--out-dir", "/out/pkg"])
         self.assertTrue(bindgen[5].endswith("target/wasm32-unknown-unknown/ci/copperline_web.wasm"))
-        self.assertEqual(calls[3][0], ["/bin/wasm-opt", "-O3", "/out/pkg/copperline_web_bg.wasm",
+        self.assertEqual(calls[3][0], ["/bin/wasm-opt", *publish_web.WASM_OPT_FLAGS,
+                                       "/out/pkg/copperline_web_bg.wasm",
                                        "-o", "/out/pkg/copperline_web_bg.wasm"])
 
         # The release profile is spelled the way cargo wants it, and a

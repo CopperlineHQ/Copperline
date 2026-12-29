@@ -455,7 +455,7 @@ Which packages use it, and when:
 | Windows installer and ZIP, x64 and ARM64 | `v*` tags and manual runs of the `Windows` workflow | The build job passes `-Pgo` to `build-zip.ps1`, which runs `tools/pgo-build.sh` under Git Bash. Branch pushes and pull requests build plain. |
 | Libretro cores | no | The core is a shared library with no command line to train through: it would need its own instrumented build, driven by a libretro frontend. |
 | Homebrew | no | It builds on the user's machine with Homebrew's Rust, which has no `llvm-profdata`. |
-| Browser build | no | The toolchain has no profiling runtime for `wasm32-unknown-unknown`. |
+| Browser build | every run of the `Browser demo` workflow | The publish job calls `tools/pgo-build-web.sh`, which brings its own profiling runtime: Rust has none for `wasm32-unknown-unknown`. A pull request that changes the script or its training runs the same build and publishes nothing. `tools/publish-web` builds plain. |
 
 macOS and Windows keep plain builds for branches and pull requests because
 of what the profile-guided build costs there. On the macOS runner, which
@@ -483,6 +483,12 @@ The [manual Windows run](https://github.com/CopperlineHQ/Copperline/actions/runs
 completed the profile-guided builds and passed the ZIP and installer smoke
 tests on both x64 and ARM64. On ARM64 only the instrumented binary uses
 Rust's bundled `rust-lld`. The release binaries use the default MSVC linker.
+
+The browser build has run end to end on Apple Silicon with rustc 1.96
+(LLVM 22), and in a
+[hosted pull request run](https://github.com/CopperlineHQ/Copperline/actions/runs/52535255007)
+with rustc 1.100.1 (LLVM 23), which passed the bundle checks in 28 minutes
+and skipped the publishing steps.
 
 Rules for changing it:
 

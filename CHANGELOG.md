@@ -34,6 +34,11 @@ for the earlier release notes.
   correctly. The mouse no longer accelerates by default.
 - The CPU core is now
   [m68k 0.20.0](https://github.com/benletchford/m68k-rs/releases/tag/m68k-v0.20.0).
+- The browser version needs about 30% less host CPU per frame: it is now
+  built with profile-guided optimisation, and its largest functions are kept
+  small enough for Safari to optimise fully. Measured on six titles on an
+  Apple M5, by 24% to 38% in Chrome's engine and 30% to 39% in Safari's. The
+  download is 6% larger, and the emulated machine is unchanged.
 - With `[cpu] jit`, a screen with a Copper colour gradient takes less host
   CPU while a program runs from fast RAM. Emulated timing is unchanged.
 

@@ -55,6 +55,10 @@ FORMAT = 1
 ENTRY_MODULE = "./kit-player.js"
 GLUE_MODULE = "./pkg/copperline_web.js"
 WASM_ASSET = "pkg/copperline_web_bg.wasm"
+# -O3 inlines a function with one caller whatever its size, and Safari never
+# gives a function past about 100 KB its top compiler tier, so cap that. As in
+# .github/workflows/wasm-demo.yml.
+WASM_OPT_FLAGS = ["-O3", "--one-caller-inline-max-function-size=500"]
 WASM_FILE = "copperline_web_bg.wasm"
 GLUE_FILE = "copperline_web.js"
 B64_LINE = 8192  # a multiple of 4, so every line decodes on its own
@@ -651,8 +655,9 @@ def pinned_bindgen_version() -> str:
 
 
 def build_pkg(pkg: Path, profile: str) -> None:
-    """Build the wasm bundle the way .github/workflows/wasm-demo.yml does:
-    cargo, the pinned wasm-bindgen, then wasm-opt when it is installed."""
+    """Build the wasm bundle the way .github/workflows/wasm-demo.yml does,
+    but without its profile (tools/pgo-build-web.sh takes two builds): cargo,
+    the pinned wasm-bindgen, then wasm-opt when it is installed."""
     want = pinned_bindgen_version()
     bindgen = shutil.which("wasm-bindgen")
     if not bindgen:
@@ -683,7 +688,7 @@ def build_pkg(pkg: Path, profile: str) -> None:
         wasm_opt = shutil.which("wasm-opt")
         if wasm_opt:
             wasm = pkg / WASM_FILE
-            subprocess.run([wasm_opt, "-O3", str(wasm), "-o", str(wasm)], check=True)
+            subprocess.run([wasm_opt, *WASM_OPT_FLAGS, str(wasm), "-o", str(wasm)], check=True)
         else:
             warn("wasm-opt (binaryen) is not installed; the page will be larger and slower")
     except (OSError, subprocess.CalledProcessError) as e:

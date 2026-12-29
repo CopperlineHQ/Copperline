@@ -288,6 +288,62 @@ The x86-64 slice builds the same way on Apple Silicon, cross-compiled with
 the instrumented binary training under Rosetta: 26 minutes on the M5,
 about three of them training. Neither Windows build has been benchmarked.
 
+### The browser bundle
+
+The bundle published at copperline.dev/try is profiled too, by its own
+script, `tools/pgo-build-web.sh`. A desktop profile cannot be reused: the
+function names in a profile carry a hash that includes the target. Rust also
+has no profiling runtime for `wasm32-unknown-unknown`, which has no files to
+write a profile to, so three pieces stand in for it:
+
+- `tools/pgo-web-runtime.rs`, linked into the instrumented bundle only,
+  reports where the linker put the counters.
+- `tools/pgo-train-web.mjs` runs that bundle under Node, copies the counters
+  out of its memory after each workload and writes them in LLVM's raw profile
+  format. The format changes between LLVM releases. The script knows
+  version 10 (LLVM 22) and version 11 (LLVM 23), and stops with an error on
+  any other.
+- Value profiling is off, so the profile has block counts but no
+  indirect-call targets or copy sizes.
+
+The training set is the desktop one cut to what a page can run: AROS boots on
+the models the page offers, and the same probes on an A500 or an A1200, 35
+runs in all, stepped one animation frame at a time. There is no JIT in the
+browser and no `--run`.
+
+Safari needs one more thing. Its JavaScriptCore engine never gives a function
+past about 100 KB its top compiler tier, and `wasm-opt -O3` inlines a
+function with a single caller whatever its size. That put the renderer over
+the limit in a plain bundle, and `M68kMachine::step_slice` and the m68k
+crate's `dispatch_instruction` over it in a profiled one, which lost most of
+the gain there. `--one-caller-inline-max-function-size=500` keeps all three
+under. `step_slice` is the closest, at 94 KB: if Safari falls behind Chrome
+again, look at the function sizes first.
+
+Milliseconds per emulated frame, core and rendering together, for titles that
+are not in the training set. "Capped" is a plain build with the `wasm-opt`
+limit alone.
+
+| Run | V8 plain | Capped | Profiled, capped | JSC plain | Capped | Profiled, capped |
+|---|---|---|---|---|---|---|
+| State of the Art, A500 | 5.76 | -2.3% | -30.9% | 6.50 | -15.6% | -37.0% |
+| Turrican flight-sequence test disk, A500 | 4.68 | -2.0% | -26.8% | 5.60 | -23.6% | -38.7% |
+| Pinball Dreams, A500 | 5.23 | -3.6% | -38.2% | 5.54 | -9.4% | -37.7% |
+| Hamazing, A1200 | 9.25 | -1.3% | -26.4% | 9.72 | -11.4% | -29.8% |
+| Frontier, A1200 | 4.42 | -2.2% | -30.7% | 4.67 | -9.2% | -31.6% |
+| Eon, A1200 | 7.87 | -0.5% | -23.8% | 8.54 | -13.2% | -30.3% |
+| Geometric mean | | -2.0% | -29.6% | | -13.9% | -34.3% |
+
+Measured on 2026-12-29 at `main` 51bd5d6a with rustc 1.96.0 (LLVM 22.1.2) and
+binaryen 134 on an Apple M5: the least of three interleaved passes, timed by
+the bundle's own `last_run_core_ms` and `last_run_render_ms` after the boot.
+V8 is Node 26's and JSC is the `jsc` shell of macOS 27.4. Neither a phone nor
+Firefox has been measured. Every presented frame and all the audio of the six
+runs hashed the same from the plain and the profiled bundle under V8.
+
+The compressed bundle grows by 6%, from 3.05 MB to 3.24 MB. The script takes
+about 8 minutes on the M5, where a plain build takes 4, and peaks at 7.5 GB.
+
 ### Checking that nothing emulated changed
 
 The core is deterministic, so a PGO build and a plain build of the same
