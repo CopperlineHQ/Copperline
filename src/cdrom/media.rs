@@ -26,6 +26,7 @@
 //!   guest's clock stands still while the host fetches, so what the guest
 //!   sees does not depend on how fast the host's storage is.
 
+use std::any::Any;
 use std::collections::{BTreeSet, HashMap};
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
@@ -83,6 +84,8 @@ type BlockId = (u32, u64);
 struct PagedEntry {
     name: String,
     len: u64,
+    /// See [`Pager::keep`].
+    kept: Option<Box<dyn Any + Send>>,
 }
 
 struct Block {
@@ -104,6 +107,7 @@ impl PagedMedia {
         shelf.files.push(PagedEntry {
             name: file_name(name).to_string(),
             len,
+            kept: None,
         });
         (shelf.files.len() - 1) as u32
     }
@@ -382,6 +386,25 @@ impl Pager {
     pub(super) fn request(&self, offset: u64, len: u64) -> bool {
         self.media.shelf().request(self.id, offset, len)
     }
+
+    /// Keep something worked out about the file with it, for as long as
+    /// the set lasts. A load that runs out of blocks starts over once they
+    /// are there, so a backend that has to go through a whole file keeps
+    /// how far it got.
+    #[cfg_attr(not(feature = "cd-mp3"), allow(dead_code))]
+    pub(super) fn keep<T: Any + Send>(&self, value: T) {
+        if let Some(file) = self.media.shelf().files.get_mut(self.id as usize) {
+            file.kept = Some(Box::new(value));
+        }
+    }
+
+    /// Take back what [`Self::keep`] kept.
+    #[cfg_attr(not(feature = "cd-mp3"), allow(dead_code))]
+    pub(super) fn take_kept<T: Any + Send>(&self) -> Option<T> {
+        let mut shelf = self.media.shelf();
+        let kept = shelf.files.get_mut(self.id as usize)?.kept.take()?;
+        kept.downcast().ok().map(|value| *value)
+    }
 }
 
 impl Read for MediaFile {
@@ -491,6 +514,11 @@ pub(crate) mod testing {
                     .unwrap();
                 self.fetched += request.len;
             }
+        }
+
+        /// Empty the cache, as if the drive had long been elsewhere.
+        pub(crate) fn forget(&self) {
+            self.media.shelf().blocks.clear();
         }
 
         pub(crate) fn load(&mut self, name: &str) -> anyhow::Result<CdImage> {
@@ -675,6 +703,20 @@ mod tests {
         let error = format!("{:#}", page.load("game.cue").unwrap_err());
         assert!(error.contains("other.bin"), "{error}");
         assert!(!page.media.is_waiting());
+
+        // The page tells the visitor which file to add, from these words.
+        for (name, format) in [("a.bin", "BINARY"), ("b.wav", "WAVE"), ("c.mp3", "MP3")] {
+            let cue =
+                format!("FILE \"{name}\" {format}\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n");
+            let mut page = Page::new(&[("game.cue", cue.as_bytes())]);
+            let error = format!("{:#}", page.load("game.cue").unwrap_err());
+            assert!(
+                error.ends_with(&format!(
+                    "opening CD image {name}: not among the files supplied for the disc"
+                )),
+                "{error}"
+            );
+        }
 
         let big = vec![b' '; MAX_CUE_BYTES as usize + 1];
         let mut page = Page::new(&[("disc.bin", &big)]);

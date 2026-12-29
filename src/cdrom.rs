@@ -211,17 +211,17 @@ enum SourceData {
 
 impl Source {
     fn open(path: &Path, format: FileFormat) -> Result<Self> {
+        let file = MediaFile::open(path)
+            .with_context(|| format!("opening CD image {}", path.display()))?;
         let (data, byte_len) = match format {
             FileFormat::Binary => {
-                let file = MediaFile::open(path)
-                    .with_context(|| format!("opening CD image {}", path.display()))?;
                 let len = file
                     .len()
                     .with_context(|| format!("stat {}", path.display()))?;
                 (SourceData::Binary(file), len)
             }
             FileFormat::Wave | FileFormat::Mp3 => {
-                let audio = audio::AudioSource::open(path, format)?;
+                let audio = audio::AudioSource::open(file, path, format)?;
                 let len = audio.byte_len();
                 (SourceData::Audio(Box::new(audio)), len)
             }
@@ -2785,6 +2785,123 @@ mod tests {
             );
             let _ = std::fs::remove_file(&cue);
         }
+    }
+
+    /// `media` over and over until it is several blocks long.
+    #[cfg(feature = "cd-mp3")]
+    fn long_mp3(media: &str) -> Vec<u8> {
+        let once = std::fs::read(media).unwrap();
+        once.repeat((5 * media::BLOCK_BYTES).div_ceil(once.len()))
+    }
+
+    #[cfg(feature = "cd-mp3")]
+    fn mp3_cue(names: &[&str]) -> String {
+        let track = |(n, name): (usize, &&str)| {
+            format!(
+                "FILE \"{name}\" MP3\n  TRACK {:02} AUDIO\n    INDEX 01 00:00:00\n",
+                n + 1
+            )
+        };
+        names.iter().enumerate().map(track).collect()
+    }
+
+    /// A sector of an MP3 track in paged media is ready once `request`
+    /// says so, wherever in the track it is, and reads as it does from a
+    /// host file: the frames the decoder warms up on are asked for too.
+    #[cfg(feature = "cd-mp3")]
+    #[test]
+    fn paged_mp3_sectors_decode_as_a_host_files_do_once_requested() {
+        for (name, media) in [
+            ("paged-stereo.mp3", STEREO_TONES_MP3),
+            ("paged-vbr.mp3", MONO_VBR_MP3),
+            ("paged-24k.mp3", LOW_RATE_24K_MP3),
+        ] {
+            let mp3 = long_mp3(media);
+            let host_mp3 = temp_path(name);
+            write_file(&host_mp3, &mp3);
+            let host_cue = absolute_media_cue(
+                &format!("{name}.cue"),
+                &host_mp3.display().to_string().replace('\\', "/"),
+                "MP3",
+            );
+            let mut host = CdImage::load(&host_cue).unwrap();
+
+            let cue = mp3_cue(&["track.mp3"]);
+            let files: [(&str, &[u8]); 2] = [("game.cue", cue.as_bytes()), ("track.mp3", &mp3)];
+            let mut page = media::testing::Page::new(&files);
+            let mut paged = page.load("game.cue").unwrap();
+            assert_eq!(paged.total_sectors(), host.total_sectors(), "{name}");
+            assert_eq!(page.fetched, cue.len() + mp3.len(), "{name}: read once");
+
+            let sectors = host.total_sectors();
+            let strided = (0..sectors).rev().step_by(sectors as usize / 97);
+            for sector in strided.chain(0..40) {
+                page.forget();
+                let mut buf = [0u8; RAW_SECTOR_BYTES];
+                assert!(paged.read_audio_sector(sector, &mut buf).is_err());
+                while !paged.request(sector, 1) {
+                    page.fetch();
+                }
+                assert_eq!(
+                    audio_sector(&mut paged, sector),
+                    audio_sector(&mut host, sector),
+                    "{name}: sector {sector}"
+                );
+            }
+            // Past the end of the track there is nothing to wait for.
+            page.forget();
+            assert!(paged.request(sectors, 1));
+
+            let _ = std::fs::remove_file(&host_cue);
+            let _ = std::fs::remove_file(&host_mp3);
+        }
+    }
+
+    /// Opening a disc goes through each MP3 file once, however much more
+    /// audio there is than the block cache holds, and opening it again
+    /// (as a save state does) goes through none.
+    #[cfg(feature = "cd-mp3")]
+    #[test]
+    fn a_paged_disc_with_more_mp3_than_the_cache_holds_opens() {
+        let mut frame = vec![0u8; 417];
+        frame[..4].copy_from_slice(&[0xFF, 0xFB, 0x90, 0x40]);
+        let mp3 = frame.repeat(9 * 1024 * 1024 / frame.len());
+        let cue = mp3_cue(&["a.mp3", "b.mp3", "c.mp3"]);
+        let mut page = media::testing::Page::new(&[
+            ("game.cue", cue.as_bytes()),
+            ("a.mp3", &mp3),
+            ("b.mp3", &mp3),
+            ("c.mp3", &mp3),
+        ]);
+        let image = page.load("game.cue").unwrap();
+        assert_eq!(image.tracks().len(), 3);
+        assert_eq!(page.fetched, cue.len() + 3 * mp3.len());
+        assert!(page.media.cached_bytes() < 3 * mp3.len());
+
+        let state = bincode::serialize(&image).unwrap();
+        page.forget();
+        let restored: CdImage = page.media.scope(|| bincode::deserialize(&state).unwrap());
+        assert_eq!(restored.total_sectors(), image.total_sectors());
+        assert!(!page.media.is_waiting());
+    }
+
+    /// A file that turns out not to be MP3 is an error, not a wait.
+    #[cfg(feature = "cd-mp3")]
+    #[test]
+    fn paged_junk_named_mp3_is_refused() {
+        let cue = mp3_cue(&["track.mp3"]);
+        let junk = vec![0x11u8; 3 * media::BLOCK_BYTES];
+        let files: [(&str, &[u8]); 2] = [("game.cue", cue.as_bytes()), ("track.mp3", &junk)];
+        let error = format!(
+            "{:#}",
+            media::testing::Page::new(&files)
+                .load("game.cue")
+                .unwrap_err()
+        );
+        assert!(
+            error.contains("track.mp3: not an MP3 stream: no MPEG Layer III"),
+            "{error}"
+        );
     }
 
     #[cfg(feature = "cd-mp3")]

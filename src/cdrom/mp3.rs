@@ -29,15 +29,23 @@
 //! `mp3_seek_decode_matches_linear_decode` in the parent module's tests
 //! holds it to that, down to 8 kbps MPEG-2 streams.
 //!
+//! The index needs every header of the file, which paged media
+//! ([`super::media`]) does not have at hand: the scan stops where the
+//! next block is missing, is kept with the file, and carries on from
+//! there when the image is loaded again. The finished index is kept the
+//! same way, so no load goes through a file twice, and a disc whose
+//! audio is larger than the block cache still opens.
+//!
 //! The decoder is Symphonia's pure-Rust `MpaDecoder`, the one the MHI
 //! board uses (see `Cargo.toml` on why); it is packet-based, so the frame
 //! table doubles as the packetizer.
 
+use super::media::{MediaFile, Pager};
 use crate::audio::mpeg::{parse_frame_header, FrameHeader, HEADER_LEN};
 use anyhow::{bail, Context, Result};
-use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use symphonia_bundle_mp3::MpaDecoder;
 use symphonia_core::audio::{Audio, GenericAudioBufferRef};
 use symphonia_core::codecs::audio::well_known::CODEC_ID_MP3;
@@ -55,6 +63,14 @@ const WARMUP_MARGIN_FRAMES: usize = 1;
 /// and Symphonia's demuxer apply).
 const DECODER_DELAY: u32 = 529;
 
+/// Bytes the index scan reads at a time.
+const SCAN_WINDOW: usize = 64 * 1024;
+
+/// How far ahead the index scan asks paged media for blocks. It goes
+/// through the file once from front to back, so everything it asks for
+/// is used, and each time it has to stop costs a round trip to the page.
+const SCAN_AHEAD: u64 = 4 * 1024 * 1024;
+
 /// Where one audio frame lies in the file, and how much main data it
 /// feeds the bit reservoir.
 #[derive(Debug, Clone, Copy)]
@@ -71,10 +87,26 @@ struct Trim {
     padding: u32,
 }
 
-pub(super) struct Mp3Pcm {
-    file: File,
-    path: PathBuf,
+/// What the scan of a stream found.
+#[derive(Debug)]
+struct Index {
     frames: Vec<FrameSpan>,
+    spec: FrameHeader,
+    trim: Trim,
+}
+
+/// What is kept with a file of paged media between loads.
+enum Kept {
+    Scan(FrameScan),
+    Index(Arc<Index>),
+}
+
+pub(super) struct Mp3Pcm {
+    file: MediaFile,
+    /// For a file in paged media, what its blocks are asked for by.
+    pager: Option<Pager>,
+    path: PathBuf,
+    index: Arc<Index>,
     /// Samples per channel each frame decodes to, fixed for the stream.
     spf: u32,
     rate: u32,
@@ -100,7 +132,7 @@ impl std::fmt::Debug for Mp3Pcm {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Mp3Pcm")
             .field("path", &self.path)
-            .field("frames", &self.frames.len())
+            .field("frames", &self.index.frames.len())
             .field("rate", &self.rate)
             .field("mono", &self.mono)
             .field("out_frames", &self.out_frames)
@@ -119,28 +151,28 @@ fn new_decoder() -> MpaDecoder {
 }
 
 impl Mp3Pcm {
-    pub(super) fn open(path: &Path) -> Result<Self> {
-        let data = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
-        let (frames, spec, trim) = index_frames(&data)
+    pub(super) fn open(mut file: MediaFile, path: &Path) -> Result<Self> {
+        let pager = file.pager();
+        let index = open_index(&mut file, pager.as_ref())
             .with_context(|| format!("{}: not an MP3 stream", path.display()))?;
-        drop(data);
+        let Index { frames, spec, trim } = &*index;
         let spf = spec.samples();
         let total = frames.len() as u64 * u64::from(spf);
         let out_frames = total.saturating_sub(u64::from(trim.delay) + u64::from(trim.padding));
         if out_frames == 0 {
             bail!("{}: decodes to no audio", path.display());
         }
-        let file = File::open(path).with_context(|| format!("opening {}", path.display()))?;
         Ok(Self {
             file,
+            pager,
             path: path.to_path_buf(),
-            frames,
             spf,
             rate: spec.rate,
             mono: spec.mono,
             reservoir: spec.reservoir_reach(),
             delay: u64::from(trim.delay),
             out_frames,
+            index,
             decoder: new_decoder(),
             next: 0,
             carry: Vec::new(),
@@ -157,10 +189,38 @@ impl Mp3Pcm {
         self.out_frames
     }
 
+    /// Have the bytes sample frames `[first, first + count)` decode from
+    /// ready; see [`super::CdImage::request`]. They include the warm-up,
+    /// whether or not the cursor stands where it needs one: that is a
+    /// frame or two just played, or the answer would depend on the
+    /// cursor.
+    pub(super) fn request(&self, first: u64, count: u64) -> bool {
+        let Some(pager) = &self.pager else {
+            return true;
+        };
+        let frames = &self.index.frames;
+        let spf = u64::from(self.spf);
+        let start = ((first + self.delay) / spf) as usize;
+        let end = (first + self.delay + count).div_ceil(spf) as usize;
+        let Some(last) = frames[..end.min(frames.len())].last() else {
+            return true;
+        };
+        if start >= frames.len() {
+            return true;
+        }
+        let from = frames[self.warm_up_start(start)].offset;
+        pager.request(from, last.offset + u64::from(last.len) - from)
+    }
+
     /// Decode sample frames `[first, first + out.len())` of the trimmed
     /// stream into `out`. The caller keeps the range inside the stream.
     pub(super) fn fill(&mut self, first: u64, out: &mut [(i16, i16)]) -> Result<()> {
-        let total = self.frames.len() as u64 * u64::from(self.spf);
+        // A frame that is not there must not get as far as the decoder,
+        // which would carry on from the wrong reservoir.
+        if !self.request(first, out.len() as u64) {
+            bail!("{}: MP3 data not fetched yet", self.path.display());
+        }
+        let total = self.index.frames.len() as u64 * u64::from(self.spf);
         let mut pos = first + self.delay;
         let mut done = 0;
         while done < out.len() {
@@ -175,7 +235,7 @@ impl Mp3Pcm {
                 out[done..done + n].copy_from_slice(&self.carry[i..i + n]);
                 done += n;
                 pos += n as u64;
-            } else if pos == carry_end && self.next < self.frames.len() {
+            } else if pos == carry_end && self.next < self.index.frames.len() {
                 // Sequential: the next frame continues the carry.
                 self.decode_next()?;
             } else {
@@ -187,6 +247,19 @@ impl Mp3Pcm {
 
     /// Start over at the frame holding absolute sample `pos`, warmed up
     /// on the frames before it (see the module doc comment).
+    fn seek(&mut self, pos: u64) -> Result<()> {
+        let target = (pos / u64::from(self.spf)) as usize;
+        let start = self.warm_up_start(target);
+        self.decoder = new_decoder();
+        self.next = start;
+        for _ in start..=target {
+            self.decode_next()?;
+        }
+        Ok(())
+    }
+
+    /// The frame to start decoding at so that `target` comes out as it
+    /// would in a decode from the start of the stream.
     ///
     /// The frame before the target supplies the overlap-add and
     /// synthesis state the target's output starts from, so it must
@@ -196,21 +269,14 @@ impl Mp3Pcm {
     /// frame's main data whether or not it could decode the frame, so
     /// once that many bytes are in, the reservoir holds exactly what a
     /// linear decode's would.
-    fn seek(&mut self, pos: u64) -> Result<()> {
-        let target = (pos / u64::from(self.spf)) as usize;
+    fn warm_up_start(&self, target: usize) -> usize {
         let mut start = target.saturating_sub(1);
         let mut bytes = 0usize;
         while start > 0 && bytes < self.reservoir {
             start -= 1;
-            bytes += usize::from(self.frames[start].main_data);
+            bytes += usize::from(self.index.frames[start].main_data);
         }
-        let start = start.saturating_sub(WARMUP_MARGIN_FRAMES);
-        self.decoder = new_decoder();
-        self.next = start;
-        for _ in start..=target {
-            self.decode_next()?;
-        }
-        Ok(())
+        start.saturating_sub(WARMUP_MARGIN_FRAMES)
     }
 
     /// Decode frame `self.next` into `carry`. A frame the decoder rejects
@@ -218,7 +284,7 @@ impl Mp3Pcm {
     /// drift apart.
     fn decode_next(&mut self) -> Result<()> {
         let index = self.next;
-        let span = self.frames[index];
+        let span = self.index.frames[index];
         self.read_buf.resize(usize::from(span.len), 0);
         self.file.seek(SeekFrom::Start(span.offset))?;
         self.file
@@ -254,82 +320,189 @@ fn same_stream(a: &FrameHeader, b: &FrameHeader) -> bool {
     a.rate == b.rate && a.mpeg1 == b.mpeg1 && a.mono == b.mono
 }
 
-/// Locate every audio frame in `data` (see the module doc comment).
-/// Returns the frame table, the stream's header parameters, and the
-/// trim a leading LAME tag asks for.
-fn index_frames(data: &[u8]) -> Result<(Vec<FrameSpan>, FrameHeader, Trim)> {
-    let mut pos = skip_id3v2(data);
-    let mut spans = Vec::new();
-    let mut spec: Option<FrameHeader> = None;
-    let mut trim = Trim::default();
-    // Where the next frame starts while the scan is in sync with the
-    // stream (the end of the last accepted frame).
-    let mut expected: Option<usize> = None;
-    while pos + HEADER_LEN <= data.len() {
-        let Some(header) =
-            parse_frame_header([data[pos], data[pos + 1], data[pos + 2], data[pos + 3]])
-        else {
-            pos += 1;
-            continue;
-        };
-        let end = pos + header.len;
-        if end > data.len() {
-            // A truncated trailing frame, or a fake sync word whose
-            // declared length overshoots the file: not a frame.
-            pos += 1;
-            continue;
+/// The index of `file`: the one kept with it, or a scan carried on from
+/// where the last one stopped. An error with `file` waiting for blocks
+/// leaves the scan so far to be carried on with once they are there.
+fn open_index(file: &mut MediaFile, pager: Option<&Pager>) -> Result<Arc<Index>> {
+    let kept = pager.and_then(|pager| pager.take_kept::<Kept>());
+    let keep = |kept: Kept| {
+        if let Some(pager) = pager {
+            pager.keep(kept);
         }
-        // In sync, the header is where the stream said it would be; out
-        // of sync (the start, or after junk), it must be backed by the
-        // next frame's header or the end of the file.
-        if expected != Some(pos) && end + HEADER_LEN <= data.len() {
-            let next = parse_frame_header([data[end], data[end + 1], data[end + 2], data[end + 3]]);
-            if !next.is_some_and(|next| same_stream(&next, &header)) {
-                pos += 1;
+    };
+    let mut scan = match kept {
+        Some(Kept::Index(index)) => {
+            keep(Kept::Index(index.clone()));
+            return Ok(index);
+        }
+        Some(Kept::Scan(scan)) => scan,
+        None => FrameScan::default(),
+    };
+    let len = file.len()?;
+    if let Err(e) = scan.run(&mut *file, len) {
+        let waiting = |e: &io::Error| e.kind() == io::ErrorKind::WouldBlock;
+        if e.downcast_ref().is_some_and(waiting) {
+            file.request(scan.pos, SCAN_AHEAD);
+            keep(Kept::Scan(scan));
+        }
+        return Err(e);
+    }
+    let index = Arc::new(scan.finish()?);
+    keep(Kept::Index(index.clone()));
+    Ok(index)
+}
+
+/// A scan of a stream for its audio frames (see the module doc comment).
+#[derive(Default)]
+struct FrameScan {
+    /// Where in the file the scan is. Everything below describes the
+    /// file up to here, so a scan that a read stopped can go on.
+    pos: u64,
+    /// The scan is past the ID3v2 tag(s) at the front of the file.
+    past_tags: bool,
+    /// Where the next frame starts while the scan is in sync with the
+    /// stream (the end of the last accepted frame).
+    expected: Option<u64>,
+    frames: Vec<FrameSpan>,
+    spec: Option<FrameHeader>,
+    trim: Trim,
+}
+
+impl FrameScan {
+    /// Scan on to the end of `input`, which is `len` bytes long.
+    fn run(&mut self, input: impl Read + Seek, len: u64) -> Result<()> {
+        const HEADER: u64 = HEADER_LEN as u64;
+        let mut input = Window::new(input);
+        if !self.past_tags {
+            self.skip_id3v2(&mut input, len)?;
+        }
+        while self.pos + HEADER <= len {
+            let pos = self.pos;
+            let Some(header) = input.header_at(pos)? else {
+                self.pos += 1;
+                continue;
+            };
+            let end = pos + header.len as u64;
+            if end > len {
+                // A truncated trailing frame, or a fake sync word whose
+                // declared length overshoots the file: not a frame.
+                self.pos += 1;
                 continue;
             }
-        }
-        expected = Some(end);
-        match spec {
-            None => {
-                spec = Some(header);
-                if let Some(tag) = info_tag(&data[pos..end], &header) {
-                    trim = tag;
-                    pos = end;
+            // In sync, the header is where the stream said it would be;
+            // out of sync (the start, or after junk), it must be backed
+            // by the next frame's header or the end of the file.
+            if self.expected != Some(pos) && end + HEADER <= len {
+                let next = input.header_at(end)?;
+                if !next.is_some_and(|next| same_stream(&next, &header)) {
+                    self.pos += 1;
                     continue;
                 }
             }
-            Some(first) if !same_stream(&header, &first) => bail!(
-                "sample rate or channel layout changes at byte {pos}; \
-                 a track must be one stream"
-            ),
-            Some(_) => {}
+            match self.spec {
+                None => {
+                    let tag = info_tag(input.at(pos, header.len)?, &header);
+                    self.spec = Some(header);
+                    if let Some(trim) = tag {
+                        self.trim = trim;
+                        self.expected = Some(end);
+                        self.pos = end;
+                        continue;
+                    }
+                }
+                Some(first) if !same_stream(&header, &first) => bail!(
+                    "sample rate or channel layout changes at byte {pos}; \
+                     a track must be one stream"
+                ),
+                Some(_) => {}
+            }
+            self.frames.push(FrameSpan {
+                offset: pos,
+                len: header.len as u16,
+                main_data: header.main_data_len() as u16,
+            });
+            self.expected = Some(end);
+            self.pos = end;
         }
-        spans.push(FrameSpan {
-            offset: pos as u64,
-            len: header.len as u16,
-            main_data: header.main_data_len() as u16,
-        });
-        pos = end;
+        Ok(())
     }
-    match spec {
-        Some(spec) if !spans.is_empty() => Ok((spans, spec, trim)),
-        _ => bail!("no MPEG Layer III audio frames found"),
+
+    /// Step over the ID3v2 tag(s) at the front of the file.
+    fn skip_id3v2(&mut self, input: &mut Window<impl Read + Seek>, len: u64) -> io::Result<()> {
+        while self.pos + 10 <= len {
+            let tag = input.at(self.pos, 10)?;
+            if &tag[..3] != b"ID3" {
+                break;
+            }
+            let size = tag[6..]
+                .iter()
+                .fold(0u64, |acc, &b| (acc << 7) | u64::from(b & 0x7F));
+            let footer = if tag[5] & 0x10 != 0 { 10 } else { 0 };
+            self.pos += 10 + size + footer;
+        }
+        self.pos = self.pos.min(len);
+        self.past_tags = true;
+        Ok(())
+    }
+
+    fn finish(self) -> Result<Index> {
+        match self.spec {
+            Some(spec) if !self.frames.is_empty() => Ok(Index {
+                frames: self.frames,
+                spec,
+                trim: self.trim,
+            }),
+            _ => bail!("no MPEG Layer III audio frames found"),
+        }
     }
 }
 
-/// Bytes of ID3v2 tag(s) at the front of `data`.
-fn skip_id3v2(data: &[u8]) -> usize {
-    let mut pos = 0;
-    while data.len() >= pos + 10 && &data[pos..pos + 3] == b"ID3" {
-        let flags = data[pos + 5];
-        let size = data[pos + 6..pos + 10]
-            .iter()
-            .fold(0usize, |acc, &b| (acc << 7) | usize::from(b & 0x7F));
-        let footer = if flags & 0x10 != 0 { 10 } else { 0 };
-        pos += 10 + size + footer;
+/// A stretch of a file held in memory, moved along as the scan asks for
+/// bytes past it.
+struct Window<R> {
+    input: R,
+    start: u64,
+    data: Vec<u8>,
+}
+
+impl<R: Read + Seek> Window<R> {
+    fn new(input: R) -> Self {
+        Self {
+            input,
+            start: 0,
+            data: Vec::new(),
+        }
     }
-    pos.min(data.len())
+
+    /// The `len` bytes at `pos`, all of which are inside the file.
+    fn at(&mut self, pos: u64, len: usize) -> io::Result<&[u8]> {
+        let held = self.start..self.start + self.data.len() as u64;
+        if pos < held.start || pos + len as u64 > held.end {
+            self.start = pos;
+            self.data.clear();
+            self.input.seek(SeekFrom::Start(pos))?;
+            let mut data = vec![0; SCAN_WINDOW.max(len)];
+            let mut done = 0;
+            while done < len {
+                match self.input.read(&mut data[done..]) {
+                    Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+                    Ok(n) => done += n,
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                    Err(e) => return Err(e),
+                }
+            }
+            data.truncate(done);
+            self.data = data;
+        }
+        let from = (pos - self.start) as usize;
+        Ok(&self.data[from..from + len])
+    }
+
+    /// The Layer III frame header at `pos`, if there is one.
+    fn header_at(&mut self, pos: u64) -> io::Result<Option<FrameHeader>> {
+        let bytes = self.at(pos, HEADER_LEN)?;
+        Ok(parse_frame_header([bytes[0], bytes[1], bytes[2], bytes[3]]))
+    }
 }
 
 /// If `frame` (the first frame of the stream) is a Xing/Info or VBRI
@@ -381,6 +554,13 @@ fn info_tag(frame: &[u8], header: &FrameHeader) -> Option<Trim> {
 mod tests {
     use super::*;
 
+    fn index_frames(data: &[u8]) -> Result<(Vec<FrameSpan>, FrameHeader, Trim)> {
+        let mut scan = FrameScan::default();
+        scan.run(io::Cursor::new(data), data.len() as u64)?;
+        let Index { frames, spec, trim } = scan.finish()?;
+        Ok((frames, spec, trim))
+    }
+
     /// A silent MPEG-1 Layer III stereo frame at 128 kbps/44.1 kHz: a
     /// header followed by all-zero side information and main data.
     fn silent_frame() -> Vec<u8> {
@@ -398,7 +578,6 @@ mod tests {
         let tag_len = data.len();
         data.extend(silent_frame());
         data.extend(silent_frame());
-        assert_eq!(skip_id3v2(&data), tag_len);
         let (spans, spec, trim) = index_frames(&data).unwrap();
         assert_eq!(spans.len(), 2);
         assert_eq!(spans[0].offset, tag_len as u64);
