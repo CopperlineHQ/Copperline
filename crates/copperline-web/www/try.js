@@ -177,7 +177,7 @@ const netplayBusy = () => !!netplayPanel?.link && !!netplayPreparing;
 const netplayMouse = () => netplayBusy() && !netplayPanel.link.spectate && netplayPanel.link.settings?.controller === 'mouse';
 const netplayDisabled = new Map();
 const NETPLAY_LOCKED_IDS = ['boot', 'machine', 'video', 'reset', 'pause', 'savestate',
-  'loadstate', 'quicksave', 'quickload', 'savedstates', 'kick', 'kickurl', 'kicklist',
+  'loadstate', 'quicksave', 'quickload', 'savedstates', 'kick', 'kickurl', 'kicklist', 'aros',
   'df0', 'df1', 'df0url', 'df0list', 'eject', 'eject1', 'blank-df0', 'blank-df1',
   'download-df0', 'download-df1', 'writable-floppies', 'floppy-speed', 'floppy-sounds', 'mono-audio',
   'serial-connect', 'serial-url', 'serial-raw', 'warp', 'warp-speed', 'warp-yield',
@@ -386,6 +386,7 @@ function refreshBootButton() {
   // The save-state controls follow the same milestones (the module is
   // ready, a machine is running or has just died), so they refresh here.
   updateStateButtons();
+  updateArosButton();
 }
 
 // The AROS ROMs the page fetched, kept beyond the boot stash: forgetting a
@@ -395,6 +396,9 @@ let arosRom = null; // { rom, ext, label: 'AROS' }
 // URL, list). The remembered ROM only ever fills in when nothing was: an
 // explicit pick always wins, whichever of the two resolves first.
 let romChosenExplicitly = false;
+// Whether the running machine came out of a save state, which brings a ROM
+// of its own that the stash knows nothing about.
+let romFromState = false;
 
 // Route picked, dropped or fetched ROM images ({ bytes, name }): the CD32's
 // pair, as two files or a dump of both, or one Kickstart for any of the
@@ -426,7 +430,10 @@ function fitCd32Roms(main, ext) {
   const label = cd32Parts.main?.name ?? cd32Rom.label;
   const live = cd32Running();
   cd32Parts = { main: null, ext: null };
-  if (live) emu.load_rom(rom, extRom);
+  if (live) {
+    emu.load_rom(rom, extRom);
+    romFromState = false;
+  }
   cd32Rom = { rom, ext: extRom, label };
   refreshBootButton();
   setLoadStatus(
@@ -448,6 +455,7 @@ function fitCd32Roms(main, ext) {
 function fitRom(bytes, label) {
   requireLocalPage();
   if (emu) emu.load_rom(bytes, undefined);
+  romFromState = false;
   bootRom = { rom: bytes, ext: null, label };
   romChosenExplicitly = true;
   refreshBootButton();
@@ -455,6 +463,39 @@ function fitRom(bytes, label) {
     emu ? `Kickstart loaded: ${label} - machine power-cycled` : `will boot ${label}`,
   );
   persistRom(ROM_SLOT, bootRom);
+}
+
+// Put the selected machine back on AROS, the way fitRom takes it off: now if
+// it is running, and for the next visit too, so the Kickstart (or the CD32's
+// pair) it had is forgotten. The other machines keep theirs, and so do the
+// WHDLoad games.
+async function fitAros() {
+  requireLocalPage();
+  if (!arosRom) return;
+  if (emu) emu.load_rom(arosRom.rom, arosRom.ext);
+  romFromState = false;
+  const slot = cd32Selected() ? CD32_ROM_SLOT : ROM_SLOT;
+  if (slot === CD32_ROM_SLOT) {
+    cd32Rom = null;
+    cd32Parts = { main: null, ext: null };
+  } else {
+    bootRom = arosRom;
+    romChosenExplicitly = true;
+  }
+  refreshBootButton();
+  setLoadStatus(emu ? 'AROS loaded - machine power-cycled' : 'will boot AROS');
+  try {
+    await deleteStoredRom(slot);
+  } catch (e) {
+    setLoadStatus(`AROS loaded, but could not forget the Kickstart: ${e.message ?? e}`);
+  }
+}
+
+function updateArosButton() {
+  const button = $('aros');
+  if (!button || netplayBusy()) return;
+  const onAros = romForModel() === arosRom && !(emu && romFromState);
+  button.disabled = !arosRom || onAros;
 }
 
 // --- remembered Kickstart ----------------------------------------------
@@ -521,18 +562,22 @@ async function probeStoredRom() {
   }
 }
 
+async function deleteStoredRom(slot) {
+  await withDb(ROM_STORE, 'readwrite', (store) => store.delete(slot));
+  storedRoms.delete(slot);
+  refreshStatesPanel();
+}
+
 async function forgetStoredRom(slot) {
   try {
-    await withDb(ROM_STORE, 'readwrite', (store) => store.delete(slot));
+    await deleteStoredRom(slot);
   } catch (e) {
     setLoadStatus(`could not forget the Kickstart: ${e.message ?? e}`);
     return;
   }
-  storedRoms.delete(slot);
   if (slot === WHDLOAD_ROM_SLOT) {
     whdRoms = { files: [], key: null };
     setLoadStatus('the Kickstarts for WHDLoad games are forgotten');
-    refreshStatesPanel();
     return;
   }
   // The next boot goes back to AROS; a running machine keeps the ROM that
@@ -557,7 +602,6 @@ async function forgetStoredRom(slot) {
       ? `Kickstart forgotten - the boot button builds ${rom.label}`
       : 'Kickstart forgotten - waiting for the AROS ROM',
   );
-  refreshStatesPanel();
 }
 
 // Route disk bytes from any source (picker, URL, drop): insert into a
@@ -1164,6 +1208,7 @@ async function boot(request = null) {
     emu?.free();
     emu = machine;
     freshMachine = null;
+    romFromState = false;
     window.__emu = emu; // for debugging/automation
     watchWhdSaves(!savesProblem);
     serialApplyCarrier(); // a socket opened before (or across) this boot
@@ -1200,6 +1245,7 @@ async function boot(request = null) {
     paused = false;
     setPauseLabel();
     updateStateButtons();
+    updateArosButton();
     syncWakeLock();
     // Port fittings live on the machine, so a fresh one needs the pads
     // that are still plugged into the host put back.
@@ -2669,6 +2715,22 @@ $('kick').addEventListener('change', async (e) => {
   } catch (err) {
     setLoadStatus(`ROM load failed: ${err.message ?? err}`);
   }
+});
+
+// #aros comes from the page shell or is inserted here, by the ROM picker.
+function ensureArosControl() {
+  if ($('aros')) return;
+  const button = document.createElement('button');
+  button.id = 'aros';
+  button.className = $('reset').className;
+  button.textContent = 'Use AROS';
+  button.title = 'Go back to the included AROS ROM and forget the Kickstart';
+  insertControl(button, $('kick').closest('label') ?? $('kick'));
+}
+ensureArosControl();
+$('aros').disabled = true; // until there is a Kickstart to go back from
+$('aros').addEventListener('click', () => {
+  fitAros().catch((err) => setLoadStatus(`ROM load failed: ${err.message ?? err}`));
 });
 
 for (let drive = 0; drive < PAGE_FLOPPY_DRIVES; drive++) {
@@ -5154,9 +5216,11 @@ async function restoreState(bytes, source, game = null) {
   lastFddTrack = null;
   updateStatusDisks();
   updateFloppyImageControls();
-  // So did the machine itself, model, video standard and all.
+  // So did the machine itself, model, video standard, ROM and all.
   syncMachineSelect();
   syncVideoSelect();
+  romFromState = true;
+  updateArosButton();
   // The game came back inside the state too, or did not, and the page may
   // hold another.
   if (whdSelected() && emu.whdload_id?.() !== whdGame.id) removeWhdGame();

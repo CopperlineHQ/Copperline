@@ -22,6 +22,8 @@ the picture and netplay.
 - **Boot ROMs:** The open-source AROS Kickstart replacement is fetched automatically at load.
   You can also load 512 KiB or 256 KiB Kickstart ROM files via **Settings -> Kickstart ROM** or
   drag-and-drop. URL query parameter: `?kick=<url>` (a same-origin path).
+  The browser remembers the Kickstart for your next visit. **Use AROS** puts the selected
+  machine back on AROS and forgets the Kickstart; a running machine is power-cycled.
 - **Floppy disk images:** Mount disk images in `DF0:` and `DF1:` (ADF, ADZ, DMS, IPF, SCP,
   or gzip/ZIP-packed) from the menu of each drive. Images mount read-only unless
   **Open disks writable** is checked, which keeps guest writes in memory. **Blank disk**
@@ -92,7 +94,7 @@ page chooses it for you.
   CD32's own Kickstart and extended ROM. **Kickstart ROM** accepts the two files
   together, one after the other, or as a single 1 MiB dump. The page tells the two apart
   by their contents and remembers them separately from the Kickstart of the other
-  machines.
+  machines. With the CD32 selected, **Use AROS** forgets only this pair.
 - **Saved games:** The CD32's 1 KiB of save memory is kept in the browser between visits.
 - **Controls:** Unless you have chosen a joystick mode, a CD32 starts with the keyboard
   mapped to its pad (**CD32** mode), or the on-screen pad on a touch screen.
@@ -575,6 +577,8 @@ When using the bundled `try.js` harness, standard UI elements can be connected b
 - `#whdload`: `<input type="file" multiple>` for a WHDLoad package and Kickstart ROMs, with
   the button `#ejectwhdload`. It needs `whdboot/WHDLoad_usr.lha` and `whdboot/skick346.lha`
   beside the page.
+- `#aros`: button that puts the selected machine back on the AROS ROM and forgets its
+  Kickstart. It is disabled while there is no Kickstart to go back from.
 - `#monitor`: `<select>` for CRT or TV shader and bezel style.
 - `#overscan`: `<select>` for TV, Smart or Full overscan framing.
 - `#scaling`: `<select>` for smooth vs. integer scaling (`smooth` / `integer`).
