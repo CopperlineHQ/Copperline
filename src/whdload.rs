@@ -795,31 +795,27 @@ fn boot_volume(
             data: None,
         },
     ];
-    let tables = match &support.skick {
-        Some(skick) if !kicks.is_empty() => {
-            lha::read_entries_from_bytes(skick.clone(), crate::archive::Limits::default())
-                .context("unpacking the SKick relocation tables")?
-        }
-        _ => Vec::new(),
-    };
     for (name, image) in kicks {
         log::info!(
             "whdload: staged Devs:Kickstarts/{name} from {}",
             image.source.display()
         );
         files.push(file(drawer.join(name), image.data.clone()));
-        if support.skick.is_none() {
+        let Some(skick) = &support.skick else {
             continue;
-        }
+        };
+        // Most games need no table, so one that cannot be had is not a
+        // reason to refuse them: WHDLoad asks for it by name if it matters.
         let rtb = format!("{name}.RTB");
         let member = Path::new("Kickstarts").join(&rtb);
-        match tables
-            .iter()
-            .find(|(path, _)| lha::same_member(path, &member))
-        {
-            Some((_, Some(table))) => files.push(file(drawer.join(rtb), table.clone())),
-            _ => log::warn!(
+        match lha::read_first_from_bytes(skick.clone(), |path| lha::same_member(path, &member)) {
+            Ok(Some(table)) => files.push(file(drawer.join(rtb), table.data)),
+            Ok(None) => log::warn!(
                 "whdload: no {rtb} in the SKick archive; OCS/ECS slaves needing it will abort"
+            ),
+            Err(e) => log::warn!(
+                "whdload: cannot unpack {rtb} from the SKick archive ({e:#}); OCS/ECS slaves \
+                 needing it will abort"
             ),
         }
     }
@@ -994,12 +990,11 @@ pub fn prepare(game: &Path, opts: &Options) -> Result<PreparedGame> {
     let support = SupportArchives {
         whdload: std::fs::read(&assets.whdload_archive)
             .with_context(|| format!("reading {}", assets.whdload_archive.display()))?,
-        skick: match &assets.skick_archive {
-            Some(path) => {
-                Some(std::fs::read(path).with_context(|| format!("reading {}", path.display()))?)
-            }
-            None => None,
-        },
+        skick: assets.skick_archive.as_ref().and_then(|path| {
+            std::fs::read(path)
+                .inspect_err(|e| log::warn!("whdload: reading {}: {e}", path.display()))
+                .ok()
+        }),
     };
     let mut kickstart_dirs = opts.kickstart_dirs.clone();
     if let Some(dir) = assets.whdload_archive.parent() {
@@ -1560,6 +1555,54 @@ mod tests {
             whdload_archive: assets_dir.join(WHDLOAD_USR_ARCHIVE),
             skick_archive: None,
         }
+    }
+
+    /// Only slaves that relocate a Kickstart need a table from the SKick
+    /// archive, so what is wrong with the archive must not stop the others,
+    /// nor damage in one table cost the rest.
+    #[test]
+    fn a_damaged_skick_archive_costs_only_the_tables_it_cannot_give() {
+        let image = KickImage {
+            source: PathBuf::from("kick.rom"),
+            data: fake_kick(0x40000, 1),
+            crc: 0,
+        };
+        let name = "kick34005.A500";
+        let kicks = BTreeMap::from([(name.to_string(), &image)]);
+        let table = |skick: Vec<u8>| {
+            let support = SupportArchives {
+                whdload: build_lha(&[("WHDLoad/C/WHDLoad", b"whdload".as_slice())]),
+                skick: Some(skick),
+            };
+            let files = boot_volume(Path::new("Test.Slave"), None, &support, &kicks).unwrap();
+            let staged = |file: String| {
+                let path = Path::new(KICKSTART_DRAWER).join(file);
+                let entry = files.iter().find(|entry| entry.path == path);
+                entry.and_then(|entry| entry.data.clone())
+            };
+            assert!(staged(name.to_string()).unwrap() == image.data);
+            staged(format!("{name}.RTB"))
+        };
+        let archive = build_lha(&[
+            ("Kickstarts/kick33180.A500.RTB", b"another".as_slice()),
+            ("Kickstarts/kick34005.A500.RTB", b"wanted".as_slice()),
+        ]);
+        let damaged = |contents: &[u8]| {
+            let mut archive = archive.clone();
+            let at = archive.windows(contents.len()).position(|w| w == contents);
+            archive[at.unwrap()] ^= 0xFF;
+            archive
+        };
+        assert_eq!(
+            table(archive.clone()).as_deref(),
+            Some(b"wanted".as_slice())
+        );
+        assert_eq!(
+            table(damaged(b"another")).as_deref(),
+            Some(b"wanted".as_slice())
+        );
+        assert_eq!(table(damaged(b"wanted")), None);
+        assert_eq!(table(b"not an archive".to_vec()), None);
     }
 
     #[test]

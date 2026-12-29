@@ -177,6 +177,12 @@ pub fn build_image_from_entries(
     )
 }
 
+/// Whether [`build_image_from_entries`] gives a file or drawer of this name
+/// a place on the volume, or leaves it out.
+pub(crate) fn is_volume_name(name: &OsStr) -> bool {
+    Path::new(name).extension() != Some(OsStr::new("uaem")) && osstring_to_latin1(name).is_some()
+}
+
 /// Arrange loose entries as the tree [`scan_tree`] would find them in.
 fn plan_entries(files: Vec<VolumeEntry>, mtime: (u32, u32, u32)) -> anyhow::Result<Vec<EntryPlan>> {
     fn sort(entries: &mut [EntryPlan]) {

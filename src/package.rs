@@ -405,7 +405,9 @@ fn open_zip(
 /// no data. Which kind of archive it is comes from the contents: a page is
 /// given files by name only, and a name proves nothing.
 pub fn read_entries(archive: Vec<u8>, limits: Limits) -> Result<Vec<(PathBuf, Option<Vec<u8>>)>> {
-    if !archive.starts_with(b"PK") {
+    // All of a ZIP's signature: an LHA archive starts with the length and the
+    // checksum of its first header, which can spell "PK" as well.
+    if !archive.starts_with(b"PK\x03\x04") {
         return lha::read_entries_from_bytes(archive, limits);
     }
     let mut zip =
@@ -595,6 +597,24 @@ mod tests {
         total_bytes: 6,
         entries: 2,
     };
+
+    /// The first two bytes of an LHA archive are a length and a checksum, so
+    /// they can be a ZIP's, as here.
+    #[test]
+    fn an_lha_archive_that_starts_with_pk_is_not_a_zip() {
+        // 58 letters make the length, and which ones they are the checksum.
+        let archive = (0..57 * 26)
+            .map(|n| {
+                let (zs, last) = (n / 26, char::from(b'a' + (n % 26) as u8));
+                let name = format!("{}{}{last}", "z".repeat(zs), "a".repeat(57 - zs));
+                lha::tests::build_lha(&[(&name, b"data".as_slice())])
+            })
+            .find(|archive| archive.starts_with(b"PK"))
+            .unwrap();
+        let entries = read_entries(archive, Limits::default()).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].1.as_deref(), Some(b"data".as_slice()));
+    }
 
     fn write_zip(path: &Path, members: &[(&str, &[u8])]) {
         let mut zip = zip::ZipWriter::new(std::fs::File::create(path).unwrap());

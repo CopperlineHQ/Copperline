@@ -19,7 +19,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 
 use super::{
     add_kickstart, boot_volume, choose_kickstarts, choose_slave, parse_slave, sort_slaves,
@@ -29,7 +29,7 @@ use super::{
 use crate::archive::Limits;
 use crate::ata::IdeDrive;
 use crate::config::{Config, BOOT_PRI_NEVER};
-use crate::dirfs::{build_image_from_entries, VolumeEntry};
+use crate::dirfs::{build_image_from_entries, is_volume_name, VolumeEntry};
 use crate::diskimage::FileSystem;
 use crate::emulator::Emulator;
 use crate::harddrive::HardDriveImage;
@@ -91,7 +91,8 @@ impl Game {
             total_bytes: VOLUME_LIMIT,
             ..Limits::default()
         };
-        let entries = crate::package::read_entries(package, limits)?;
+        let mut entries = crate::package::read_entries(package, limits)?;
+        drop_unusable_wrappers(&mut entries);
         let mut slaves: Vec<PathBuf> = entries
             .iter()
             .filter(|(path, data)| {
@@ -113,6 +114,15 @@ impl Game {
             .context("the slave is missing")
             .and_then(parse_slave)
             .with_context(|| format!("parsing slave {}", slave_rel.display()))?;
+        // The volume leaves out what it has no name for. That may be a
+        // manual, but without the slave there is nothing to start.
+        if let Some(name) = slave_rel.iter().find(|name| !is_volume_name(name)) {
+            bail!(
+                "{} is in it, but an Amiga disk cannot have the name {name:?} (30 characters at \
+                 most, all of them Latin-1); rename it and pack the game again",
+                slave_rel.display()
+            );
+        }
         let entries = entries
             .into_iter()
             .map(|(path, data)| VolumeEntry { path, data })
@@ -170,6 +180,29 @@ impl Volumes {
         gayle.attach_drive(0, IdeDrive::from_disk(self.boot));
         gayle.attach_drive(GAME_SLOT, IdeDrive::from_disk(self.game));
         Ok(())
+    }
+}
+
+/// Take a package out of the folder all of it is in while the volume has no
+/// name for that folder. A ZIP made on another system may wrap the game in
+/// one with a longer name than AmigaDOS allows; nothing in the game goes by
+/// it.
+fn drop_unusable_wrappers(entries: &mut Vec<(PathBuf, Option<Vec<u8>>)>) {
+    loop {
+        let Some(wrapper) = entries.first().and_then(|(path, _)| path.iter().next()) else {
+            return;
+        };
+        let wraps_all = entries.iter().all(|(path, data)| {
+            let mut names = path.iter();
+            names.next() == Some(wrapper) && (data.is_none() || names.next().is_some())
+        });
+        if !wraps_all || is_volume_name(wrapper) {
+            return;
+        }
+        for (path, _) in entries.iter_mut() {
+            *path = path.iter().skip(1).collect();
+        }
+        entries.retain(|(path, _)| !path.as_os_str().is_empty());
     }
 }
 
@@ -334,6 +367,45 @@ mod tests {
             ("Game/Test.Slave", slave.as_slice()),
         ]);
         assert_eq!(Game::open(zip).unwrap().id(), Game::open(lha).unwrap().id());
+    }
+
+    /// What the volume has no name for is left out, which must never be the
+    /// game: a folder around all of it goes, and any other name is reported.
+    #[test]
+    fn a_slave_always_gets_onto_the_volume_or_the_package_is_refused() {
+        let slave = build_slave(16, 0, 0x80000, 0, None);
+        let long = "A Game With a Long Title (1992)(Publisher)";
+        let package = |folder: &str| {
+            build_lha(&[
+                (format!("{folder}Test.Slave").as_str(), slave.as_slice()),
+                (format!("{folder}data/disk.1").as_str(), b"data".as_slice()),
+            ])
+        };
+        let bare = Game::open(package("")).unwrap();
+        for folder in [format!("{long}/"), format!("{long}/{long} v1.2/")] {
+            let game = Game::open(package(&folder)).unwrap();
+            assert_eq!(game.slave_path(), Path::new("Test.Slave"));
+            assert_eq!(game.id(), bare.id());
+        }
+        // A name that fits stays, for the game may go by it.
+        let game = Game::open(package(&format!("{long}/Game/"))).unwrap();
+        assert_eq!(game.slave_path(), Path::new("Game/Test.Slave"));
+        assert_eq!(game.id(), Game::open(package("Game/")).unwrap().id());
+
+        for path in [
+            format!("Game/{long}/Test.Slave"),
+            format!("Game/{long}.Slave"),
+        ] {
+            let package = build_lha(&[
+                (path.as_str(), slave.as_slice()),
+                ("Game/disk.1", b"data".as_slice()),
+            ]);
+            let error = format!("{:#}", Game::open(package).err().unwrap());
+            assert!(
+                error.contains(long) && error.contains("rename it"),
+                "{error}"
+            );
+        }
     }
 
     #[test]
