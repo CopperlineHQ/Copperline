@@ -8518,6 +8518,16 @@ impl Bus {
         }
     }
 
+    /// The level the sources inside a masked-source pulse present
+    /// (see cpu_masked_irq_pulse).
+    pub(crate) fn masked_pulse_ipl(&self) -> u8 {
+        if self.gary_interrupts_disabled() {
+            0
+        } else {
+            pending_ipl(self.cpu_masked_irq_pulse())
+        }
+    }
+
     pub fn cpu_visible_intreq(&self) -> u16 {
         self.cpu_poll_intreq(0)
     }
@@ -8580,19 +8590,32 @@ impl Bus {
         self.irq_latency_last_pending = pending;
     }
 
-    /// Colour clocks until the earliest interrupt still inside its
-    /// recognition deadline becomes eligible, for bounding an idle
-    /// STOP nap. `None` when nothing is in flight.
+    /// Colour clocks until the earliest interrupt still on its way to the
+    /// IPL inputs becomes eligible there, for bounding a STOP nap or a JIT
+    /// batch. `None` when nothing is in flight. A source the CPU has masked
+    /// again is no longer in `irq_latency_mask`, but the pulse it leaves
+    /// behind is just as much on its way
+    /// (see note_cpu_masked_irq_sources).
     pub fn next_irq_visible_cck(&self) -> Option<u32> {
-        let mut delayed = self.irq_latency_mask;
         let mut soonest: Option<u64> = None;
+        let mut note = |at: u64| {
+            if at > self.emulated_cck {
+                let remaining = at - self.emulated_cck;
+                soonest = Some(soonest.map_or(remaining, |s| s.min(remaining)));
+            }
+        };
+        let mut delayed = self.irq_latency_mask;
         while delayed != 0 {
             let bit = delayed.trailing_zeros() as usize;
             delayed &= delayed - 1;
-            let at = self.irq_latency_visible_at[bit];
-            if at > self.emulated_cck {
-                let remaining = at - self.emulated_cck;
-                soonest = Some(soonest.map_or(remaining, |s: u64| s.min(remaining)));
+            note(self.irq_latency_visible_at[bit]);
+        }
+        let mut pulses = self.irq_masked_pulse & self.paula.intreq;
+        while pulses != 0 {
+            let bit = pulses.trailing_zeros() as usize;
+            pulses &= pulses - 1;
+            if self.irq_masked_pulse_from[bit] < self.irq_masked_pulse_until[bit] {
+                note(self.irq_masked_pulse_from[bit]);
             }
         }
         soonest.map(|cck| cck.min(u64::from(u32::MAX)) as u32)

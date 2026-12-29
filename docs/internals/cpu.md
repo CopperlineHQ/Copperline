@@ -1314,7 +1314,10 @@ runs into `STOP` naps the same way from its next slice. The horizon is the
 earliest moment any device can raise an interrupt, write guest memory by
 DMA or request the bus without the CPU touching it. Each device reports its
 own; an expansion board through `ZorroDevice::next_deadline`, the CD32's
-Akiko from its command, DMA and CD-frame countdowns.
+Akiko from its command, DMA and CD-frame countdowns. A request still on its
+way to the IPL inputs counts too, including the short pulse left by a source
+software has masked again ([](timing)); a batch looks for a live pulse at its
+instruction boundaries as well, for the moment the SR mask drops.
 
 The Copper's part is when it could next complete an instruction that
 matters to the CPU. For a running Copper that would be two colour clocks

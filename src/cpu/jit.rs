@@ -148,8 +148,11 @@ pub(super) enum JitAccess {
 }
 
 /// The pending interrupt level and host stop condition for a batch boundary.
+/// The level includes a source inside a masked-source pulse, which INTENA no
+/// longer shows. The batch may outlast the pulse: the level is then too high
+/// and at worst ends the batch early, where the host looks again.
 fn jit_stop_state(bus: &Bus, deadline: u64) -> (u8, bool) {
-    let irq_level = bus.chipset_ipl();
+    let irq_level = bus.chipset_ipl().max(bus.masked_pulse_ipl());
     let host_stop =
         bus.cartridge_nmi_pending() || bus.slice_preempted || bus.emulated_cck() >= deadline;
     (irq_level, host_stop)
