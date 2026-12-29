@@ -67,6 +67,15 @@ const statLine = $('stat');
 // API, controller and copperline.dev page acquire DF1 in the same release.
 const PAGE_FLOPPY_DRIVES = 2;
 
+// Every control the page shell leaves out is built here and inserted beside
+// a related one. A shell that would rather keep its layout as designed
+// offers an #extra-controls element, and they all go there instead.
+function insertControl(element, beside) {
+  const home = $('extra-controls');
+  if (home) home.appendChild(element);
+  else beside.insertAdjacentElement('afterend', element);
+}
+
 function ensureDf1Controls() {
   const df0 = $('df0');
   if (df0 && !$('df1')) {
@@ -83,7 +92,7 @@ function ensureDf1Controls() {
     input.hidden = true;
     if (df0.hasAttribute('accept')) input.accept = df0.accept;
     label.appendChild(input);
-    (df0Label ?? df0).insertAdjacentElement('afterend', label);
+    insertControl(label, df0Label ?? df0);
   }
 
   const eject0 = $('eject');
@@ -93,7 +102,7 @@ function ensureDf1Controls() {
     eject1.id = 'eject1';
     eject1.className = eject0.className;
     eject1.textContent = 'Eject DF1';
-    eject0.insertAdjacentElement('afterend', eject1);
+    insertControl(eject1, eject0);
   }
 }
 
@@ -2203,7 +2212,8 @@ document.addEventListener('pointerlockchange', () => {
 // moment picks the button up for a drag (icons, windows), and a second
 // finger holds the right button for Intuition menus. With the joystick
 // toggle in touch mode the canvas is a pad instead: the left half is a
-// floating eight-way stick, the right half is fire.
+// floating eight-way stick, the right half is fire. A page shell with room
+// to spare can take the pad off the picture (see touchJoySurface).
 
 const TAP_MAX_MS = 250;
 const TAP_SLOP_CSS_PX = 12;
@@ -2247,7 +2257,7 @@ canvas.addEventListener(
   (e) => {
     if (!emu || !running) return;
     e.preventDefault();
-    if (joyMode === 'touch') return touchJoyStart(e);
+    if (touchJoyOn(canvas)) return touchJoyStart(e);
     const now = performance.now();
     liveInput.press('touch', now);
     for (const t of e.changedTouches) {
@@ -2277,7 +2287,7 @@ canvas.addEventListener(
   (e) => {
     if (!emu || !running) return;
     e.preventDefault();
-    if (joyMode === 'touch') return touchJoyMove(e);
+    if (touchJoyOn(canvas)) return touchJoyMove(e);
     for (const t of e.changedTouches) {
       if (padTouch && t.identifier === padTouch.id) {
         const scale = cssToEmu();
@@ -2297,7 +2307,7 @@ function onTouchEnd(e) {
   if (e.targetTouches.length === 0) liveInput.release('touch', performance.now());
   if (!emu || !running) return;
   e.preventDefault();
-  if (joyMode === 'touch') return touchJoyEnd(e);
+  if (touchJoyOn(canvas)) return touchJoyEnd(e);
   const now = performance.now();
   for (const t of e.changedTouches) {
     if (padTouch && t.identifier === padTouch.id) {
@@ -2342,6 +2352,24 @@ const TOUCH_PAD_SLOP_PX = 4;
 // styles keep the page shell independent of the glue.
 let touchJoyUi = null;
 
+// What the pad is played on. A shell can set room aside for it with an empty
+// #touchpad element, below the picture on a phone held upright, say. While
+// that is laid out tall enough for thumbs the pad goes there, the picture
+// stays clear, and the canvas is the trackpad again. Fullscreen and the
+// keyboards take the room away, and the pad goes back over the picture.
+const touchpad = $('touchpad');
+const TOUCHPAD_MIN_PX = 130;
+const TOUCHPAD_CD32_MIN_PX = 220; // the CD32's extra buttons need the height
+
+function touchJoySurface() {
+  if (!touchpad || isFullscreen() || kbdOpen || hostKbdOpen) return canvas;
+  const needed = cd32Running() ? TOUCHPAD_CD32_MIN_PX : TOUCHPAD_MIN_PX;
+  return touchpad.clientHeight >= needed ? touchpad : canvas;
+}
+
+// Whether touches on `surface` play the pad.
+const touchJoyOn = (surface) => joyMode === 'touch' && touchJoySurface() === surface;
+
 function ensureTouchJoyUi() {
   if (touchJoyUi) return touchJoyUi;
   const shell = $('shell');
@@ -2378,27 +2406,29 @@ function ensureTouchJoyUi() {
     light(false);
     return { ...button, el, light };
   });
-  touchJoyUi = { base, knob, fire, padButtons };
+  touchJoyUi = { base, knob, fire, padButtons, surface: canvas, host: shell };
   return touchJoyUi;
 }
 
-// Rest positions while no finger is down, as fractions of the picture --
-// not of the shell. In the page layout the two are the same box, but
-// fullscreen letterboxes the canvas inside a shell that is the whole
-// screen, and an open on-screen keyboard shortens it further; against the
-// shell the stick would drift into the pillarbox and then behind the keys.
+// Rest positions while no finger is down, as fractions of the surface: the
+// picture, not the shell, when the pad lies over it. In the page layout the
+// two are the same box, but fullscreen letterboxes the canvas inside a shell
+// that is the whole screen, and an open on-screen keyboard shortens it
+// further; against the shell the stick would drift into the pillarbox and
+// then behind the keys.
 function placeTouchJoyAtRest(ui) {
-  const s = $('shell').getBoundingClientRect();
-  const c = canvas.getBoundingClientRect();
+  const s = ui.host.getBoundingClientRect();
+  const c = ui.surface.getBoundingClientRect();
+  const low = ui.surface === canvas ? 0.72 : 0.6;
   const put = (el, fx, fy) => {
     el.style.left = `${c.left - s.left + c.width * fx}px`;
     el.style.top = `${c.top - s.top + c.height * fy}px`;
   };
-  put(ui.base, 0.22, 0.72);
-  put(ui.knob, 0.22, 0.72);
-  put(ui.fire, 0.8, 0.72);
+  put(ui.base, 0.22, low);
+  put(ui.knob, 0.22, low);
+  put(ui.fire, 0.8, low);
   for (const { el, by, x, y } of ui.padButtons) {
-    put(el, by === 'fire' ? 0.8 : 1, by === 'fire' ? 0.72 : 0);
+    put(el, by === 'fire' ? 0.8 : 1, by === 'fire' ? low : 0);
     el.style.left = `${parseFloat(el.style.left) + x}px`;
     el.style.top = `${parseFloat(el.style.top) + y}px`;
   }
@@ -2407,7 +2437,7 @@ function placeTouchJoyAtRest(ui) {
 // The CD32 pad button under a touch, if the overlay shows one there.
 function touchPadButtonAt(ui, touch) {
   if (!cd32Running()) return null;
-  const p = shellPos(touch.clientX, touch.clientY);
+  const p = touchJoyPos(ui, touch.clientX, touch.clientY);
   const reach = TOUCH_PAD_BUTTON_PX / 2 + TOUCH_PAD_SLOP_PX;
   return (
     ui.padButtons.find(
@@ -2421,6 +2451,19 @@ function updateTouchJoyUi() {
   if (!touchJoyUi && joyMode !== 'touch') return;
   const ui = ensureTouchJoyUi();
   const on = joyMode === 'touch';
+  const surface = touchJoySurface();
+  if (surface !== ui.surface) {
+    ui.surface = surface;
+    ui.host = surface === canvas ? $('shell') : surface;
+    for (const el of [ui.base, ui.knob, ui.fire, ...ui.padButtons.map((button) => button.el)]) {
+      ui.host.appendChild(el);
+    }
+    // A finger still down belongs to the surface the pad has left. This
+    // comes back here to draw the pad at rest on the new one.
+    resetTouchState();
+    applyTouchJoystick();
+    return;
+  }
   if (on) placeTouchJoyAtRest(ui);
   ui.base.style.visibility = on ? 'visible' : 'hidden';
   ui.knob.style.visibility = on ? 'visible' : 'hidden';
@@ -2433,14 +2476,14 @@ function updateTouchJoyUi() {
   }
 }
 
-function shellPos(clientX, clientY) {
-  const r = $('shell').getBoundingClientRect();
+function touchJoyPos(ui, clientX, clientY) {
+  const r = ui.host.getBoundingClientRect();
   return { x: clientX - r.left, y: clientY - r.top };
 }
 
 function touchJoyStart(e) {
-  const rect = canvas.getBoundingClientRect();
   const ui = ensureTouchJoyUi();
+  const rect = ui.surface.getBoundingClientRect();
   for (const t of e.changedTouches) {
     const button = touchPadButtonAt(ui, t);
     if (button) {
@@ -2452,7 +2495,7 @@ function touchJoyStart(e) {
     const leftHalf = t.clientX < rect.left + rect.width / 2;
     if (leftHalf && stickTouch === null) {
       stickTouch = { id: t.identifier, ox: t.clientX, oy: t.clientY };
-      const p = shellPos(t.clientX, t.clientY);
+      const p = touchJoyPos(ui, t.clientX, t.clientY);
       ui.base.style.left = `${p.x}px`;
       ui.base.style.top = `${p.y}px`;
       ui.knob.style.left = `${p.x}px`;
@@ -2474,7 +2517,7 @@ function touchJoyMove(e) {
     const dy = t.clientY - stickTouch.oy;
     const dist = Math.hypot(dx, dy);
     const clamp = dist > STICK_RANGE_CSS_PX ? STICK_RANGE_CSS_PX / dist : 1;
-    const origin = shellPos(stickTouch.ox, stickTouch.oy);
+    const origin = touchJoyPos(ui, stickTouch.ox, stickTouch.oy);
     ui.knob.style.left = `${origin.x + dx * clamp}px`;
     ui.knob.style.top = `${origin.y + dy * clamp}px`;
     const dirs = { up: false, down: false, left: false, right: false };
@@ -2515,6 +2558,28 @@ function touchJoyEnd(e) {
       applyTouchJoystick();
     }
   }
+}
+
+if (touchpad) {
+  touchpad.style.position = 'relative'; // the pad is placed within it
+  for (const [type, handler] of [
+    ['touchstart', touchJoyStart],
+    ['touchmove', touchJoyMove],
+    ['touchend', touchJoyEnd],
+    ['touchcancel', touchJoyEnd],
+  ]) {
+    touchpad.addEventListener(
+      type,
+      (e) => {
+        if (!emu || !running || !touchJoyOn(touchpad)) return;
+        e.preventDefault();
+        handler(e);
+      },
+      { passive: false },
+    );
+  }
+  // Turning the phone, or a browser bar sliding away, changes the room.
+  new ResizeObserver(() => updateTouchJoyUi()).observe(touchpad);
 }
 
 // --- controls ------------------------------------------------------------
@@ -2600,7 +2665,7 @@ function ensureCdControls() {
     input.multiple = true;
     input.hidden = true;
     label.appendChild(input);
-    (df1Label ?? df1).insertAdjacentElement('afterend', label);
+    insertControl(label, df1Label ?? df1);
   }
   const eject1 = $('eject1');
   if (eject1 && !$('ejectcd')) {
@@ -2608,7 +2673,7 @@ function ensureCdControls() {
     button.id = 'ejectcd';
     button.className = eject1.className;
     button.textContent = 'Eject CD';
-    eject1.insertAdjacentElement('afterend', button);
+    insertControl(button, eject1);
   }
   if (!HAS_CD) {
     for (const el of [$('cd')?.closest('label') ?? $('cd'), $('ejectcd')]) {
@@ -2767,7 +2832,11 @@ const BLANK_ADF_BYTES = 901120;
 
 function buildFloppyImageControls() {
   const eject = $('eject');
-  const host = eject?.closest('.try-side-section') ?? eject?.parentElement ?? shell.parentElement;
+  const host =
+    $('extra-controls') ??
+    eject?.closest('.try-side-section') ??
+    eject?.parentElement ??
+    shell.parentElement;
   const buttonClass = eject?.className ?? '';
 
   let writable = $('writable-floppies');
@@ -2929,6 +2998,7 @@ function ensureFsUi() {
 
 function updateFsUi() {
   placeOsd();
+  updateTouchJoyUi();
   if (!isFullscreen()) {
     if (fsUi) fsUi.bar.style.display = 'none';
     return;
@@ -4826,7 +4896,7 @@ function buildMachineControls() {
       'font:600 0.8rem "IBM Plex Mono",ui-monospace,monospace;';
     row.appendChild(b);
   }
-  shell.insertAdjacentElement('afterend', row);
+  insertControl(row, shell);
 }
 buildMachineControls();
 const pauseBtn = $('pause');
@@ -5223,7 +5293,7 @@ function buildFloppySpeedControl() {
     sel.appendChild(option);
   }
   row.appendChild(sel);
-  shell.insertAdjacentElement('afterend', row);
+  insertControl(row, shell);
   return sel;
 }
 const floppySpeedSel = $('floppy-speed') ?? buildFloppySpeedControl();
@@ -5288,7 +5358,7 @@ function buildWarpControls() {
     button = matching(document.createElement('button'), pauseBtn);
     button.id = 'warp';
     button.title = 'Run the whole machine as fast as this computer can, without sound';
-    pauseBtn.insertAdjacentElement('afterend', button);
+    insertControl(button, pauseBtn);
   }
   let above = floppySpeedSel.closest('label') ?? floppySpeedSel;
   const addRow = (...parts) => {
@@ -5296,7 +5366,7 @@ function buildWarpControls() {
     for (const part of parts) {
       row.appendChild(typeof part === 'string' ? document.createTextNode(part) : part);
     }
-    above.insertAdjacentElement('afterend', row);
+    insertControl(row, above);
     above = row;
   };
   if (!speedSel) {
@@ -5420,7 +5490,7 @@ function buildSettingControl(id, labelText) {
     'background:rgba(10,13,22,0.6);color:rgba(255,255,255,0.85);' +
     'font:inherit;';
   row.appendChild(sel);
-  shell.insertAdjacentElement('afterend', row);
+  insertControl(row, shell);
   return sel;
 }
 
@@ -5437,7 +5507,7 @@ function buildToggleControl(id, labelText) {
   box.id = id;
   row.appendChild(box);
   row.appendChild(document.createTextNode(labelText));
-  shell.insertAdjacentElement('afterend', row);
+  insertControl(row, shell);
   return box;
 }
 const machineShellSel = $('machine');
@@ -7907,17 +7977,77 @@ if (kickListSelect) {
   loadFolderList(kickListSelect, 'kick/', KICK_LIST_EXT, 'Kickstart from list...', true, fitRomFromUrl);
 }
 
+// Ask for a link in the page rather than with window.prompt, which stops the
+// machine and its sound while it is up. Resolves to null when dismissed.
+// The colours are the page shell's where it defines them.
+function askForUrl(question) {
+  return new Promise((resolve) => {
+    const dialog = document.createElement('dialog');
+    dialog.id = 'url-dialog';
+    dialog.style.cssText =
+      'margin:auto;width:min(30rem,calc(100vw - 2rem));padding:1rem;border-radius:10px;' +
+      'border:1px solid var(--line,#343946);background:var(--surface-2,#161b29);' +
+      'color:var(--ink,#eef1f8);font:0.95rem/1.4 var(--font-body,system-ui,sans-serif);';
+    const form = document.createElement('form');
+    form.method = 'dialog';
+    const label = document.createElement('label');
+    label.textContent = question;
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.inputMode = 'url';
+    input.autocomplete = 'off';
+    input.autocapitalize = 'none';
+    input.spellcheck = false;
+    input.placeholder = 'https://';
+    input.style.cssText =
+      'display:block;box-sizing:border-box;width:100%;margin:0.6rem 0 0.9rem;padding:0.5rem;' +
+      'border-radius:6px;border:1px solid var(--line,#343946);' +
+      'background:var(--surface,#11151f);color:inherit;font:inherit;font-size:1rem;';
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex;justify-content:flex-end;gap:0.5rem;';
+    const button = (text, value) => {
+      const el = document.createElement('button');
+      el.textContent = text;
+      el.value = value;
+      el.style.cssText =
+        'padding:0.45rem 1rem;border-radius:6px;cursor:pointer;font:inherit;color:inherit;' +
+        'border:1px solid var(--line,#343946);background:var(--surface,#11151f);';
+      row.appendChild(el);
+      return el;
+    };
+    // Enter presses a form's first submit button, so Open is that one and
+    // the row draws it last.
+    button('Open', 'open').style.order = '1';
+    button('Cancel', '');
+    label.appendChild(input);
+    form.appendChild(label);
+    form.appendChild(row);
+    dialog.appendChild(form);
+    // What is typed here is for neither the guest nor the joystick keys.
+    for (const type of ['keydown', 'keyup']) {
+      dialog.addEventListener(type, (e) => e.stopPropagation());
+    }
+    dialog.addEventListener('close', () => {
+      dialog.remove();
+      resolve((dialog.returnValue === 'open' && input.value.trim()) || null);
+    });
+    document.body.appendChild(dialog);
+    dialog.showModal();
+    input.focus();
+  });
+}
+
 // Optional in the page shell: older shells have no URL button.
-$('df0url')?.addEventListener('click', () => {
-  const url = window.prompt(diskUrlPrompt());
-  if (url && url.trim()) insertDiskFromUrl(url.trim());
+$('df0url')?.addEventListener('click', async () => {
+  const url = await askForUrl(diskUrlPrompt());
+  if (url) insertDiskFromUrl(url);
 });
 
 // Optional too, for self-hosted shells that serve ROMs alongside the page;
 // the same-origin rule in fitRomFromUrl applies.
-$('kickurl')?.addEventListener('click', () => {
-  const url = window.prompt('Kickstart ROM URL (on this site only):');
-  if (url && url.trim()) fitRomFromUrl(url.trim());
+$('kickurl')?.addEventListener('click', async () => {
+  const url = await askForUrl('Kickstart ROM URL (on this site only):');
+  if (url) fitRomFromUrl(url);
 });
 
 // --- bug reports -----------------------------------------------------------

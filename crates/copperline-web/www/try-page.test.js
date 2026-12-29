@@ -167,3 +167,75 @@ test('a disc that stops being readable leaves its replacement alone', async () =
   await second;
   assert.equal(drive.name, 'second.iso');
 });
+
+test('controls the page does not place go beside a related one, or where it asks', () => {
+  for (const home of [null, { children: [], appendChild(el) { this.children.push(el); } }]) {
+    const beside = { inserted: [], insertAdjacentElement(_, el) { this.inserted.push(el); } };
+    const context = createContext({ $: (id) => (id === 'extra-controls' ? home : null), beside });
+    runInContext(part('function insertControl', 'function ensureDf1Controls'), context);
+    runInContext("insertControl('warp', beside)", context);
+    assert.deepEqual(home?.children ?? beside.inserted, ['warp']);
+    assert.equal(beside.inserted.length, home ? 0 : 1);
+  }
+});
+
+test('the touch pad leaves the picture while the page has room for it', () => {
+  const surface = (height, { cd32 = false, fullscreen = false, keyboard = false } = {}) => {
+    const context = createContext({
+      $: () => (height === null ? null : { clientHeight: height }),
+      canvas: 'canvas',
+      joyMode: 'touch',
+      isFullscreen: () => fullscreen,
+      kbdOpen: keyboard,
+      hostKbdOpen: false,
+      cd32Running: () => cd32,
+    });
+    runInContext(part('const touchpad = ', 'function ensureTouchJoyUi'), context);
+    return runInContext("touchJoySurface() === canvas ? 'picture' : 'pad'", context);
+  };
+  assert.equal(surface(null), 'picture', 'no #touchpad in the page');
+  assert.equal(surface(0), 'picture', 'not laid out');
+  assert.equal(surface(200), 'pad');
+  assert.equal(surface(200, { cd32: true }), 'picture', 'too short for the CD32 buttons');
+  assert.equal(surface(300, { cd32: true }), 'pad');
+  assert.equal(surface(300, { fullscreen: true }), 'picture');
+  assert.equal(surface(300, { keyboard: true }), 'picture');
+});
+
+test('a link is asked for in the page, and dismissing it gives nothing', async () => {
+  assert.doesNotMatch(page, /\bprompt\(/);
+  const ask = async (value, returnValue) => {
+    const made = [];
+    const context = createContext({
+      document: {
+        createElement: (tag) => {
+          const el = {
+            tag,
+            style: {},
+            listeners: {},
+            addEventListener: (type, listener) => (el.listeners[type] = listener),
+            appendChild: () => {},
+            remove: () => (el.removed = true),
+            showModal: () => (el.shown = true),
+            focus: () => {},
+          };
+          made.push(el);
+          return el;
+        },
+        body: { appendChild: () => {} },
+      },
+    });
+    runInContext(part('function askForUrl', '// Optional in the page shell'), context);
+    const answer = runInContext("askForUrl('Disk image URL')", context);
+    const dialog = made.find((el) => el.tag === 'dialog');
+    assert.ok(dialog.shown);
+    made.find((el) => el.tag === 'input').value = value;
+    dialog.returnValue = returnValue;
+    dialog.listeners.close();
+    assert.ok(dialog.removed);
+    return answer;
+  };
+  assert.equal(await ask(' https://example.org/a.adf ', 'open'), 'https://example.org/a.adf');
+  assert.equal(await ask('  ', 'open'), null);
+  assert.equal(await ask('https://example.org/a.adf', ''), null);
+});
