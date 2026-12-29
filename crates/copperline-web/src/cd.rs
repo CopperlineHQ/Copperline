@@ -233,6 +233,22 @@ mod tests {
     }
 
     #[test]
+    fn a_disc_inserted_at_a_reset_replaces_one_still_in_the_tray() {
+        let first = Page::new("first.iso", vec![0; 64 * ISO_SECTOR]);
+        let second = Page::new("second.iso", vec![0; 64 * ISO_SECTOR]);
+        let mut web = cd32();
+        web.emu.step_frame().unwrap();
+        assert!(web.insert_cd_inner(&first.disc, "first.iso").unwrap());
+        web.reset().unwrap();
+        assert!(web.insert_cd_inner(&second.disc, "second.iso").unwrap());
+        assert_eq!(web.cd_name().as_deref(), Some("second.iso"));
+        while web.emulated_seconds() < 1.5 {
+            web.emu.step_frame().unwrap();
+        }
+        assert_eq!(web.cd_name().as_deref(), Some("second.iso"));
+    }
+
+    #[test]
     fn an_image_with_headers_is_inserted_once_they_have_been_fetched() {
         let cue = b"FILE \"game.bin\" BINARY\n  TRACK 01 MODE1/2048\n    INDEX 01 00:00:00\n";
         let mut page = Page::new("game.cue", cue.to_vec());

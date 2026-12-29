@@ -625,6 +625,10 @@ impl Akiko {
     /// is already running (runtime disc swap, not boot-time mount), the
     /// drive volunteers a media-status packet so the OS sees the change.
     pub fn insert_disc(&mut self, disc: CdImage) {
+        // The tray holds one disc, so one still settling from a delayed
+        // insert (which a reset does not stop) makes way for this one.
+        self.pending_disc = None;
+        self.insert_delay_cck = -1;
         self.toc = build_toc(&disc);
         self.disc = Some(disc);
         self.current_sector = -1;
@@ -2312,6 +2316,21 @@ mod tests {
         let tray = (0.01 * f64::from(crate::chipset::paula::PAULA_CLOCK_HZ)) as u32;
         akiko.tick(tray + 1, &mut chip, &mut ring);
         assert!(akiko.disc.is_some(), "the tray settled after the reset");
+    }
+
+    #[test]
+    fn mounting_a_disc_displaces_one_still_settling_in_the_tray() {
+        let mut chip = vec![0u8; 64 * 1024];
+        let mut ring = CdAudioRing::default();
+        let mut akiko = Akiko::new();
+        akiko.insert_disc_after(test_disc(), 0.01);
+        akiko.reset();
+        akiko.insert_disc(test_two_track_disc());
+        let mounted = akiko.toc.len();
+        let tray = (0.01 * f64::from(crate::chipset::paula::PAULA_CLOCK_HZ)) as u32;
+        akiko.tick(tray + 1, &mut chip, &mut ring);
+        assert_eq!(akiko.toc.len(), mounted, "the earlier disc never lands");
+        assert!(akiko.pending_disc.is_none());
     }
 
     #[test]

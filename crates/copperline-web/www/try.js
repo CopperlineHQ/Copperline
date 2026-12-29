@@ -1053,13 +1053,14 @@ async function boot(request = null) {
     let discProblem = '';
     let disc = null;
     while (model === 'CD32' && cdDisc && cdDisc !== disc) {
-      disc = cdDisc; // another can be picked while this one opens
+      disc = cdDisc; // another can be picked, or this one ejected, meanwhile
       try {
         const { cd, main } = disc;
         await disc.open(() => machine.insert_cd(cd, main));
       } catch (e) {
+        if (cdDisc !== disc) continue;
         discProblem = ` - CD not inserted: ${cdError(e)}`;
-        if (cdDisc === disc) forgetDisc();
+        forgetDisc();
       }
     }
     if (generation !== machineGeneration) {
@@ -1158,7 +1159,7 @@ async function boot(request = null) {
     // the boot overlay with nothing behind it to receive the keys.
     if (HAS_KEY_RAW && storedPref(KB_OPEN_STORAGE_KEY) === 'on') openKeyboard();
     syncNetplayControls();
-    requestAnimationFrame(tick);
+    scheduleTick();
     return true;
   } catch (e) {
     freshMachine?.free();
@@ -1424,6 +1425,16 @@ function stepMachine(nowMs, deferRender) {
   return true;
 }
 
+// A boot, a resume and the loop itself all ask for the next tick, and a
+// machine can be replaced while the last one's loop still runs. One request
+// at a time keeps that to one loop: under Warp Speed each would step the
+// machine for its own share of the frame.
+let tickRequest = 0;
+function scheduleTick() {
+  cancelAnimationFrame(tickRequest);
+  tickRequest = requestAnimationFrame(tick);
+}
+
 function tick(nowMs) {
   if (!running) return;
   if (paused) return; // resumePause() restarts the loop
@@ -1450,7 +1461,7 @@ function tick(nowMs) {
     presentDirty = false;
   }
   updateStatusLeds();
-  requestAnimationFrame(tick);
+  scheduleTick();
 }
 
 // A hidden tab gets no animation frames, so by default the machine sleeps
@@ -2612,6 +2623,15 @@ function forgetDisc() {
   cdDisc = null;
 }
 
+// The disc on its way into a running CD32: parts of it are read before it
+// can go in.
+let cdOpening = null;
+
+function cancelCdOpen() {
+  cdOpening?.close();
+  cdOpening = null;
+}
+
 function ejectCd() {
   requireLocalPage();
   if (emu?.cd_name?.() !== undefined) emu.eject_cd();
@@ -2621,29 +2641,38 @@ function ejectCd() {
 
 // Take the picked or dropped files of one disc: into the drive of a running
 // CD32, or kept for the next one to boot. Before anything has booted, a CD
-// is reason enough to choose the CD32.
-let cdInsertion = 0;
+// is reason enough to choose the CD32. Returns false when another pick or
+// Eject cancelled this one, which has then been reported.
 async function insertCd(files) {
   requireLocalPage();
   if (!HAS_CD) throw new Error('this build of the page has no CD drive');
-  const insertion = ++cdInsertion;
   const disc = new CdFiles(WebCd, files, (e) => {
     if (disc !== cdDisc || !discInDrive()) return; // open() reports it
     ejectCd();
     setLoadStatus(`CD ejected: ${disc.main} can no longer be read (${e.message ?? e})`);
   });
+  cancelCdOpen();
   if (cd32Running()) {
     const machine = emu;
+    cdOpening = disc;
     setLoadStatus(`CD: opening ${disc.main}...`);
-    await disc.open(() => {
-      if (machine !== emu || insertion !== cdInsertion) throw new Error('another disc or machine took over');
-      return machine.insert_cd(disc.cd, disc.main);
-    });
+    try {
+      await disc.open(() => {
+        if (disc !== cdOpening) throw new Error('cancelled');
+        if (machine !== emu) throw new Error('the machine was replaced');
+        return machine.insert_cd(disc.cd, disc.main);
+      });
+    } catch (e) {
+      if (disc !== cdOpening) return false;
+      cancelCdOpen();
+      throw e;
+    }
+    cdOpening = null;
     forgetDisc();
     cdDisc = disc;
     updateStatusDisks();
     setLoadStatus(`CD: ${disc.main}`);
-    return;
+    return true;
   }
   forgetDisc();
   cdDisc = disc;
@@ -2653,6 +2682,7 @@ async function insertCd(files) {
   } else {
     setLoadStatus(`CD: ${disc.main} - choose the CD32 machine to use it`);
   }
+  return true;
 }
 
 function cdError(e) {
@@ -2674,9 +2704,10 @@ $('cd')?.addEventListener('change', async (e) => {
 });
 
 $('ejectcd')?.addEventListener('click', () => {
-  if (!cdDisc && emu?.cd_name?.() === undefined) return;
+  if (!cdDisc && !cdOpening && emu?.cd_name?.() === undefined) return;
   try {
     ejectCd();
+    cancelCdOpen();
     setLoadStatus('CD ejected');
   } catch (err) {
     setLoadStatus(`${err.message ?? err}`);
@@ -4301,7 +4332,7 @@ function setPaused(next) {
     // A queue report can beat the first animation frame; the pre-pause
     // lastRafMs must not read as starvation.
     lastRafMs = performance.now();
-    requestAnimationFrame(tick);
+    scheduleTick();
   }
 }
 
@@ -8072,8 +8103,8 @@ async function handleDroppedFiles(files, zone = 'insert') {
   // not held to the size of a floppy image.
   if (list.some((f) => isDiscFile(f.name))) {
     try {
-      await insertCd(list);
-      if (zone === 'reset' && emu && discInDrive()) {
+      const inserted = await insertCd(list);
+      if (inserted && zone === 'reset' && emu && discInDrive()) {
         emu.reset();
         setLoadStatus(`Reset with CD: ${cdDisc.main}`);
       }
