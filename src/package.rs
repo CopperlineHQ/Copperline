@@ -401,6 +401,45 @@ fn open_zip(
     Ok(zip)
 }
 
+/// Every file and directory of a package held in memory, a directory with
+/// no data. Which kind of archive it is comes from the contents: a page is
+/// given files by name only, and a name proves nothing.
+pub fn read_entries(archive: Vec<u8>, limits: Limits) -> Result<Vec<(PathBuf, Option<Vec<u8>>)>> {
+    if !archive.starts_with(b"PK") {
+        return lha::read_entries_from_bytes(archive, limits);
+    }
+    let mut zip =
+        zip::ZipArchive::new(std::io::Cursor::new(archive)).context("reading ZIP archive")?;
+    limits.check_entries(zip.len())?;
+    let mut budget = Budget::new(limits);
+    let mut entries = Vec::new();
+    for i in 0..zip.len() {
+        let mut file = zip.by_index(i).context("reading a member of the ZIP")?;
+        let Some(member) = zip_member_path(&file) else {
+            log::warn!(
+                "whdload: the ZIP has a member named {:?}, which is not a relative path; skipped",
+                zip_raw_name(&file)
+            );
+            continue;
+        };
+        if is_rubbish(&member) {
+            continue;
+        }
+        let data = if file.is_dir() {
+            None
+        } else {
+            let size = file.size();
+            Some(
+                budget
+                    .read(&mut file, size)
+                    .with_context(|| format!("decompressing {}", member.display()))?,
+            )
+        };
+        entries.push((member, data));
+    }
+    Ok(entries)
+}
+
 /// A member name as a relative path, or `None` if it tries to leave the
 /// archive.
 ///

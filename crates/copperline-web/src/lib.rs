@@ -31,6 +31,7 @@ use wasm_bindgen::prelude::*;
 
 mod cd;
 mod netplay;
+mod whdload;
 
 #[wasm_bindgen(start)]
 pub fn start() {
@@ -221,6 +222,7 @@ pub struct WebEmu {
     // this local preference when draining its host audio buffer instead.
     netplay_volume: u8,
     netplay_eligible: bool,
+    whdload_has_rom: bool,
     netplay_swap: Option<netplay::DiskSwap>,
     /// A spectator's confirmed-only timeline, exclusive with `netplay`.
     spectator: Option<copperline::netplay::Spectator>,
@@ -356,7 +358,18 @@ impl WebEmu {
         video: Option<String>,
         floppy_drives: Option<f64>,
     ) -> Result<WebEmu, JsValue> {
-        let mut cfg = match model.as_deref().map(str::trim) {
+        Self::build(Self::configuration(model.as_deref(), video, floppy_drives)?)
+    }
+}
+
+impl WebEmu {
+    /// What the constructor's arguments describe.
+    fn configuration(
+        model: Option<&str>,
+        video: Option<String>,
+        floppy_drives: Option<f64>,
+    ) -> Result<Config, JsValue> {
+        let mut cfg = match model.map(str::trim) {
             None | Some("") => Config::default(),
             Some(name) => machine_profile_defaults(parse_machine_model(name).map_err(js_err)?),
         };
@@ -373,6 +386,10 @@ impl WebEmu {
             let count = count as usize;
             cfg.floppy_connected = std::array::from_fn(|drive| drive < count);
         }
+        Ok(cfg)
+    }
+
+    fn build(cfg: Config) -> Result<WebEmu, JsValue> {
         let audio = Rc::new(RefCell::new(Vec::new()));
         let sink = WebAudioSink { buf: audio.clone() };
         // rom_optional: the default rom_path names the bundled AROS file,
@@ -389,6 +406,7 @@ impl WebEmu {
             netplay_input: Default::default(),
             netplay_volume: 100,
             netplay_eligible: true,
+            whdload_has_rom: false,
             netplay_swap: None,
             spectator: None,
             spectate_catchup: false,
@@ -433,7 +451,10 @@ impl WebEmu {
             last_run_render_ms: 0.0,
         })
     }
+}
 
+#[wasm_bindgen]
+impl WebEmu {
     /// Identify this build for bug reports: the tag or branch and commit the
     /// wasm was compiled from. GitHub Actions exports GITHUB_REF_NAME and
     /// GITHUB_SHA to every step, so the publish workflow bakes them in for

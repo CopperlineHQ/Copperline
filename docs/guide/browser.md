@@ -73,9 +73,14 @@ Choose **CD32** under **Settings -> Model**, or insert a disc before anything ha
 page chooses it for you.
 
 - **Open CD image** in the CD drive's menu takes a `.cue` with the files it lists, or a
-  `.chd`, `.nrg` or `.iso` (a `.sub` file can come along). Select all the files of the disc together, or drop
-  them on the page together. **Eject** empties the drive. Cue sheets with MP3 tracks
-  are not supported in the browser.
+  `.chd`, `.nrg` or `.iso` (a `.sub` file can come along). The tracks of a cue sheet can be
+  BIN, ISO, WAV or MP3 files. Select all the files of the disc together, or drop
+  them on the page together. **Eject** empties the drive.
+- **A disc of many files** is easier to keep as one ZIP, which the page opens like the
+  files in it. The browser unpacks a compressed file in one go when the drive first gets to
+  it, which can hold the machine up for a moment and takes as much temporary storage as
+  the file. A ZIP made without compression (`zip -0`) has neither cost, and little is lost:
+  CD audio hardly compresses, and MP3 not at all.
 - **The disc is not copied into memory or browser storage.** The page reads the parts the
   drive gets to from the files on your disk and keeps at most 16 MiB of them. If a read
   is late, the machine waits for it rather than the game seeing a read error. Leave the
@@ -94,6 +99,33 @@ page chooses it for you.
   what the browser keeps only once the game writes to it.
 
 The CD32 has no floppy drives, and netplay is not available on it.
+
+(browser-whdload)=
+### WHDLoad games
+
+**WHDLoad game** in **Settings -> More settings** starts a game from its
+[WHDLoad package](whdload.md), an `.lha` or `.zip` file. You can also drop the package on the
+page. The page builds an A1200 with 8 MiB of fast RAM around the game, so choosing one
+restarts a running machine. **Remove WHDLoad game** takes it out again.
+
+- **Kickstart ROMs:** Many games need a second Kickstart, mostly 1.3, whatever the A1200
+  itself runs on. The page names the one that is missing; choose or drop that file and the
+  game starts. Encrypted ROMs need their `rom.key` chosen together with them. The browser
+  remembers these ROMs for other games, and **All saves** in the **Saves** menu lists and
+  forgets them.
+- **Boot ROM:** The A1200 uses its own Kickstart 3.1 (40.068) if it is among the ROMs you
+  have given the page, else the Kickstart you chose if it is 2.04 or later, else AROS. Some
+  games run on AROS, but the real Kickstart is more compatible.
+- **Saved games:** What a game writes to its disk, such as high scores, is kept in the
+  browser and is there when you open the same package again. The game pauses for about three
+  seconds each time it saves. **All saves** lists what is kept and deletes it. If you
+  replace the package with a different version, that version starts with no saves.
+- **Save states** contain the whole game, so they load without the package. Loading one
+  brings back the saves of that moment, but they replace what the browser keeps only once
+  the game writes to its disk.
+
+Everything stays in your browser. A package can hold up to 128 MiB unpacked, and netplay is
+not available with one.
 
 ### URL query parameters
 
@@ -182,10 +214,17 @@ The browser implementation consists of the following components:
   HTML5 `<canvas>` via `putImageData` or WebGL2 textures with custom CRT fragment shaders.
 - **Audio pipeline:** Stereo 44.1 kHz float samples are transferred directly to an
   `AudioWorklet` processor for low-latency playback.
-- **CD images:** `www/cd-files.js` reads slices of the files the visitor picked, and
+- **CD images:** `www/cd-files.js` reads slices of the files the visitor picked (or, through
+  `www/zip-files.js`, of the files in a ZIP), and
   `WebCd` hands them to the core's block cache (`copperline::cdrom::media`). The core
   asks for blocks ahead of the drive and steps no frame that could reach a missing one;
   see [Paged disc images](../internals/peripherals.md#paged-disc-images).
+- **WHDLoad games:** `WebWhdGame` unpacks a package in memory, and `WebEmu.with_whdload`
+  builds the A1200 with the game on its IDE port; see
+  [WHDLoad from memory](../internals/peripherals.md#whdload-from-memory). `www/whdload-files.js`
+  sorts picked and dropped files into games, ROMs and discs. The page fetches
+  `whdboot/WHDLoad_usr.lha` and `whdboot/skick346.lha` from beside itself the first time a
+  game is opened.
 - **Netplay:** The Rust core owns the shared rollback timeline and bounded packet
   queues. `www/netplay.js` builds the netplay panel and the `RtcLink` peer
   connection on top of `www/netplay-rtc.js` (WebRTC and manual codes) and
@@ -354,6 +393,8 @@ Other methods cover the rest of the page:
   `hdd_led()`, `cd_led()` and `caps_lock_led()`.
 - CD32: `cd_name()`, `cd_ready()`, `cd32_nvram()` and `load_cd32_nvram(bytes)` (the save
   memory, 1 KiB; load it before the first `run`).
+- WHDLoad: `whdload_id()`, `whdload_has_rom()`, `whdload_saves()` and
+  `load_whdload_saves(bytes)`; see [WHDLoad games](#embedding-whdload).
 - Serial port: `serial_send(bytes)`, `serial_take()`, `serial_input_backlog()`,
   `serial_dtr()` and `serial_set_carrier(connected)`.
 
@@ -391,6 +432,33 @@ calls step no frames, so a slow read pauses the guest and never fails its comman
 range cannot be read, call `eject_cd()`; otherwise the machine waits forever.
 `load_state_with_cd` works like `insert_cd` for a state saved with that disc in the
 drive. `www/cd-files.js` wraps all of this for picked files.
+
+(embedding-whdload)=
+### WHDLoad games
+
+Open the package with `WebWhdGame`, give it WHDLoad's own archives and any Kickstart
+images, and build the machine with `with_whdload` instead of `new WebEmu`:
+
+```js
+import { WebWhdGame } from './pkg/copperline_web.js';
+
+const game = new WebWhdGame(packageBytes); // an .lha or .zip; throws if it holds no slave
+game.set_support(whdloadUsrLhaBytes, skick346LhaBytes);
+game.add_kickstart('kick13.rom', kickstart13Bytes); // a third argument is a rom.key
+if (game.missing_kickstart()) throw new Error(`needs ${game.missing_kickstart()}`);
+
+const emu = WebEmu.with_whdload(game, 'PAL', 2);
+if (!emu.whdload_has_rom()) emu.load_rom(romBytes, extRomBytes);
+if (saves) emu.load_whdload_saves(saves); // before the first run
+```
+
+`tools/fetch-whdload.sh` fetches the two archives. `whdload_has_rom()` is true when the
+A1200's own Kickstart 3.1 was among the images and is fitted already. `whdload_saves()`
+returns what the game has written to its disk so far; keep it under `whdload_id()`, which
+stays the same for the same package contents. Call it every second or so and store a result
+once you have seen it twice in a row, so that you do not keep a half-written file. The
+other methods are `id()` and `title()` of `WebWhdGame` and its static
+`is_kickstart(bytes, key)`.
 
 ### Embedding netplay
 
@@ -479,6 +547,9 @@ When using the bundled `try.js` harness, standard UI elements can be connected b
 - `#warp`: button that toggles warp speed, with `#warp-speed` (`<select>`, option values
   `2`, `4`, `8`, `16`, or `0` for no limit) and `#warp-yield` (checkbox).
 - `#cd`: `<input type="file" multiple>` for a CD image's files, with the button `#ejectcd`.
+- `#whdload`: `<input type="file" multiple>` for a WHDLoad package and Kickstart ROMs, with
+  the button `#ejectwhdload`. It needs `whdboot/WHDLoad_usr.lha` and `whdboot/skick346.lha`
+  beside the page.
 - `#monitor`: `<select>` for CRT or TV shader and bezel style.
 - `#overscan`: `<select>` for TV, Smart or Full overscan framing.
 - `#scaling`: `<select>` for smooth vs. integer scaling (`smooth` / `integer`).
@@ -493,8 +564,8 @@ When using the bundled `try.js` harness, standard UI elements can be connected b
   otherwise, in fullscreen, and while a keyboard is open.
 - `#extra-controls`: optional element for controls the page does not have.
 
-The glue builds most controls itself when the page does not have them, the warp and CD
-ones included. They go into `#extra-controls`, or beside a related control without it.
+The glue builds most controls itself when the page does not have them, the warp, CD and
+WHDLoad ones included. They go into `#extra-controls`, or beside a related control without it.
 
 (browser-page-config)=
 ### Page configuration file (`copperline.json`)

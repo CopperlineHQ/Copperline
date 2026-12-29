@@ -3,6 +3,8 @@
 //! Session disks share immutable sectors; rollback records only writes.
 //! The base identifier resolves only within this process. These references
 //! require the matching base to be loaded first; they do not transfer media.
+//! The exception is a disk marked [`SessionImage::carry_base`], whose states
+//! hold the base as well and so load anywhere.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -22,13 +24,17 @@ pub(super) struct SessionImage {
     id: [u8; 32],
     writes: BTreeMap<u64, Vec<u8>>,
     read_only: bool,
+    /// Whether serializing the disk includes `base`.
+    carries_base: bool,
 }
 
 #[derive(Serialize, Deserialize)]
-struct State<W = BTreeMap<u64, Vec<u8>>> {
+struct State<W = BTreeMap<u64, Vec<u8>>, B = Vec<u8>> {
     id: [u8; 32],
     writes: W,
     read_only: bool,
+    #[serde(default)]
+    base: Option<B>,
 }
 
 impl Serialize for SessionImage {
@@ -37,6 +43,7 @@ impl Serialize for SessionImage {
             id: self.id,
             writes: &self.writes,
             read_only: self.read_only,
+            base: self.carries_base.then_some(self.base.as_slice()),
         }
         .serialize(serializer)
     }
@@ -45,14 +52,25 @@ impl Serialize for SessionImage {
 impl<'de> Deserialize<'de> for SessionImage {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let state: State = State::deserialize(deserializer)?;
-        let base = bases()
-            .lock()
-            .unwrap()
-            .get(&state.id)
-            .and_then(Weak::upgrade)
-            .ok_or_else(|| {
-                serde::de::Error::custom("netplay disk is no longer available in this process")
-            })?;
+        let carries_base = state.base.is_some();
+        let base = match state.base {
+            Some(bytes) => {
+                if bytes.len() % super::SECTOR_SIZE != 0
+                    || crate::netplay::digest(&bytes) != state.id
+                {
+                    return Err(serde::de::Error::custom("damaged session disk"));
+                }
+                share_base(state.id, bytes)
+            }
+            None => bases()
+                .lock()
+                .unwrap()
+                .get(&state.id)
+                .and_then(Weak::upgrade)
+                .ok_or_else(|| {
+                    serde::de::Error::custom("netplay disk is no longer available in this process")
+                })?,
+        };
         if state.writes.iter().any(|(&sector, bytes)| {
             sector >= (base.len() / super::SECTOR_SIZE) as u64 || bytes.len() != super::SECTOR_SIZE
         }) {
@@ -63,14 +81,33 @@ impl<'de> Deserialize<'de> for SessionImage {
             id: state.id,
             writes: state.writes,
             read_only: state.read_only,
+            carries_base,
         })
     }
+}
+
+/// The one copy of a base every disk with the same contents uses.
+fn share_base(id: [u8; 32], bytes: Vec<u8>) -> Arc<Vec<u8>> {
+    let mut bases = bases().lock().unwrap();
+    bases.retain(|_, base| base.strong_count() != 0);
+    let base = bases
+        .get(&id)
+        .and_then(Weak::upgrade)
+        .unwrap_or_else(|| Arc::new(bytes));
+    bases.insert(id, Arc::downgrade(&base));
+    base
 }
 
 impl SessionImage {
     pub(super) fn overlay(&self) -> anyhow::Result<Vec<u8>> {
         let mut bytes = b"CLSECT01".to_vec();
-        crate::savestate::chunk::encode(self, &mut bytes)?;
+        let writes = State::<_, &[u8]> {
+            id: self.id,
+            writes: &self.writes,
+            read_only: self.read_only,
+            base: None,
+        };
+        crate::savestate::chunk::encode(&writes, &mut bytes)?;
         Ok(bytes)
     }
     pub(super) fn restore_overlay(&mut self, bytes: &[u8]) -> anyhow::Result<()> {
@@ -83,8 +120,18 @@ impl SessionImage {
             restored.id == self.id && restored.read_only == self.read_only,
             "session overlay belongs to another disk"
         );
-        *self = restored;
+        self.writes = restored.writes;
         Ok(())
+    }
+
+    /// SHA-256 of the disk as it was before anything was written to it.
+    pub(super) fn id(&self) -> [u8; 32] {
+        self.id
+    }
+    /// Put the whole disk in save states, not only what was written to it.
+    /// For a host that cannot be counted on to have the disk again.
+    pub(super) fn carry_base(&mut self) {
+        self.carries_base = true;
     }
 
     pub(super) fn read_only(&self) -> bool {
@@ -95,18 +142,12 @@ impl SessionImage {
     }
     pub(super) fn new(bytes: Vec<u8>, read_only: bool) -> Self {
         let id = crate::netplay::digest(&bytes);
-        let mut bases = bases().lock().unwrap();
-        bases.retain(|_, base| base.strong_count() != 0);
-        let base = bases
-            .get(&id)
-            .and_then(Weak::upgrade)
-            .unwrap_or_else(|| Arc::new(bytes));
-        bases.insert(id, Arc::downgrade(&base));
         Self {
-            base,
+            base: share_base(id, bytes),
             id,
             writes: BTreeMap::new(),
             read_only,
+            carries_base: false,
         }
     }
 
@@ -184,6 +225,40 @@ mod tests {
         assert_eq!(data, [8; 512]);
         disk.write(3, &[0; 512]).unwrap();
         assert!(disk.writes.is_empty());
+    }
+
+    #[test]
+    fn a_disk_that_carries_its_base_restores_without_it() {
+        let encode = |disk: &SessionImage| {
+            let mut bytes = Vec::new();
+            crate::savestate::chunk::encode(disk, &mut bytes).unwrap();
+            bytes
+        };
+        // Contents of its own: the registry of bases is process-wide.
+        let mut disk = SessionImage::new([0xC4; 512].repeat(4), false);
+        disk.write(1, &[7; 512]).unwrap();
+        let without = encode(&disk);
+        disk.carry_base();
+        let with = encode(&disk);
+        let overlay = disk.overlay().unwrap();
+        assert!(overlay.len() < 1024, "an overlay is only the writes");
+        drop(disk);
+
+        let gone = crate::savestate::chunk::decode::<SessionImage>(&without);
+        assert!(gone.is_err());
+        let restored: SessionImage = crate::savestate::chunk::decode(&with).unwrap();
+        let mut sector = [0; 512];
+        restored.read(1, &mut sector).unwrap();
+        assert_eq!(sector, [7; 512]);
+        restored.read(2, &mut sector).unwrap();
+        assert_eq!(sector, [0xC4; 512]);
+        // It goes on carrying it: a state of the restored machine is whole.
+        assert_eq!(encode(&restored), with);
+
+        let mut damaged = with.clone();
+        let at = damaged.iter().rposition(|&b| b == 0xC4).unwrap();
+        damaged[at] ^= 1;
+        assert!(crate::savestate::chunk::decode::<SessionImage>(&damaged).is_err());
     }
 
     #[test]

@@ -143,6 +143,41 @@ pub fn read_archive_with_limits(archive: &Path, limits: Limits) -> Result<Vec<Ar
     Ok(entries)
 }
 
+/// Every file and directory of an archive held in memory, a directory with
+/// no data.
+pub fn read_entries_from_bytes(
+    archive: Vec<u8>,
+    limits: Limits,
+) -> Result<Vec<(PathBuf, Option<Vec<u8>>)>> {
+    let mut entries = Vec::new();
+    for_each_entry(
+        open_bytes(archive)?,
+        limits,
+        |path, is_dir, reader, budget| {
+            let data = match is_dir {
+                true => None,
+                false => Some(read_entry(reader, &path, budget)?),
+            };
+            entries.push((path, data));
+            Ok(())
+        },
+    )
+    .context("reading LHA archive")?;
+    Ok(entries)
+}
+
+/// [`read_first`] for an archive held in memory.
+pub fn read_first_from_bytes(
+    archive: Vec<u8>,
+    want: impl Fn(&Path) -> bool,
+) -> Result<Option<ArchiveEntry>> {
+    first_entry(open_bytes(archive)?, want, Limits::default())
+}
+
+fn open_bytes(archive: Vec<u8>) -> Result<delharc::LhaDecodeReader<std::io::Cursor<Vec<u8>>>> {
+    delharc::LhaDecodeReader::new(std::io::Cursor::new(archive)).context("opening LHA archive")
+}
+
 /// Read the first matching file, skipping unrelated compressed payloads.
 pub fn read_first(archive: &Path, want: impl Fn(&Path) -> bool) -> Result<Option<ArchiveEntry>> {
     read_first_with_limits(archive, want, Limits::default())
@@ -155,8 +190,16 @@ pub fn read_first_with_limits(
     want: impl Fn(&Path) -> bool,
     limits: Limits,
 ) -> Result<Option<ArchiveEntry>> {
-    let mut reader = delharc::parse_file(archive)
+    let reader = delharc::parse_file(archive)
         .with_context(|| format!("opening LHA archive {}", archive.display()))?;
+    first_entry(reader, want, limits)
+}
+
+fn first_entry<R: Read + Send + Sync + 'static>(
+    mut reader: delharc::LhaDecodeReader<R>,
+    want: impl Fn(&Path) -> bool,
+    limits: Limits,
+) -> Result<Option<ArchiveEntry>> {
     let mut budget = Budget::new(limits);
     loop {
         budget.entry()?;
@@ -202,6 +245,11 @@ fn fold_components(path: &Path) -> Vec<String> {
         .collect()
 }
 
+/// Whether an archive's `path` is `member`, as [`read_member`] matches them.
+pub fn same_member(path: &Path, member: &Path) -> bool {
+    fold_components(path) == fold_components(member)
+}
+
 /// Extract a single member, matched against `member` case-insensitively the
 /// way AmigaDOS names are matched (archives are inconsistent about case),
 /// and component-wise so the host's path separator does not matter.
@@ -211,8 +259,7 @@ pub fn read_member(archive: &Path, member: &Path) -> Result<Vec<u8>> {
 
 /// [`read_member`] with an explicit budget, decoding only the requested file.
 pub fn read_member_with_limits(archive: &Path, member: &Path, limits: Limits) -> Result<Vec<u8>> {
-    let want = fold_components(member);
-    if let Some(entry) = read_first_with_limits(archive, |p| fold_components(p) == want, limits)? {
+    if let Some(entry) = read_first_with_limits(archive, |p| same_member(p, member), limits)? {
         return Ok(entry.data);
     }
     bail!(

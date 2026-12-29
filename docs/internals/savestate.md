@@ -232,6 +232,9 @@ files during deserialization. Missing or moved images cause a load-time error:
   sectors and a digest of its base image in `session`. The base itself is
   not in the state and must already be loaded in the same process, so such
   a state restores only there.
+  A disk that carries its base, as those of a WHDLoad game in the browser
+  do, has the image in `session.base` too. Its state restores anywhere, and
+  a base that does not match the digest fails the load.
 - `CdImageState::Bin { sources, tracks, extents, total_sectors, fault,
   subcode }` stores the source descriptions and optional `.sub` subcode path
   needed to reopen BIN/WAVE/MP3, ISO, and NRG data, plus any installed

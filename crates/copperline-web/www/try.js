@@ -9,7 +9,7 @@
 // worklet. Netplay uses room signaling and transfers setup media to its peer.
 
 import init, * as bundle from './pkg/copperline_web.js';
-import { CdFiles, isDiscFile, missingDiscFile } from './cd-files.js';
+import { CdFiles, discFiles, missingDiscFile } from './cd-files.js';
 import {
   cancelRenderStrideTransition as cancelRenderStrideTransitionState,
   newRenderStrideState,
@@ -41,11 +41,20 @@ import {
 } from './warp.js';
 import { mountNetplayPanel } from './netplay.js';
 import { sortRomImages } from './rom-images.js';
+import {
+  areRoms,
+  describeKickstart,
+  dropKind,
+  kickstartVersion,
+  sameBytes,
+  sortWhdloadFiles,
+} from './whdload-files.js';
+import { isZipFile } from './zip-files.js';
 
 // By name rather than imported one by one: a browser can hold an older
 // bundle for a while, and importing a class it does not have yet would stop
 // the whole page.
-const { WebEmu, WebCd } = bundle;
+const { WebEmu, WebCd, WebWhdGame } = bundle;
 
 const $ = (id) => document.getElementById(id);
 let canvas = $('screen');
@@ -172,7 +181,7 @@ const NETPLAY_LOCKED_IDS = ['boot', 'machine', 'video', 'reset', 'pause', 'saves
   'df0', 'df1', 'df0url', 'df0list', 'eject', 'eject1', 'blank-df0', 'blank-df1',
   'download-df0', 'download-df1', 'writable-floppies', 'floppy-speed', 'floppy-sounds', 'mono-audio',
   'serial-connect', 'serial-url', 'serial-raw', 'warp', 'warp-speed', 'warp-yield',
-  'cd', 'ejectcd'];
+  'cd', 'ejectcd', 'whdload', 'ejectwhdload'];
 
 function syncNetplayControls() {
   for (const id of NETPLAY_LOCKED_IDS) {
@@ -353,11 +362,15 @@ const diskNames = Array(4).fill(null); // page's view, for reports and captions
 const lastDisks = Array(4).fill(null); // last uploaded { bytes, name, writable }
 // The disc (CdFiles) in the CD32's drive, or waiting for a CD32 to boot.
 let cdDisc = null;
+// The WHDLoad game (see its section) in the A1200, or waiting for one to boot.
+let whdGame = null; // { pkg, id, name }
 
 // The model the next boot builds, which is the running one too except after
 // a state from a machine the select does not offer.
 const cd32Selected = () => machineModel === 'CD32';
 const cd32Running = () => emu?.cd32_nvram?.() !== undefined;
+const whdSelected = () => !!whdGame && machineModel === WHDLOAD_MODEL;
+const whdRunning = () => emu?.whdload_id?.() !== undefined;
 
 // What a machine of `model` boots from: an ordinary Kickstart cannot start
 // a CD, so without its own pair the CD32 gets AROS, which has both parts.
@@ -390,7 +403,10 @@ function fitRoms(images) {
   requireLocalPage();
   const { main, ext } = sortRomImages(images);
   if (ext || cd32Selected()) fitCd32Roms(main, ext);
-  else fitRom(main.bytes, main.name);
+  else {
+    fitRom(main.bytes, main.name);
+    if (whdWaiting) startWhdGame(whdWaiting); // for this one, perhaps
+  }
 }
 
 // The pair may arrive one file at a time; a lone file replaces its half of
@@ -490,6 +506,9 @@ async function probeStoredRom() {
   try {
     const kick = await remembered(ROM_SLOT);
     const pair = await remembered(CD32_ROM_SLOT);
+    const forGames = await withDb(ROM_STORE, 'readonly', (store) => store.get(WHDLOAD_ROM_SLOT));
+    if (forGames?.files && !whdRoms.files.length) whdRoms = forGames;
+    noteWhdRoms();
     if (pair?.ext) cd32Rom ??= pair;
     if (kick && !romChosenExplicitly && (!bootRom || bootRom.label === 'AROS')) bootRom = kick;
   } catch {
@@ -510,6 +529,12 @@ async function forgetStoredRom(slot) {
     return;
   }
   storedRoms.delete(slot);
+  if (slot === WHDLOAD_ROM_SLOT) {
+    whdRoms = { files: [], key: null };
+    setLoadStatus('the Kickstarts for WHDLoad games are forgotten');
+    refreshStatesPanel();
+    return;
+  }
   // The next boot goes back to AROS; a running machine keeps the ROM that
   // is physically fitted, exactly like ejecting the box the chip came in.
   if (slot === CD32_ROM_SLOT) {
@@ -570,16 +595,19 @@ function insertDisk(bytes, name, drive = 0, writable = writableFloppyToggle.chec
 
 function queuedDiskDescription() {
   if (cd32Selected()) return cdDisc ? `CD: ${cdDisc.main}` : '';
-  return pendingDisks
-    .map((disk, drive) =>
+  return [
+    whdSelected() ? `WHDLoad: ${whdGame.name}` : null,
+    ...pendingDisks.map((disk, drive) =>
       disk ? `DF${drive}: ${disk.name}${disk.writable ? ' (writable)' : ''}` : null,
-    )
+    ),
+  ]
     .filter(Boolean)
     .join(', ');
 }
 
 function insertedDiskDescription(suffix = '') {
   return [
+    whdRunning() ? `WHDLoad: ${whdName()}` : null,
     ...diskNames.map((name, drive) => (name ? `DF${drive}: ${name}${suffix}` : null)),
     discInDrive() ? `CD: ${cdDisc.main}` : null,
   ]
@@ -589,6 +617,7 @@ function insertedDiskDescription(suffix = '') {
 
 function insertedDiskStatusDescription() {
   return [
+    whdRunning() ? `WHDLoad: ${whdName()}` : null,
     ...diskNames.map((name, drive) => {
       if (!name) return null;
       const writable = emu?.floppy_write_protected?.(drive) === false;
@@ -1050,15 +1079,20 @@ async function boot(request = null) {
     // video argument picks PAL/NTSC the same way; a bundle older than both
     // ignores the extra arguments.
     const model = snapshot?.model ?? machineModel;
-    const machine = new WebEmu(
-      model ?? undefined,
-      (snapshot?.video ?? videoStandard) ?? undefined,
-      // The CD32 keeps its profile's lack of a floppy drive.
-      model === 'CD32' ? undefined : PAGE_FLOPPY_DRIVES,
-    );
+    const video = (snapshot?.video ?? videoStandard) ?? undefined;
+    const game = !snapshot && whdSelected() ? whdGame : null;
+    if (game) fitWhdRoms(game.pkg); // with those chosen since the game was
+    const machine = game
+      ? WebEmu.with_whdload(game.pkg, video, PAGE_FLOPPY_DRIVES)
+      : new WebEmu(
+          model ?? undefined,
+          video,
+          // The CD32 keeps its profile's lack of a floppy drive.
+          model === 'CD32' ? undefined : PAGE_FLOPPY_DRIVES,
+        );
     freshMachine = machine;
-    const rom = snapshot?.rom ?? romForModel();
-    if (rom) machine.load_rom(rom.rom, rom.ext ?? undefined);
+    const rom = snapshot?.rom ?? (game ? whdMachineRom(machine) : romForModel());
+    if (rom?.rom) machine.load_rom(rom.rom, rom.ext ?? undefined);
 
     await buildAudioStack(false);
     // A disc that will not open costs the boot nothing but the disc.
@@ -1068,6 +1102,7 @@ async function boot(request = null) {
       disc = cdDisc; // another can be picked, or this one ejected, meanwhile
       try {
         const { cd, main } = disc;
+        setLoadStatus(`CD: opening ${main}...`);
         await disc.open(() => machine.insert_cd(cd, main));
       } catch (e) {
         if (cdDisc !== disc) continue;
@@ -1075,6 +1110,7 @@ async function boot(request = null) {
         forgetDisc();
       }
     }
+    const savesProblem = game ? await loadWhdSaves(machine) : '';
     if (generation !== machineGeneration) {
       freshMachine.free();
       freshMachine = null;
@@ -1127,6 +1163,7 @@ async function boot(request = null) {
     emu = machine;
     freshMachine = null;
     window.__emu = emu; // for debugging/automation
+    watchWhdSaves(!savesProblem);
     serialApplyCarrier(); // a socket opened before (or across) this boot
     lastFddTrack = null; // a new machine starts the track latch over
     // Nothing is held down in a machine that has just been built, so the
@@ -1146,7 +1183,8 @@ async function boot(request = null) {
         ? `booted ${rom.label}${model ? ` on the ${model}` : ''}`
         : 'machine built, waiting for the state') +
         (inserted ? ` - ${inserted}` : '') +
-        discProblem,
+        discProblem +
+        savesProblem,
     );
     overlay.style.display = 'none';
     showBugLink(false);
@@ -1433,6 +1471,7 @@ function stepMachine(nowMs, deferRender) {
     lastStatUpdate = nowMs;
     updateStatusDisks();
     keepCd32Nvram();
+    keepWhdSaves();
   }
   return true;
 }
@@ -1552,6 +1591,7 @@ document.addEventListener('visibilitychange', () => {
     releaseNetplayInput();
     liveInput.forget();
     keepCd32Nvram();
+    keepWhdSaves();
     // No stack, nothing to suspend. The show path takes no such guard:
     // recoverAudio must run for a running machine whose stack is gone
     // (a rebuild that failed mid-flight), or it could never come back.
@@ -2657,7 +2697,8 @@ function ensureCdControls() {
     const label = document.createElement('label');
     const df1Label = df1.closest('label');
     if (df1Label) label.className = df1Label.className;
-    label.title = 'CD32 disc: a .cue with the files it lists, or a .chd, .nrg or .iso';
+    label.title =
+      'CD32 disc: a .cue with the files it lists, a .zip of them, or a .chd, .nrg or .iso';
     label.appendChild(document.createTextNode('Insert CD\u2026 '));
     const input = document.createElement('input');
     input.id = 'cd';
@@ -2714,6 +2755,23 @@ function ejectCd() {
 async function insertCd(files) {
   requireLocalPage();
   if (!HAS_CD) throw new Error('this build of the page has no CD drive');
+  if (files.some(({ name }) => isZipFile(name))) {
+    // Only the list of what is in it: the contents are read as the drive
+    // asks for them, like those of any other file.
+    const reading = { close() {} };
+    cancelCdOpen();
+    cdOpening = reading;
+    try {
+      files = await discFiles(files);
+    } catch (e) {
+      if (reading !== cdOpening) return false;
+      cancelCdOpen();
+      throw e;
+    }
+    if (reading !== cdOpening) return false;
+    cancelCdOpen();
+    requireLocalPage();
+  }
   const disc = new CdFiles(WebCd, files, (e) => {
     if (disc !== cdDisc || !discInDrive()) return; // open() reports it
     ejectCd();
@@ -2812,6 +2870,272 @@ function keepCd32Nvram() {
   if (text === null || text === cd32Nvram) return;
   cd32Nvram = text;
   storePref(CD32_NVRAM_STORAGE_KEY, text);
+}
+
+// --- WHDLoad games ---------------------------------------------------------
+// A WHDLoad package is a game installed on a hard disk, in one .lha or .zip.
+// The core makes the disk (WebWhdGame) and an A1200 around it, and the game
+// starts when that machine does; so choosing one while a machine runs
+// replaces the machine. #whdload (file input) and #ejectwhdload (button) come
+// from the page shell or are inserted here.
+//
+// Many games want a second Kickstart to run on, mostly 1.3, whatever the
+// machine has in its socket. The same picker takes those, and they are
+// remembered like the one of the machine. WHDLoad itself comes from the
+// site, the first time a game is opened.
+
+const HAS_WHDLOAD = typeof WebWhdGame === 'function';
+const WHDLOAD_MODEL = 'A1200';
+const WHDLOAD_ROM_SLOT = 'whdload';
+
+function ensureWhdloadControls() {
+  const beside = $('cd') ?? $('df1');
+  if (beside && !$('whdload')) {
+    const label = document.createElement('label');
+    const besideLabel = beside.closest('label');
+    if (besideLabel) label.className = besideLabel.className;
+    label.title =
+      'A WHDLoad game (.lha or .zip), and any Kickstart ROMs it needs: they can be chosen together';
+    label.appendChild(document.createTextNode('WHDLoad game\u2026 '));
+    const input = document.createElement('input');
+    input.id = 'whdload';
+    input.type = 'file';
+    input.multiple = true;
+    input.hidden = true;
+    label.appendChild(input);
+    insertControl(label, besideLabel ?? beside);
+  }
+  const eject = $('ejectcd') ?? $('eject1');
+  if (eject && !$('ejectwhdload')) {
+    const button = document.createElement('button');
+    button.id = 'ejectwhdload';
+    button.className = eject.className;
+    button.textContent = 'Remove WHDLoad game';
+    insertControl(button, eject);
+  }
+  if (!HAS_WHDLOAD) {
+    for (const el of [$('whdload')?.closest('label') ?? $('whdload'), $('ejectwhdload')]) {
+      if (el) el.style.display = 'none';
+    }
+  }
+}
+ensureWhdloadControls();
+
+let whdWaiting = null; // a game that is short of a Kickstart
+let whdPicks = 0; // the last pick wins, however long each takes to read
+let whdRoms = { files: [], key: null }; // [{ bytes, name }], and rom.key's bytes
+let whdSupport = null; // promise of [WHDLoad_usr.lha, skick346.lha]
+
+// What to call the running game. A save state can bring one back that was
+// never opened in this visit.
+const whdNames = new Map(); // id -> name
+const whdName = () => whdNames.get(emu?.whdload_id?.()) ?? 'game';
+
+function fetchWhdSupport() {
+  whdSupport ??= Promise.all([
+    fetchBytes('./whdboot/WHDLoad_usr.lha', 'WHDLoad'),
+    fetchBytes('./whdboot/skick346.lha', 'SKick'),
+  ]).catch((e) => {
+    whdSupport = null; // the next game tries again
+    throw new Error(`this site did not supply what games need to start (${e.message ?? e})`);
+  });
+  return whdSupport;
+}
+
+// The ROM for the machine under a game: its own Kickstart 3.1 when the
+// core found that among the images, else the chosen one if WHDLoad can run
+// on it (it needs 2.04), else AROS.
+function whdMachineRom(machine) {
+  if (machine.whdload_has_rom()) return { label: 'Kickstart 3.1' }; // fitted already
+  return bootRom && kickstartVersion(bootRom.rom) >= 37 ? bootRom : (arosRom ?? bootRom);
+}
+
+function dropWhdGame(game) {
+  if (game && game !== whdGame && game !== whdWaiting) game.pkg.free();
+}
+
+// Give a game every Kickstart there is. The core takes each image once.
+function fitWhdRoms(pkg) {
+  for (const { name, bytes } of whdRoms.files) {
+    pkg.add_kickstart(name, bytes, whdRoms.key ?? undefined);
+  }
+  if (bootRom && bootRom !== arosRom) pkg.add_kickstart(bootRom.label, bootRom.rom);
+}
+
+// Fit a game: into a new machine at once if one is running, or for the boot
+// button. A game that lacks a Kickstart waits for it instead.
+function startWhdGame(game) {
+  const { pkg, name } = game;
+  fitWhdRoms(pkg);
+  const missing = pkg.missing_kickstart();
+  const [oldGame, oldWaiting] = [whdGame, whdWaiting];
+  if (missing) {
+    whdWaiting = game;
+    if (oldWaiting !== game) dropWhdGame(oldWaiting);
+    setLoadStatus(
+      `WHDLoad: ${name} needs ${describeKickstart(missing)} - choose that ROM with the ` +
+        'WHDLoad button too; it is remembered',
+    );
+    return;
+  }
+  whdWaiting = null;
+  whdGame = game;
+  dropWhdGame(oldGame);
+  if (oldWaiting !== game) dropWhdGame(oldWaiting);
+  chooseMachine(matchModelOption(WHDLOAD_MODEL) ?? WHDLOAD_MODEL);
+  if (emu && running) {
+    keepUploadedDisksForRebuild();
+    boot();
+  } else {
+    setLoadStatus(`WHDLoad: ${name} (starts when the A1200 boots)`);
+  }
+}
+
+// Take picked or dropped files: a game, Kickstarts for games, or both.
+async function insertWhdload(files) {
+  requireLocalPage();
+  if (!HAS_WHDLOAD) throw new Error('this build of the page cannot run WHDLoad games');
+  if (!wasm) throw new Error('the emulator is still loading');
+  const pick = ++whdPicks;
+  const { game: file, roms, key } = sortWhdloadFiles(files);
+  if (file) setLoadStatus(`WHDLoad: opening ${file.name}...`);
+  if (roms.length || key) await addWhdRoms(roms, key);
+  let game = whdWaiting;
+  if (file) {
+    const [bytes, support] = await Promise.all([file.arrayBuffer(), fetchWhdSupport()]);
+    if (pick !== whdPicks) return;
+    requireLocalPage();
+    const pkg = new WebWhdGame(new Uint8Array(bytes));
+    pkg.set_support(...support);
+    const title = pkg.title()?.split('\n')[0].trim();
+    game = { pkg, id: pkg.id(), name: title || file.name.replace(/\.(lha|lzh|zip)$/i, '') };
+    whdNames.set(game.id, game.name);
+  }
+  if (pick !== whdPicks) return;
+  requireLocalPage();
+  if (game) startWhdGame(game);
+  else setLoadStatus('Kickstart remembered for WHDLoad games');
+}
+
+// Add Kickstarts to the ones kept for games, one under each name.
+async function addWhdRoms(roms, key) {
+  const images = await Promise.all(roms.map(readFile));
+  const keyBytes = key ? new Uint8Array(await key.arrayBuffer()) : whdRoms.key;
+  const bad = images.find(({ bytes }) => !WebWhdGame.is_kickstart(bytes, keyBytes ?? undefined));
+  if (bad) {
+    throw new Error(
+      `${bad.name} is not a Kickstart ROM` +
+        (keyBytes ? '' : ', or an encrypted one: choose its rom.key together with it'),
+    );
+  }
+  const names = new Set(images.map(({ name }) => name));
+  whdRoms = {
+    files: [...whdRoms.files.filter(({ name }) => !names.has(name)), ...images],
+    key: keyBytes,
+  };
+  try {
+    await withDb(ROM_STORE, 'readwrite', (store) => store.put(whdRoms, WHDLOAD_ROM_SLOT));
+  } catch (e) {
+    showOsd(`could not remember the Kickstart: ${e.message ?? e}`);
+    return;
+  }
+  noteWhdRoms();
+  refreshStatesPanel();
+}
+
+function noteWhdRoms() {
+  if (!whdRoms.files.length) return;
+  storedRoms.set(WHDLOAD_ROM_SLOT, {
+    label: whdRoms.files.map(({ name }) => name).join(', '),
+    size: whdRoms.files.reduce((sum, { bytes }) => sum + bytes.length, 0),
+  });
+}
+
+function removeWhdGame() {
+  requireLocalPage();
+  const live = whdRunning();
+  const [oldGame, oldWaiting] = [whdGame, whdWaiting];
+  whdPicks++;
+  whdGame = null;
+  whdWaiting = null;
+  dropWhdGame(oldGame);
+  dropWhdGame(oldWaiting);
+  return live;
+}
+
+$('whdload')?.addEventListener('change', async (e) => {
+  const files = [...e.target.files];
+  e.target.value = '';
+  if (!files.length) return;
+  try {
+    await insertWhdload(files);
+  } catch (err) {
+    setLoadStatus(`WHDLoad: ${err.message ?? err}`);
+  }
+});
+
+$('ejectwhdload')?.addEventListener('click', () => {
+  try {
+    if (!whdGame && !whdWaiting && !whdRunning()) return;
+    if (removeWhdGame()) {
+      keepUploadedDisksForRebuild();
+      boot();
+    } else {
+      setLoadStatus('WHDLoad game removed');
+    }
+  } catch (err) {
+    setLoadStatus(`${err.message ?? err}`);
+  }
+});
+
+// What a game writes to its disk - high scores, saved games - is kept in the
+// browser, under the identity of the package's contents, and put back when
+// the same game starts again. A save state brings its own copy of the disk;
+// as with the CD32's save memory, that replaces the browser's only once the
+// game writes to it.
+let whdKept = null; // what storage has for the running game; null = do not store
+let whdSeen = null; // the disk's changes when last looked at
+
+// Put a game's saves into a machine that has not run yet. Returns what to
+// tell the visitor if that fails. Whatever is stored is then left alone.
+async function loadWhdSaves(machine) {
+  try {
+    await keepWhdSaves(false); // the running machine may have the same game
+    const id = machine.whdload_id();
+    const record = await withDb(SAVE_STORE, 'readonly', (store) => store.get(id));
+    if (record?.saves) machine.load_whdload_saves(record.saves);
+    return '';
+  } catch (e) {
+    console.warn('WHDLoad saves', e);
+    return ` - its saves could not be read, and new ones will not be kept (${e.message ?? e})`;
+  }
+}
+
+// Start watching the machine that has just taken over.
+function watchWhdSaves(keep = true) {
+  whdSeen = null;
+  whdKept = keep && whdRunning() ? emu.whdload_saves() : null;
+}
+
+// Store what the game has written since last time; with `settled`, only once
+// the disk has been left alone between two looks, for a file half written is
+// no use to anyone.
+async function keepWhdSaves(settled = true) {
+  if (!whdKept || !whdRunning()) return;
+  const saves = emu.whdload_saves();
+  const still = sameBytes(saves, whdSeen);
+  whdSeen = saves;
+  if ((settled && !still) || sameBytes(saves, whdKept)) return;
+  whdKept = saves;
+  const record = { saves, name: whdName(), saved: new Date() };
+  const id = emu.whdload_id();
+  try {
+    await withDb(SAVE_STORE, 'readwrite', (store) => store.put(record, id));
+  } catch (e) {
+    showOsd(`could not keep the game's saves: ${e.message ?? e}`);
+    return;
+  }
+  refreshStatesPanel();
 }
 
 // --- fullscreen ------------------------------------------------------------
@@ -4540,10 +4864,12 @@ async function copyScreenshot() {
 
 const STATE_DB_NAME = 'copperline';
 // Version 2 adds the 'roms' store (the remembered Kickstart); version 1
-// databases upgrade in place, keeping their quick state.
-const STATE_DB_VERSION = 2;
+// databases upgrade in place, keeping their quick state. Version 3 adds the
+// 'saves' store (what WHDLoad games wrote to their disks).
+const STATE_DB_VERSION = 3;
 const STATE_STORE = 'states';
 const ROM_STORE = 'roms';
+const SAVE_STORE = 'saves';
 // One quick slot, still what a visitor resuming a game wants first; named
 // slots live in the same store under a prefix (see the saved-states panel).
 const QUICK_SLOT = 'quick';
@@ -4567,6 +4893,7 @@ function openStateDb() {
       const db = req.result;
       if (!db.objectStoreNames.contains(STATE_STORE)) db.createObjectStore(STATE_STORE);
       if (!db.objectStoreNames.contains(ROM_STORE)) db.createObjectStore(ROM_STORE);
+      if (!db.objectStoreNames.contains(SAVE_STORE)) db.createObjectStore(SAVE_STORE);
     };
     req.onsuccess = () => resolve(req.result);
     // Private-browsing modes and blocked storage reject the open itself.
@@ -4612,6 +4939,7 @@ function stateRecord(bytes) {
     df0: diskNames[0],
     df1: diskNames[1],
     cd: discInDrive() ? cdDisc.main : null,
+    whdload: whdRunning() ? whdName() : null,
     machine: emu.machine_model?.() ?? machineModel ?? null,
   };
 }
@@ -4621,6 +4949,7 @@ function describeState(info) {
   const when = info.saved instanceof Date ? info.saved.toLocaleString() : 'unknown time';
   const machine = info.machine ? `${info.machine}, ` : '';
   const disks = [
+    info.whdload ? `WHDLoad: ${info.whdload}` : null,
     ...[info.df0, info.df1].map((name, drive) => (name ? `DF${drive}: ${name}` : null)),
     info.cd ? `CD: ${info.cd}` : null,
   ]
@@ -4690,10 +5019,11 @@ function unbootAfterFailedStateLoad() {
 //
 // A state names the CD that was in the drive but does not hold it, so it
 // resumes from the disc the page has; without one the core says which.
-async function restoreState(bytes, source) {
+async function restoreState(bytes, source, game = null) {
   if (netplayBusy()) return false;
   const machine = emu;
   keepCd32Nvram();
+  keepWhdSaves(false);
   try {
     if (cdDisc) {
       const disc = cdDisc;
@@ -4761,6 +5091,13 @@ async function restoreState(bytes, source) {
   // So did the machine itself, model, video standard and all.
   syncMachineSelect();
   syncVideoSelect();
+  // The game came back inside the state too, or did not, and the page may
+  // hold another.
+  if (whdSelected() && emu.whdload_id?.() !== whdGame.id) removeWhdGame();
+  if (game && whdRunning() && !whdNames.has(emu.whdload_id())) {
+    whdNames.set(emu.whdload_id(), game);
+  }
+  watchWhdSaves();
   // Paint the restored screen now: a load into a paused machine steps no
   // frames, so nothing else would.
   presentFrame();
@@ -4843,7 +5180,7 @@ async function quickLoadState() {
   }
   const machine = await machineForStateLoad();
   if (!machine.ready) return;
-  if (!(await restoreState(record.bytes, 'this browser')) && machine.booted) {
+  if (!(await restoreState(record.bytes, 'this browser', record.whdload)) && machine.booted) {
     unbootAfterFailedStateLoad();
   }
 }
@@ -5032,6 +5369,11 @@ function toggleStatesPanel() {
   if (statesPanelOpen) refreshStatesPanel();
 }
 
+const ROM_SLOT_NAMES = {
+  [CD32_ROM_SLOT]: 'CD32 ROMs',
+  [WHDLOAD_ROM_SLOT]: 'For WHDLoad games',
+};
+
 function stateKeyName(key) {
   return key === QUICK_SLOT ? 'Quick slot' : key.slice(NAMED_SLOT_PREFIX.length);
 }
@@ -5064,15 +5406,47 @@ async function listStoredStates() {
   return rows;
 }
 
+async function listWhdSaves() {
+  const games = [];
+  await withDb(SAVE_STORE, 'readonly', (store) => {
+    const req = store.openCursor();
+    req.onsuccess = () => {
+      const cursor = req.result;
+      if (!cursor) return;
+      const { saves, name, saved } = cursor.value ?? {};
+      games.push({ id: cursor.key, name, size: saves?.length ?? 0, saved });
+      cursor.continue();
+    };
+    return req;
+  });
+  return games.sort((a, b) => String(a.name).localeCompare(String(b.name)));
+}
+
+async function deleteWhdSaves(id, name) {
+  try {
+    await withDb(SAVE_STORE, 'readwrite', (store) => store.delete(id));
+  } catch (e) {
+    setLoadStatus(`delete failed: ${e.message ?? e}`);
+    return;
+  }
+  setLoadStatus(
+    `saves of ${name} deleted` +
+      (emu?.whdload_id?.() === id ? '; the running game has them until the machine is rebuilt' : ''),
+  );
+  refreshStatesPanel();
+}
+
 // Rebuild the panel from storage. Called whenever stored content changes;
 // a closed (or never-built) panel skips the storage round trip.
 async function refreshStatesPanel() {
   if (!statesPanel || !statesPanelOpen) return;
   const token = ++statesPanelRefresh;
   let rows = null;
+  let games = [];
   let storageError = null;
   try {
     rows = await listStoredStates();
+    games = await listWhdSaves();
   } catch (e) {
     storageError = e;
   }
@@ -5110,7 +5484,7 @@ async function refreshStatesPanel() {
     const romRow = mkRow();
     mkText(
       romRow,
-      `${slot === CD32_ROM_SLOT ? 'CD32 ROMs' : 'Kickstart'}: ${label} ` +
+      `${ROM_SLOT_NAMES[slot] ?? 'Kickstart'}: ${label} ` +
         `(${Math.round(size / 1024)} KB) - remembered for your next visit`,
     );
     mkBtn(romRow, 'Forget', () => forgetStoredRom(slot));
@@ -5118,6 +5492,12 @@ async function refreshStatesPanel() {
   if (storageError) {
     mkText(mkRow(), `browser storage unavailable: ${storageError.message ?? storageError}`, true);
     return;
+  }
+  for (const { id, name, size, saved } of games) {
+    const row = mkRow();
+    const when = saved?.toLocaleString?.() ?? 'unknown time';
+    mkText(row, `Saves of WHDLoad: ${name} - ${when}, ${Math.ceil(size / 1024)} KB`);
+    mkBtn(row, 'Delete', () => deleteWhdSaves(id, name));
   }
   if (!rows.length) {
     mkText(mkRow(), 'no states saved in this browser yet', true);
@@ -5179,7 +5559,8 @@ async function loadStoredState(key) {
   }
   const machine = await machineForStateLoad();
   if (!machine.ready) return;
-  if (!(await restoreState(record.bytes, `"${stateKeyName(key)}"`)) && machine.booted) {
+  const source = `"${stateKeyName(key)}"`;
+  if (!(await restoreState(record.bytes, source, record.whdload)) && machine.booted) {
     unbootAfterFailedStateLoad();
   }
 }
@@ -7788,6 +8169,7 @@ function updateStatusDisks() {
     const writable = name && emu.floppy_write_protected?.(drive) === false;
     parts.push(`DF${drive}: ${name ?? '-'}${writable ? ' [writable]' : ''}`);
   }
+  if (whdRunning()) parts.push(`WHDLoad: ${whdName()}`);
   if (emu.cd_led() !== undefined) {
     parts.push(`CD: ${discInDrive() ? cdDisc.main : (emu.cd_name?.() ?? '-')}`);
   }
@@ -8189,6 +8571,7 @@ function ensureDropHint() {
   footer.style.cssText = 'text-align:center;font-size:0.8rem;font-weight:400;opacity:0.75;';
   footer.textContent =
     '.rom loads a Kickstart - .cue, .chd, .nrg or .iso goes in the CD32 - ' +
+    '.lha starts a WHDLoad game - ' +
     '.clstate restores a saved state';
   dropHint.appendChild(footer);
   shell.appendChild(dropHint);
@@ -8232,9 +8615,19 @@ function showDropHint(on, zone = 'insert') {
 async function handleDroppedFiles(files, zone = 'insert') {
   const list = Array.from(files ?? []);
   if (!list.length) return;
+  const kind = await dropKind(list);
+  // A ROM dropped while a game waits for one is for the game.
+  if (kind === 'whdload' || (whdWaiting && areRoms(list))) {
+    try {
+      await insertWhdload(list);
+    } catch (err) {
+      setLoadStatus(`WHDLoad: ${err.message ?? err}`);
+    }
+    return;
+  }
   // The files of a disc come together, are never read whole, and so are
   // not held to the size of a floppy image.
-  if (list.some((f) => isDiscFile(f.name))) {
+  if (kind === 'cd') {
     try {
       const inserted = await insertCd(list);
       if (inserted && zone === 'reset' && emu && discInDrive()) {
@@ -8552,6 +8945,7 @@ if (typeof WebEmu.prototype.start_netplay === 'function') {
       // media is captured for the connection.
       check: () => {
         if (cd32Selected()) throw new Error('Netplay has no CD32: choose the A500 or A1200');
+        if (whdSelected()) throw new Error('Netplay has no WHDLoad games: remove the game first');
         if (!wasm || !bootRom) throw new Error('Load a ROM before setting up netplay');
         keepUploadedDisksForRebuild();
         for (let drive = 0; drive < PAGE_FLOPPY_DRIVES; drive++) {
@@ -8560,6 +8954,7 @@ if (typeof WebEmu.prototype.start_netplay === 'function') {
       },
       prepare: async (link, { receiveMedia }) => {
         if (!receiveMedia && cd32Selected()) throw new Error('Netplay has no CD32: choose the A500 or A1200');
+        if (!receiveMedia && whdSelected()) throw new Error('Netplay has no WHDLoad games: remove the game first');
         if (!wasm || (!receiveMedia && !bootRom)) throw new Error('Load a ROM before setting up netplay');
         keepUploadedDisksForRebuild();
         const disks = pendingDisks.slice();
