@@ -6447,6 +6447,18 @@ impl Bus {
         disc.and_then(crate::cdrom::CdImage::host_drive)
     }
 
+    /// Whether the CD32's drive has every sector the next frame can reach,
+    /// for a frontend whose disc image is in [`crate::cdrom::media`] it
+    /// fetches on request: step the machine only when this is true, and
+    /// serve the set's requests either way, since it also asks for what the
+    /// drive will want after that. True on any other machine, whose drives
+    /// do not ask ahead.
+    pub fn cd_media_ready(&self) -> bool {
+        self.akiko
+            .as_ref()
+            .is_none_or(crate::akiko::Akiko::media_ready)
+    }
+
     /// Whether a disc is mounted (or waiting in the tray).
     pub fn cd_disc_inserted(&self) -> bool {
         self.cdtv

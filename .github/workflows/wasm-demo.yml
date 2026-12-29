@@ -11,8 +11,9 @@ name: Browser demo
 # with the emulator: the wasm-bindgen bundle (try/pkg), the JS glue that
 # drives the WebEmu API (try/try.js, the netplay modules and QR license,
 # try/render-stride.js, try/audio-gate.js, try/input-map.js, try/present-2d.js,
-# try/serial-telnet.js, try/audio-worklet.js, sourced from
-# crates/copperline-web/www), and the AROS ROMs (try/aros).
+# try/warp.js, try/cd-files.js, try/rom-images.js, try/serial-telnet.js,
+# try/audio-worklet.js, sourced from crates/copperline-web/www), and the AROS
+# ROMs (try/aros).
 #
 # Pushing to the website repository needs the SITE_DEPLOY_KEY secret: the
 # private half of an SSH deploy key whose public half is installed with
@@ -159,6 +160,9 @@ jobs:
              crates/copperline-web/www/audio-gate.js \
              crates/copperline-web/www/input-map.js \
              crates/copperline-web/www/present-2d.js \
+             crates/copperline-web/www/warp.js \
+             crates/copperline-web/www/cd-files.js \
+             crates/copperline-web/www/rom-images.js \
              crates/copperline-web/www/netplay.js \
              crates/copperline-web/www/netplay-rtc.js \
              crates/copperline-web/www/netplay-watch.js \

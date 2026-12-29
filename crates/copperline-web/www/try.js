@@ -8,7 +8,8 @@
 // presentation buffer to the canvas, and post the frame's audio to the
 // worklet. Netplay uses room signaling and transfers setup media to its peer.
 
-import init, { WebEmu } from './pkg/copperline_web.js';
+import init, * as bundle from './pkg/copperline_web.js';
+import { CdFiles, isDiscFile, missingDiscFile } from './cd-files.js';
 import {
   cancelRenderStrideTransition as cancelRenderStrideTransitionState,
   newRenderStrideState,
@@ -30,7 +31,21 @@ import {
   layoutFromArray,
 } from './present-2d.js';
 import { TelnetSession } from './serial-telnet.js';
+import {
+  LiveInput,
+  WARP_BUDGET_MS,
+  WARP_HIDDEN_BUDGET_MS,
+  WARP_SPEEDS,
+  parseWarpSpeed,
+  warpSpeedLabel,
+} from './warp.js';
 import { mountNetplayPanel } from './netplay.js';
+import { sortRomImages } from './rom-images.js';
+
+// By name rather than imported one by one: a browser can hold an older
+// bundle for a while, and importing a class it does not have yet would stop
+// the whole page.
+const { WebEmu, WebCd } = bundle;
 
 const $ = (id) => document.getElementById(id);
 let canvas = $('screen');
@@ -124,6 +139,14 @@ let queuedMs = 0;
 let lastAudioReportMs = 0;
 let running = false;
 let paused = false;
+// Warp Speed (see its section by the controls): on or off, its limit as a
+// multiple of real time (0 = flat out), and whether it runs at real time
+// while the visitor holds a key or button.
+let warpOn = false;
+let warpSpeed = 0;
+let warpYields = true;
+let warpYieldHinted = false;
+const liveInput = new LiveInput();
 let netplayPanel = null;
 let netplayPreparing = null;
 let netplayMachineReady = false;
@@ -139,7 +162,8 @@ const NETPLAY_LOCKED_IDS = ['boot', 'machine', 'video', 'reset', 'pause', 'saves
   'loadstate', 'quicksave', 'quickload', 'savedstates', 'kick', 'kickurl', 'kicklist',
   'df0', 'df1', 'df0url', 'df0list', 'eject', 'eject1', 'blank-df0', 'blank-df1',
   'download-df0', 'download-df1', 'writable-floppies', 'floppy-speed', 'floppy-sounds', 'mono-audio',
-  'serial-connect', 'serial-url', 'serial-raw'];
+  'serial-connect', 'serial-url', 'serial-raw', 'warp', 'warp-speed', 'warp-yield',
+  'cd', 'ejectcd'];
 
 function syncNetplayControls() {
   for (const id of NETPLAY_LOCKED_IDS) {
@@ -167,6 +191,8 @@ function releaseNetplayInput() {
   emu?.netplay_release_input?.();
 }
 window.addEventListener('blur', releaseNetplayInput);
+// The releases of whatever is held go to another window from here.
+window.addEventListener('blur', () => liveInput.forget());
 for (const type of ['click', 'change', 'drop']) {
   document.addEventListener(type, event => {
     if (!netplayBusy()) return;
@@ -213,6 +239,9 @@ let uploadMsThisSecond = 0;
 let shaderMsThisSecond = 0;
 let audioUnderruns = 0;
 let lastStatUpdate = 0;
+// Emulated seconds at the last stat refresh, for the speed warp really
+// reaches; null when the machine's clock has jumped since.
+let lastStatEmulated = null;
 // Size of the last presented frame in emulated pixels. Under the monitor
 // path the canvas backing store is display-resolution, so pointer scaling
 // reads the emulated size from here rather than from the canvas.
@@ -274,6 +303,10 @@ function showOsd(text) {
   }, 3200);
 }
 
+function osdShowing() {
+  return osd?.style.opacity === '1';
+}
+
 function setLoadStatus(text) {
   loadStatus.textContent = text;
   // Raise the caption only when the shell's own status line cannot be seen.
@@ -296,6 +329,12 @@ async function fetchBytes(url, label) {
 // the machine is running.
 
 let bootRom = null; // { rom, ext, label } - what the boot button will fit
+// The CD32 has two ROMs of its own, Kickstart and extended, and no other
+// machine takes the second; so the pair is kept beside the Kickstart of the
+// other machines rather than in place of it, and switching between them
+// refits the right one.
+let cd32Rom = null; // { rom, ext, label }
+let cd32Parts = { main: null, ext: null }; // one of the pair, waiting for the other
 // Per-drive page state. Pickers can fill either drive before boot; the last
 // uploaded bytes stay available so a model/video rebuild can re-insert them
 // into the replacement machine. A disk restored only from a save state has
@@ -303,11 +342,25 @@ let bootRom = null; // { rom, ext, label } - what the boot button will fit
 const pendingDisks = Array(4).fill(null); // { bytes, name, writable }, inserted at boot
 const diskNames = Array(4).fill(null); // page's view, for reports and captions
 const lastDisks = Array(4).fill(null); // last uploaded { bytes, name, writable }
+// The disc (CdFiles) in the CD32's drive, or waiting for a CD32 to boot.
+let cdDisc = null;
+
+// The model the next boot builds, which is the running one too except after
+// a state from a machine the select does not offer.
+const cd32Selected = () => machineModel === 'CD32';
+const cd32Running = () => emu?.cd32_nvram?.() !== undefined;
+
+// What a machine of `model` boots from: an ordinary Kickstart cannot start
+// a CD, so without its own pair the CD32 gets AROS, which has both parts.
+function romForModel(model = machineModel) {
+  return model === 'CD32' ? (cd32Rom ?? arosRom) : bootRom;
+}
 
 function refreshBootButton() {
   if (netplayBusy()) { syncNetplayControls(); return; }
-  bootBtn.disabled = !(wasm && bootRom);
-  bootBtn.textContent = bootRom && bootRom.label !== 'AROS' ? 'Boot Kickstart' : 'Boot AROS';
+  const rom = romForModel();
+  bootBtn.disabled = !(wasm && rom);
+  bootBtn.textContent = rom && rom.label !== 'AROS' ? 'Boot Kickstart' : 'Boot AROS';
   // The save-state controls follow the same milestones (the module is
   // ready, a machine is running or has just died), so they refresh here.
   updateStateButtons();
@@ -321,7 +374,47 @@ let arosRom = null; // { rom, ext, label: 'AROS' }
 // explicit pick always wins, whichever of the two resolves first.
 let romChosenExplicitly = false;
 
-// Route picked or dropped Kickstart bytes: live-swap a running machine, or
+// Route picked, dropped or fetched ROM images ({ bytes, name }): the CD32's
+// pair, as two files or a dump of both, or one Kickstart for any of the
+// other machines.
+function fitRoms(images) {
+  requireLocalPage();
+  const { main, ext } = sortRomImages(images);
+  if (ext || cd32Selected()) fitCd32Roms(main, ext);
+  else fitRom(main.bytes, main.name);
+}
+
+// The pair may arrive one file at a time; a lone file replaces its half of
+// a pair already fitted.
+function fitCd32Roms(main, ext) {
+  cd32Parts = { main: main ?? cd32Parts.main, ext: ext ?? cd32Parts.ext };
+  const rom = cd32Parts.main?.bytes ?? cd32Rom?.rom;
+  const extRom = cd32Parts.ext?.bytes ?? cd32Rom?.ext;
+  if (!rom || !extRom) {
+    setLoadStatus(
+      rom
+        ? `${main.name}: the CD32 needs its extended ROM too - load that as well`
+        : `${ext.name} is the CD32's extended ROM - load its Kickstart as well`,
+    );
+    return;
+  }
+  const label = cd32Parts.main?.name ?? cd32Rom.label;
+  const live = cd32Running();
+  cd32Parts = { main: null, ext: null };
+  if (live) emu.load_rom(rom, extRom);
+  cd32Rom = { rom, ext: extRom, label };
+  refreshBootButton();
+  setLoadStatus(
+    live
+      ? `CD32 ROMs loaded: ${label} - machine power-cycled`
+      : cd32Selected()
+        ? `will boot ${label}`
+        : `CD32 ROMs loaded: ${label} - choose the CD32 machine to boot them`,
+  );
+  persistRom(CD32_ROM_SLOT, cd32Rom);
+}
+
+// Route a Kickstart: live-swap a running machine, or
 // stash them for the boot button. The stash is updated on a live swap too,
 // so a reboot fits the ROM chosen last, not the one from the original boot;
 // a rejected image throws before the stash is touched and changes nothing.
@@ -336,7 +429,7 @@ function fitRom(bytes, label) {
   setLoadStatus(
     emu ? `Kickstart loaded: ${label} - machine power-cycled` : `will boot ${label}`,
   );
-  persistRom(bytes, label);
+  persistRom(ROM_SLOT, bootRom);
 }
 
 // --- remembered Kickstart ----------------------------------------------
@@ -346,13 +439,15 @@ function fitRom(bytes, label) {
 // is bundled and never needs remembering), and only after the core
 // accepted it. Everything stays in this browser; nothing is uploaded.
 
-let storedRomInfo = null; // { label, size } of the remembered ROM, when any
+// Slot -> { label, size } of the ROMs remembered: the Kickstart, and the
+// CD32's pair.
+const storedRoms = new Map();
 
-async function persistRom(bytes, label) {
+async function persistRom(slot, { rom, ext, label }) {
   let failure = null;
   try {
     await withDb(ROM_STORE, 'readwrite', (store) =>
-      store.put({ rom: bytes, label, saved: new Date() }, ROM_SLOT),
+      store.put({ rom, ext, label, saved: new Date() }, slot),
     );
   } catch (e) {
     failure = e;
@@ -366,7 +461,7 @@ async function persistRom(bytes, label) {
     showOsd(`could not remember the Kickstart: ${failure.message ?? failure}${hint}`);
     return;
   }
-  storedRomInfo = { label, size: bytes.length };
+  storedRoms.set(slot, { label, size: rom.length + (ext?.length ?? 0) });
   refreshStatesPanel();
 }
 
@@ -376,33 +471,42 @@ async function persistRom(bytes, label) {
 // (load() only installs AROS into an empty stash, and this only replaces
 // nothing or AROS).
 async function probeStoredRom() {
-  let record;
+  const remembered = async (slot) => {
+    const record = await withDb(ROM_STORE, 'readonly', (store) => store.get(slot));
+    if (!record?.rom) return null;
+    const { rom, ext = null, label = 'Kickstart' } = record;
+    storedRoms.set(slot, { label, size: rom.length + (ext?.length ?? 0) });
+    return { rom, ext, label, remembered: true };
+  };
   try {
-    record = await withDb(ROM_STORE, 'readonly', (store) => store.get(ROM_SLOT));
+    const kick = await remembered(ROM_SLOT);
+    const pair = await remembered(CD32_ROM_SLOT);
+    if (pair?.ext) cd32Rom ??= pair;
+    if (kick && !romChosenExplicitly && (!bootRom || bootRom.label === 'AROS')) bootRom = kick;
   } catch {
     return;
   }
-  if (!record?.rom) return;
-  storedRomInfo = { label: record.label ?? 'Kickstart', size: record.rom.length };
-  if (romChosenExplicitly || (bootRom && bootRom.label !== 'AROS')) return;
-  bootRom = { rom: record.rom, ext: null, label: storedRomInfo.label, remembered: true };
   refreshBootButton();
-  if (wasm) {
-    setLoadStatus(`ready - boots ${storedRomInfo.label} (remembered in this browser)`);
+  const rom = romForModel();
+  if (wasm && !emu && rom?.remembered) {
+    setLoadStatus(`ready - boots ${rom.label} (remembered in this browser)`);
   }
 }
 
-async function forgetStoredRom() {
+async function forgetStoredRom(slot) {
   try {
-    await withDb(ROM_STORE, 'readwrite', (store) => store.delete(ROM_SLOT));
+    await withDb(ROM_STORE, 'readwrite', (store) => store.delete(slot));
   } catch (e) {
     setLoadStatus(`could not forget the Kickstart: ${e.message ?? e}`);
     return;
   }
-  storedRomInfo = null;
+  storedRoms.delete(slot);
   // The next boot goes back to AROS; a running machine keeps the ROM that
   // is physically fitted, exactly like ejecting the box the chip came in.
-  if (bootRom?.remembered) {
+  if (slot === CD32_ROM_SLOT) {
+    if (cd32Rom?.remembered) cd32Rom = null;
+    refreshBootButton();
+  } else if (bootRom?.remembered) {
     // The AROS stash can still be empty here: its download may be in
     // flight (load() adopts the empty boot stash when it lands) or may
     // have failed (the boot button goes back to disabled, exactly as
@@ -413,9 +517,10 @@ async function forgetStoredRom() {
   // Say what the boot button will actually build: the AROS fallback, a
   // Kickstart picked this session (forgetting the memory does not unfit
   // an explicit choice), or nothing yet while AROS is still downloading.
+  const rom = romForModel();
   setLoadStatus(
-    bootRom
-      ? `Kickstart forgotten - the boot button builds ${bootRom.label}`
+    rom
+      ? `Kickstart forgotten - the boot button builds ${rom.label}`
       : 'Kickstart forgotten - waiting for the AROS ROM',
   );
   refreshStatesPanel();
@@ -429,6 +534,12 @@ function insertDisk(bytes, name, drive = 0, writable = writableFloppyToggle.chec
     throw new Error(`DF${drive} is not fitted`);
   }
   const disk = { bytes, name, writable };
+  if (emu ? !emu.drive_connected(drive) : cd32Selected()) {
+    pendingDisks[drive] = disk;
+    lastDisks[drive] = disk;
+    setLoadStatus(`DF${drive}: ${name} - no such drive here; choose another machine to use it`);
+    return;
+  }
   if (emu) {
     if (writable) emu.insert_floppy_writable(drive, bytes, name);
     else emu.insert_floppy(drive, bytes, name);
@@ -449,6 +560,7 @@ function insertDisk(bytes, name, drive = 0, writable = writableFloppyToggle.chec
 }
 
 function queuedDiskDescription() {
+  if (cd32Selected()) return cdDisc ? `CD: ${cdDisc.main}` : '';
   return pendingDisks
     .map((disk, drive) =>
       disk ? `DF${drive}: ${disk.name}${disk.writable ? ' (writable)' : ''}` : null,
@@ -458,19 +570,23 @@ function queuedDiskDescription() {
 }
 
 function insertedDiskDescription(suffix = '') {
-  return diskNames
-    .map((name, drive) => (name ? `DF${drive}: ${name}${suffix}` : null))
+  return [
+    ...diskNames.map((name, drive) => (name ? `DF${drive}: ${name}${suffix}` : null)),
+    discInDrive() ? `CD: ${cdDisc.main}` : null,
+  ]
     .filter(Boolean)
     .join(', ');
 }
 
 function insertedDiskStatusDescription() {
-  return diskNames
-    .map((name, drive) => {
+  return [
+    ...diskNames.map((name, drive) => {
       if (!name) return null;
       const writable = emu?.floppy_write_protected?.(drive) === false;
       return `DF${drive}: ${name} (${writable ? 'writable in memory' : 'write-protected'})`;
-    })
+    }),
+    discInDrive() ? `CD: ${cdDisc.main}` : null,
+  ]
     .filter(Boolean)
     .join(', ');
 }
@@ -605,24 +721,40 @@ function romUrlFailed(message) {
   setLoadStatus(message);
 }
 
-async function fitRomFromUrl(url) {
+async function fitRomFromUrl(...urls) {
   romUrlProblem = null;
+  const images = [];
+  for (const url of urls) {
+    const image = await fetchRom(url);
+    if (!image) return;
+    images.push(image);
+  }
+  // Same failure label as the picker: the fetch worked, the image did not.
+  try {
+    fitRoms(images);
+  } catch (err) {
+    romUrlFailed(`ROM load failed: ${err.message ?? err}`);
+  }
+}
+
+// One ROM image as { bytes, name }, or null once its failure is reported.
+async function fetchRom(url) {
   let parsed;
   try {
     parsed = new URL(url, location.href);
   } catch {
     romUrlFailed('Kickstart URL: not a valid URL');
-    return;
+    return null;
   }
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     romUrlFailed('Kickstart URL: only http(s) is supported');
-    return;
+    return null;
   }
   if (parsed.origin !== location.origin) {
     romUrlFailed(
       "Kickstart URL: ROMs only load from this page's own site (same-origin)",
     );
-    return;
+    return null;
   }
   const name = nameFromUrlPath(parsed.pathname, 'kickstart.rom');
   setLoadStatus(`fetching ${name}...`);
@@ -643,14 +775,9 @@ async function fitRomFromUrl(url) {
     if (bytes.length > ROM_URL_MAX_BYTES) throw new Error('file too large');
   } catch (e) {
     romUrlFailed(`Kickstart fetch failed: ${e.message ?? e}`);
-    return;
+    return null;
   }
-  // Same failure label as the picker: the fetch worked, the image did not.
-  try {
-    fitRom(bytes, name);
-  } catch (err) {
-    romUrlFailed(`ROM load failed: ${err.message ?? err}`);
-  }
+  return { bytes, name };
 }
 
 async function load() {
@@ -669,20 +796,21 @@ async function load() {
   }
   try {
     setLoadStatus('loading AROS ROMs...');
-    const [rom, ext] = await Promise.all([
+    const [arosMain, arosExt] = await Promise.all([
       fetchBytes('./aros/aros-amiga-m68k-rom.bin', 'AROS ROM'),
       fetchBytes('./aros/aros-amiga-m68k-ext.bin', 'AROS extended ROM'),
     ]);
     // Kept beyond the stash: forgetting a remembered Kickstart falls back
     // to AROS without re-downloading it.
-    arosRom = { rom, ext, label: 'AROS' };
+    arosRom = { rom: arosMain, ext: arosExt, label: 'AROS' };
     // A Kickstart picked (or remembered) while the ROMs were downloading
     // wins; a ?kick= failure rides along either way.
     const problem = romUrlProblem ? ` (${romUrlProblem})` : '';
     const queued = queuedDiskDescription();
     const queuedVerb = pendingDisks.filter(Boolean).length === 1 ? 'inserts' : 'insert';
-    if (!bootRom) {
-      bootRom = arosRom;
+    bootRom ??= arosRom;
+    const rom = romForModel();
+    if (rom === arosRom) {
       // A disk that landed first (file picker or ?df0= fetch) keeps its
       // place in the status line.
       setLoadStatus(
@@ -692,8 +820,8 @@ async function load() {
       );
     } else {
       setLoadStatus(
-        `ready - boots ${bootRom.label}` +
-          (bootRom.remembered ? ' (remembered in this browser)' : '') +
+        `ready - boots ${rom.label}` +
+          (rom.remembered ? ' (remembered in this browser)' : '') +
           (queued ? ` - ${queued} ${queuedVerb} at boot` : '') +
           problem,
       );
@@ -916,13 +1044,28 @@ async function boot(request = null) {
     const machine = new WebEmu(
       model ?? undefined,
       (snapshot?.video ?? videoStandard) ?? undefined,
-      PAGE_FLOPPY_DRIVES,
+      // The CD32 keeps its profile's lack of a floppy drive.
+      model === 'CD32' ? undefined : PAGE_FLOPPY_DRIVES,
     );
     freshMachine = machine;
-    const rom = snapshot?.rom ?? bootRom;
+    const rom = snapshot?.rom ?? romForModel();
     if (rom) machine.load_rom(rom.rom, rom.ext ?? undefined);
 
     await buildAudioStack(false);
+    // A disc that will not open costs the boot nothing but the disc.
+    let discProblem = '';
+    let disc = null;
+    while (model === 'CD32' && cdDisc && cdDisc !== disc) {
+      disc = cdDisc; // another can be picked, or this one ejected, meanwhile
+      try {
+        const { cd, main } = disc;
+        await disc.open(() => machine.insert_cd(cd, main));
+      } catch (e) {
+        if (cdDisc !== disc) continue;
+        discProblem = ` - CD not inserted: ${cdError(e)}`;
+        forgetDisc();
+      }
+    }
     if (generation !== machineGeneration) {
       freshMachine.free();
       freshMachine = null;
@@ -934,21 +1077,24 @@ async function boot(request = null) {
     rustRenderMsThisSecond = 0;
     uploadMsThisSecond = 0;
     shaderMsThisSecond = 0;
+    lastStatEmulated = null;
     resetRenderStrideController();
 
     // A fresh machine boots with empty drives: each holds its pending disk or
     // nothing, never a name left over from before the reboot.
     for (let drive = 0; drive < PAGE_FLOPPY_DRIVES; drive++) {
       const disk = (snapshot?.disks ?? pendingDisks)[drive];
-      if (disk) {
+      diskNames[drive] = null;
+      // On a CD32 a disk stays queued for the next machine.
+      if (disk && machine.drive_connected(drive)) {
         if (disk.writable) machine.insert_floppy_writable(drive, disk.bytes, disk.name);
         else machine.insert_floppy(drive, disk.bytes, disk.name);
+        diskNames[drive] = disk.name;
       }
     }
-    for (let drive = 0; drive < PAGE_FLOPPY_DRIVES; drive++) {
-      diskNames[drive] = (snapshot?.disks ?? pendingDisks)[drive]?.name ?? null;
-    }
-    pendingDisks.fill(null);
+    if (model !== 'CD32') pendingDisks.fill(null);
+    keepCd32Nvram(); // the outgoing machine's, before this one reads it
+    loadCd32Nvram(machine);
     machine.set_volume_percent(Number($('vol').value));
     machine.set_floppy_sounds(snapshot?.floppySounds ?? floppySoundsToggle?.checked ?? configFloppySounds ?? true);
     machine.set_mono_audio(snapshot?.monoAudio ?? monoAudioToggle?.checked ?? configMonoAudio ?? false);
@@ -990,7 +1136,8 @@ async function boot(request = null) {
       (rom
         ? `booted ${rom.label}${model ? ` on the ${model}` : ''}`
         : 'machine built, waiting for the state') +
-        (inserted ? ` - ${inserted}` : ''),
+        (inserted ? ` - ${inserted}` : '') +
+        discProblem,
     );
     overlay.style.display = 'none';
     showBugLink(false);
@@ -1009,12 +1156,13 @@ async function boot(request = null) {
     // that are still plugged into the host put back.
     for (const port of padAssignments.values()) fitCd32Pad(port);
     if (joyMode === 'cd32') fitCd32Pad(2);
+    if (!request) offerCd32Pad(cd32Running());
     // A visitor who left the keyboard up gets it back, but not until there
     // is a machine to type into: raised at page load it would cover half
     // the boot overlay with nothing behind it to receive the keys.
     if (HAS_KEY_RAW && storedPref(KB_OPEN_STORAGE_KEY) === 'on') openKeyboard();
     syncNetplayControls();
-    requestAnimationFrame(tick);
+    scheduleTick();
     return true;
   } catch (e) {
     freshMachine?.free();
@@ -1173,15 +1321,22 @@ function presentFrame2dLayout(view, width, rows, w, h, lay) {
 // first rendering run repaints even when it steps nothing itself, so a
 // deferred picture is never blitted stale.
 function stepMachine(nowMs, deferRender) {
+  const warping = warpActive();
   try {
-    const max = maxFramesForQueue();
+    const max = warping ? 0 : maxFramesForQueue();
     const stepStart = performance.now();
     if (netplayMachineReady) netplayPanel.link.receive(emu);
     const deferred = deferRender && typeof emu.run_hidden === 'function';
-    const stepped = deferred ? emu.run_hidden(nowMs, max) : emu.run(nowMs, max);
+    const stepped = warping
+      ? stepWarp(nowMs, !deferRender)
+      : deferred
+        ? emu.run_hidden(nowMs, max)
+        : emu.run(nowMs, max);
     if (netplayMachineReady) { netplayPanel.link.send(emu); netplayPanel.link.hub?.pump(emu); }
     const stepElapsed = performance.now() - stepStart;
-    updateRenderStrideController(nowMs, stepElapsed, stepped, !deferred);
+    // A warped step takes the time it is given, which says nothing about
+    // whether the host can afford a render per frame at real time.
+    if (!warping) updateRenderStrideController(nowMs, stepElapsed, stepped, !deferred);
     if (
       typeof emu.last_run_core_ms === 'function' &&
       typeof emu.last_run_render_ms === 'function'
@@ -1195,6 +1350,8 @@ function stepMachine(nowMs, deferRender) {
     }
     framesThisSecond += stepped;
     if (stepped > 0) presentDirty = true;
+    // Whatever the CD drive will need soon starts on its way now.
+    cdDisc?.serve();
   } catch (e) {
     if (netplayBusy()) {
       console.error('Netplay stopped', e);
@@ -1216,8 +1373,10 @@ function stepMachine(nowMs, deferRender) {
     return false;
   }
 
+  // Fast-forwarded sound is noise, so warp is silent as on the desktop,
+  // also while it yields to input: the audio is taken and dropped.
   const audio = emu.take_audio();
-  if (audio.length > 0 && audioNode) {
+  if (audio.length > 0 && audioNode && !warping) {
     audioNode.port.postMessage(audio, [audio.buffer]);
   }
 
@@ -1234,11 +1393,19 @@ function stepMachine(nowMs, deferRender) {
     const statKeepsNewline = /pre|preserve|break-spaces/.test(
       getComputedStyle(statLine).whiteSpace,
     );
+    const emulated = emu.emulated_seconds();
+    const speed =
+      warping && lastStatEmulated !== null
+        ? ((emulated - lastStatEmulated) * 1000) / (nowMs - lastStatUpdate)
+        : null;
+    lastStatEmulated = emulated;
     statLine.textContent =
       `${framesThisSecond} fps (${presentsThisSecond} shown, ${ticksThisSecond} ticks) | ` +
-      `${emu.emulated_seconds().toFixed(1)}s emulated | ` +
-      `audio ${queuedMs.toFixed(0)} ms` +
-      (audioUnderruns > 0 ? ` (${audioUnderruns} underruns)` : '') +
+      `${emulated.toFixed(1)}s emulated | ` +
+      (warping
+        ? 'warp' + (speed === null ? '' : ` x${speed.toFixed(1)}`)
+        : `audio ${queuedMs.toFixed(0)} ms` +
+          (audioUnderruns > 0 ? ` (${audioUnderruns} underruns)` : '')) +
       (statKeepsNewline ? '\n' : '\n| ') +
       `host ${[
         `core ${(coreMsThisSecond / timedFrames).toFixed(1)}`,
@@ -1246,7 +1413,7 @@ function stepMachine(nowMs, deferRender) {
         `upload ${(uploadMsThisSecond / timedFrames).toFixed(1)}`,
         `shader ${(shaderMsThisSecond / timedFrames).toFixed(1)}`,
       ].join(' + ')} ms/frame` +
-      (renderStride.active ? ' | render 1/2' : '');
+      (renderStride.active && !warping ? ' | render 1/2' : '');
     framesThisSecond = 0;
     ticksThisSecond = 0;
     presentsThisSecond = 0;
@@ -1256,8 +1423,19 @@ function stepMachine(nowMs, deferRender) {
     shaderMsThisSecond = 0;
     lastStatUpdate = nowMs;
     updateStatusDisks();
+    keepCd32Nvram();
   }
   return true;
+}
+
+// A boot, a resume and the loop itself all ask for the next tick, and a
+// machine can be replaced while the last one's loop still runs. One request
+// at a time keeps that to one loop: under Warp Speed each would step the
+// machine for its own share of the frame.
+let tickRequest = 0;
+function scheduleTick() {
+  cancelAnimationFrame(tickRequest);
+  tickRequest = requestAnimationFrame(tick);
 }
 
 function tick(nowMs) {
@@ -1274,7 +1452,7 @@ function tick(nowMs) {
   // (see the render-stride notes above): the machine keeps real time on
   // a host that cannot afford a render per frame, and only the shown
   // rate degrades - never the emulation or its audio.
-  const deferRender = renderStride.active && !renderDeferredLastTick;
+  const deferRender = renderStride.active && !renderDeferredLastTick && !warpActive();
   if (!stepMachine(nowMs, deferRender)) return;
   renderDeferredLastTick = deferRender;
   const presentedFresh = presentFrame();
@@ -1286,7 +1464,7 @@ function tick(nowMs) {
     presentDirty = false;
   }
   updateStatusLeds();
-  requestAnimationFrame(tick);
+  scheduleTick();
 }
 
 // A hidden tab gets no animation frames, so by default the machine sleeps
@@ -1363,6 +1541,8 @@ document.addEventListener('visibilitychange', () => {
   syncWakeLock();
   if (document.hidden) {
     releaseNetplayInput();
+    liveInput.forget();
+    keepCd32Nvram();
     // No stack, nothing to suspend. The show path takes no such guard:
     // recoverAudio must run for a running machine whose stack is gone
     // (a rebuild that failed mid-flight), or it could never come back.
@@ -1689,6 +1869,8 @@ function pumpSerial() {
 // with the web player kit.
 const JOY_MODES = hasTouch ? ['off', 'keys', 'cd32', 'touch'] : ['off', 'keys', 'cd32'];
 let joyMode = 'off';
+let joyModeChosen = false; // by the visitor or the page, rather than by default
+let joyModeOffered = false; // set for the CD32 (see offerCd32Pad)
 const joyHeld = {};
 
 // Port state each input source contributes. The keyboard mapping and the
@@ -1703,7 +1885,7 @@ const padPort = { 1: null, 2: null }; // gamepad-sourced state per Amiga port
 // that safe, and keeping every port source in one merge is worth it.
 function touchPortState() {
   if (joyMode !== 'touch') return null;
-  return {
+  const state = {
     ...EMPTY_PAD,
     up: stickDirs.up,
     down: stickDirs.down,
@@ -1711,6 +1893,8 @@ function touchPortState() {
     right: stickDirs.right,
     fire: fireTouchId !== null,
   };
+  for (const { name } of padButtonTouches.values()) state[name] = true;
+  return state;
 }
 
 // Push both ports' merged state into the machine. Port 1 is only touched
@@ -1766,10 +1950,23 @@ function setJoyMode(mode) {
 // Cycles the mode; wired to the control-bar button and to the fullscreen
 // overlay's copy of it, which stay in step.
 function cycleJoyMode() {
+  joyModeChosen = true;
   setJoyMode(JOY_MODES[(JOY_MODES.indexOf(joyMode) + 1) % JOY_MODES.length]);
 }
 
 $('joy').addEventListener('click', cycleJoyMode);
+
+// The CD32 has a pad and nothing else, so leaving the keys to an Amiga
+// keyboard is no use there: unless the mode was chosen, a CD32 maps them to
+// the pad, or puts the pad on a touch screen, until the next other machine.
+function offerCd32Pad(fitted) {
+  updateTouchJoyUi(); // which has more buttons on a CD32
+  if (joyModeChosen || fitted === joyModeOffered) return;
+  if (fitted && joyMode !== 'off') return;
+  joyModeOffered = fitted;
+  const touchFirst = hasTouch && window.matchMedia?.('(pointer: coarse)').matches;
+  setJoyMode(!fitted ? 'off' : touchFirst ? 'touch' : 'cd32');
+}
 
 // --- gamepads (USB / Bluetooth controllers) --------------------------------
 // Real controllers need no toggle: the Gamepad API has no events for
@@ -1905,7 +2102,13 @@ window.addEventListener('keydown', (e) => {
     e.preventDefault();
     return;
   }
-  if (joystickKey(e.code, true) || emu.key_event(e.code, true)) {
+  if (joystickKey(e.code, true)) {
+    consumedKeys.add(e.code);
+    e.preventDefault();
+  } else if (emu.key_event(e.code, true)) {
+    // Caps Lock toggles on its press; some hosts never report its release.
+    if (e.code === 'CapsLock') liveInput.touch(performance.now());
+    else liveInput.press(`key:${e.code}`, performance.now());
     consumedKeys.add(e.code);
     e.preventDefault();
   } else {
@@ -1917,6 +2120,9 @@ window.addEventListener('keyup', (e) => {
   // or a focus loss must not leave a stale entry behind.
   const consumed = consumedKeys.delete(e.code);
   const pageSpent = pageSpentKeys.delete(e.code);
+  liveInput.release(`key:${e.code}`, performance.now());
+  // macOS reports no release for a key let go while Command is down.
+  if (e.key === 'Meta') liveInput.forget('key:');
   if (!emu || !running) return;
   // The page spent the down, so the guest never saw it; forwarding the
   // up would land an unmatched release code.
@@ -1962,8 +2168,10 @@ canvas.addEventListener('mousedown', (e) => {
     canvas.requestPointerLock?.();
   }
   emu.mouse_button(e.button, true);
+  liveInput.press(`mouse:${e.button}`, performance.now());
 });
 window.addEventListener('mouseup', (e) => {
+  liveInput.release(`mouse:${e.button}`, performance.now());
   if (!emu || !running) return;
   emu.mouse_button(e.button, false);
 });
@@ -2012,6 +2220,7 @@ let longPressTimer = 0;
 let stickTouch = null; // stick finger: {id, ox, oy}
 let stickDirs = { up: false, down: false, left: false, right: false };
 let fireTouchId = null;
+const padButtonTouches = new Map(); // touch id -> entry of the overlay's padButtons
 
 function resetTouchState() {
   clearTimeout(longPressTimer);
@@ -2025,6 +2234,7 @@ function resetTouchState() {
   stickTouch = null;
   stickDirs = { up: false, down: false, left: false, right: false };
   fireTouchId = null;
+  padButtonTouches.clear();
   updateTouchJoyUi();
 }
 
@@ -2039,6 +2249,7 @@ canvas.addEventListener(
     e.preventDefault();
     if (joyMode === 'touch') return touchJoyStart(e);
     const now = performance.now();
+    liveInput.press('touch', now);
     for (const t of e.changedTouches) {
       if (padTouch === null) {
         padTouch = { id: t.identifier, x: t.clientX, y: t.clientY, start: now, moved: 0 };
@@ -2083,6 +2294,7 @@ canvas.addEventListener(
 );
 
 function onTouchEnd(e) {
+  if (e.targetTouches.length === 0) liveInput.release('touch', performance.now());
   if (!emu || !running) return;
   e.preventDefault();
   if (joyMode === 'touch') return touchJoyEnd(e);
@@ -2110,6 +2322,20 @@ function onTouchEnd(e) {
 }
 canvas.addEventListener('touchend', onTouchEnd, { passive: false });
 canvas.addEventListener('touchcancel', onTouchEnd, { passive: false });
+
+// The rest of a CD32 pad, on the overlay while a CD32 runs: the coloured
+// buttons on an arc around fire, and the transport buttons in a row at the
+// top right. `x` and `y` are pixels from the fire button or from the corner.
+const TOUCH_PAD_BUTTONS = [
+  { name: 'button2', by: 'fire', x: -64, y: 0, color: '80,140,255' },
+  { name: 'green', by: 'fire', x: -45, y: -45, color: '90,220,110' },
+  { name: 'yellow', by: 'fire', x: 0, y: -64, color: '250,215,70' },
+  { name: 'rwd', by: 'corner', x: -128, y: 34, label: '<<' },
+  { name: 'play', by: 'corner', x: -80, y: 34, label: '>' },
+  { name: 'ffw', by: 'corner', x: -32, y: 34, label: '>>' },
+];
+const TOUCH_PAD_BUTTON_PX = 40;
+const TOUCH_PAD_SLOP_PX = 4;
 
 // The touch-joystick overlay: stick base and knob on the left, fire pad on
 // the right. Built lazily so desktop sessions never touch the DOM; inline
@@ -2139,7 +2365,20 @@ function ensureTouchJoyUi() {
   fire.style.font = '600 12px "IBM Plex Mono", ui-monospace, monospace';
   fire.style.color = 'rgba(255,255,255,0.6)';
   fire.style.letterSpacing = '0.1em';
-  touchJoyUi = { base, knob, fire };
+  const padButtons = TOUCH_PAD_BUTTONS.map((button) => {
+    const el = mk(TOUCH_PAD_BUTTON_PX);
+    const color = button.color ?? '255,255,255';
+    el.textContent = button.label ?? '';
+    el.style.font = fire.style.font;
+    el.style.color = fire.style.color;
+    el.style.borderColor = `rgba(${color},0.6)`;
+    const light = (held) => {
+      el.style.background = `rgba(${color},${held ? 0.5 : 0.15})`;
+    };
+    light(false);
+    return { ...button, el, light };
+  });
+  touchJoyUi = { base, knob, fire, padButtons };
   return touchJoyUi;
 }
 
@@ -2158,6 +2397,24 @@ function placeTouchJoyAtRest(ui) {
   put(ui.base, 0.22, 0.72);
   put(ui.knob, 0.22, 0.72);
   put(ui.fire, 0.8, 0.72);
+  for (const { el, by, x, y } of ui.padButtons) {
+    put(el, by === 'fire' ? 0.8 : 1, by === 'fire' ? 0.72 : 0);
+    el.style.left = `${parseFloat(el.style.left) + x}px`;
+    el.style.top = `${parseFloat(el.style.top) + y}px`;
+  }
+}
+
+// The CD32 pad button under a touch, if the overlay shows one there.
+function touchPadButtonAt(ui, touch) {
+  if (!cd32Running()) return null;
+  const p = shellPos(touch.clientX, touch.clientY);
+  const reach = TOUCH_PAD_BUTTON_PX / 2 + TOUCH_PAD_SLOP_PX;
+  return (
+    ui.padButtons.find(
+      ({ el }) =>
+        Math.hypot(p.x - parseFloat(el.style.left), p.y - parseFloat(el.style.top)) <= reach,
+    ) ?? null
+  );
 }
 
 function updateTouchJoyUi() {
@@ -2169,6 +2426,11 @@ function updateTouchJoyUi() {
   ui.knob.style.visibility = on ? 'visible' : 'hidden';
   ui.fire.style.visibility = on ? 'visible' : 'hidden';
   ui.fire.style.background = 'rgba(255,255,255,0.08)';
+  const held = new Set(padButtonTouches.values());
+  for (const button of ui.padButtons) {
+    button.el.style.visibility = on && cd32Running() ? 'visible' : 'hidden';
+    button.light(held.has(button));
+  }
 }
 
 function shellPos(clientX, clientY) {
@@ -2180,6 +2442,13 @@ function touchJoyStart(e) {
   const rect = canvas.getBoundingClientRect();
   const ui = ensureTouchJoyUi();
   for (const t of e.changedTouches) {
+    const button = touchPadButtonAt(ui, t);
+    if (button) {
+      padButtonTouches.set(t.identifier, button);
+      button.light(true);
+      applyTouchJoystick();
+      continue;
+    }
     const leftHalf = t.clientX < rect.left + rect.width / 2;
     if (leftHalf && stickTouch === null) {
       stickTouch = { id: t.identifier, ox: t.clientX, oy: t.clientY };
@@ -2240,6 +2509,10 @@ function touchJoyEnd(e) {
       fireTouchId = null;
       if (touchJoyUi) touchJoyUi.fire.style.background = 'rgba(255,255,255,0.08)';
       applyTouchJoystick();
+    } else if (padButtonTouches.has(t.identifier)) {
+      padButtonTouches.get(t.identifier).light(false);
+      padButtonTouches.delete(t.identifier);
+      applyTouchJoystick();
     }
   }
 }
@@ -2259,12 +2532,18 @@ for (let drive = 0; drive < PAGE_FLOPPY_DRIVES; drive++) {
   });
 }
 
+const readFile = async (file) => ({
+  bytes: new Uint8Array(await file.arrayBuffer()),
+  name: file.name,
+});
+
+$('kick').multiple = true; // the CD32's two ROMs
 $('kick').addEventListener('change', async (e) => {
-  const file = e.target.files[0];
+  const files = [...e.target.files];
   e.target.value = '';
-  if (!file) return;
+  if (!files.length) return;
   try {
-    fitRom(new Uint8Array(await file.arrayBuffer()), file.name);
+    fitRoms(await Promise.all(files.map(readFile)));
   } catch (err) {
     setLoadStatus(`ROM load failed: ${err.message ?? err}`);
   }
@@ -2274,7 +2553,8 @@ for (let drive = 0; drive < PAGE_FLOPPY_DRIVES; drive++) {
   $(`eject${drive || ''}`).addEventListener('click', () => {
     if (!emu) return;
     try {
-      emu.eject_floppy(drive);
+      if (emu.drive_connected(drive)) emu.eject_floppy(drive);
+      else pendingDisks[drive] = null;
       diskNames[drive] = null;
       setLoadStatus(`DF${drive} ejected`);
       updateStatusDisks();
@@ -2295,6 +2575,179 @@ $('reset').addEventListener('click', () => {
     setLoadStatus(`reset failed: ${err.message ?? err}`);
   }
 });
+
+// --- CD drive (CD32) -------------------------------------------------------
+// #cd (file input) and #ejectcd (button) come from the page shell or are
+// inserted here after the floppy controls. A disc is several files as often
+// as one - a cue sheet and the tracks it lists - so the picker takes them
+// all together, and does not filter: a cue sheet may name its files
+// anything. The files stay where they are and are read in parts while the
+// machine runs (cd-files.js), so the size of the disc costs no memory.
+
+const HAS_CD = typeof WebCd === 'function';
+
+function ensureCdControls() {
+  const df1 = $('df1');
+  if (df1 && !$('cd')) {
+    const label = document.createElement('label');
+    const df1Label = df1.closest('label');
+    if (df1Label) label.className = df1Label.className;
+    label.title = 'CD32 disc: a .cue with the files it lists, or a .chd, .nrg or .iso';
+    label.appendChild(document.createTextNode('Insert CD\u2026 '));
+    const input = document.createElement('input');
+    input.id = 'cd';
+    input.type = 'file';
+    input.multiple = true;
+    input.hidden = true;
+    label.appendChild(input);
+    (df1Label ?? df1).insertAdjacentElement('afterend', label);
+  }
+  const eject1 = $('eject1');
+  if (eject1 && !$('ejectcd')) {
+    const button = document.createElement('button');
+    button.id = 'ejectcd';
+    button.className = eject1.className;
+    button.textContent = 'Eject CD';
+    eject1.insertAdjacentElement('afterend', button);
+  }
+  if (!HAS_CD) {
+    for (const el of [$('cd')?.closest('label') ?? $('cd'), $('ejectcd')]) {
+      if (el) el.style.display = 'none';
+    }
+  }
+}
+ensureCdControls();
+
+// Whether the disc the page holds is in the running machine's drive.
+const discInDrive = () => !!cdDisc && emu?.cd_name?.() !== undefined;
+
+function forgetDisc() {
+  cdDisc?.close();
+  cdDisc = null;
+}
+
+// The disc on its way into a running CD32: parts of it are read before it
+// can go in.
+let cdOpening = null;
+
+function cancelCdOpen() {
+  cdOpening?.close();
+  cdOpening = null;
+}
+
+function ejectCd() {
+  requireLocalPage();
+  if (emu?.cd_name?.() !== undefined) emu.eject_cd();
+  forgetDisc();
+  updateStatusDisks();
+}
+
+// Take the picked or dropped files of one disc: into the drive of a running
+// CD32, or kept for the next one to boot. Before anything has booted, a CD
+// is reason enough to choose the CD32. Returns false when another pick or
+// Eject cancelled this one, which has then been reported.
+async function insertCd(files) {
+  requireLocalPage();
+  if (!HAS_CD) throw new Error('this build of the page has no CD drive');
+  const disc = new CdFiles(WebCd, files, (e) => {
+    if (disc !== cdDisc || !discInDrive()) return; // open() reports it
+    ejectCd();
+    setLoadStatus(`CD ejected: ${disc.main} can no longer be read (${e.message ?? e})`);
+  });
+  cancelCdOpen();
+  if (cd32Running()) {
+    const machine = emu;
+    cdOpening = disc;
+    setLoadStatus(`CD: opening ${disc.main}...`);
+    try {
+      await disc.open(() => {
+        if (disc !== cdOpening) throw new Error('cancelled');
+        if (machine !== emu) throw new Error('the machine was replaced');
+        return machine.insert_cd(disc.cd, disc.main);
+      });
+    } catch (e) {
+      if (disc !== cdOpening) return false;
+      cancelCdOpen();
+      throw e;
+    }
+    cdOpening = null;
+    forgetDisc();
+    cdDisc = disc;
+    updateStatusDisks();
+    setLoadStatus(`CD: ${disc.main}`);
+    return true;
+  }
+  forgetDisc();
+  cdDisc = disc;
+  if (!emu && matchModelOption('CD32')) {
+    chooseMachine('CD32');
+    setLoadStatus(`CD: ${disc.main} (inserts when the CD32 boots)`);
+  } else {
+    setLoadStatus(`CD: ${disc.main} - choose the CD32 machine to use it`);
+  }
+  return true;
+}
+
+function cdError(e) {
+  const missing = missingDiscFile(e);
+  return missing
+    ? `${missing} is missing; choose it together with the .cue file`
+    : `${e.message ?? e}`;
+}
+
+$('cd')?.addEventListener('change', async (e) => {
+  const files = [...e.target.files];
+  e.target.value = '';
+  if (!files.length) return;
+  try {
+    await insertCd(files);
+  } catch (err) {
+    setLoadStatus(`CD insert failed: ${cdError(err)}`);
+  }
+});
+
+$('ejectcd')?.addEventListener('click', () => {
+  if (!cdDisc && !cdOpening && emu?.cd_name?.() === undefined) return;
+  try {
+    ejectCd();
+    cancelCdOpen();
+    setLoadStatus('CD ejected');
+  } catch (err) {
+    setLoadStatus(`${err.message ?? err}`);
+  }
+});
+
+// The CD32's save memory. Games keep high scores and saves in 1 KB of
+// EEPROM on the board, so the browser keeps its contents from one visit to
+// the next the way the chip would.
+const CD32_NVRAM_STORAGE_KEY = 'copperline-cd32-nvram';
+let cd32Nvram = null; // the contents last seen, as stored
+
+function cd32NvramText(machine) {
+  const bytes = machine?.cd32_nvram?.();
+  return bytes ? btoa(String.fromCharCode(...bytes)) : null;
+}
+
+function loadCd32Nvram(machine) {
+  const stored = storedPref(CD32_NVRAM_STORAGE_KEY);
+  if (stored && machine.cd32_nvram?.()) {
+    try {
+      machine.load_cd32_nvram(Uint8Array.from(atob(stored), (c) => c.charCodeAt(0)));
+    } catch (e) {
+      console.warn('the stored CD32 save memory could not be used', e);
+    }
+  }
+  cd32Nvram = cd32NvramText(machine);
+}
+
+// Store what the guest has written since last time. A state load is not
+// the guest writing (see restoreState).
+function keepCd32Nvram() {
+  const text = cd32NvramText(emu);
+  if (text === null || text === cd32Nvram) return;
+  cd32Nvram = text;
+  storePref(CD32_NVRAM_STORAGE_KEY, text);
+}
 
 // --- fullscreen ------------------------------------------------------------
 // iPhone Safari has no element fullscreen (only <video> goes fullscreen
@@ -2421,7 +2874,7 @@ for (let drive = 0; drive < PAGE_FLOPPY_DRIVES; drive++) {
 updateFloppyImageControls();
 
 let cssFullscreen = false;
-let fsUi = null; // { bar, joy } - built lazily, like the touch-joystick UI
+let fsUi = null; // { bar, joy, ... } - built lazily, like the touch-joystick UI
 
 function isFullscreen() {
   return document.fullscreenElement !== null || cssFullscreen;
@@ -2432,7 +2885,7 @@ function ensureFsUi() {
   const bar = document.createElement('div');
   // The top-right corner sits in the letterbox in any orientation; the
   // safe-area offsets keep the buttons clear of notches and rounded corners.
-  // Four buttons do not fit a phone's width on one line, so the bar wraps
+  // The buttons do not fit a phone's width on one line, so the bar wraps
   // rather than running off the side of the screen.
   bar.style.cssText =
     'position:absolute;z-index:3;display:none;gap:0.5rem;' +
@@ -2465,10 +2918,12 @@ function ensureFsUi() {
   dev?.addEventListener('click', toggleHostKeyboard);
   const pause = mk(paused ? 'Resume' : 'Pause');
   pause.addEventListener('click', togglePause);
+  const warp = HAS_WARP ? mk(warpOn ? 'Warp off' : 'Warp') : null;
+  warp?.addEventListener('click', toggleWarp);
   const exit = mk('Exit');
   exit.addEventListener('click', exitFullscreen);
   shell.appendChild(bar);
-  fsUi = { bar, joy, kbd, dev, pause };
+  fsUi = { bar, joy, kbd, dev, pause, warp };
   return fsUi;
 }
 
@@ -2483,6 +2938,7 @@ function updateFsUi() {
   ui.kbd.textContent = kbdOpen ? 'Keys off' : 'Keys';
   if (ui.dev) ui.dev.textContent = hostKbdOpen ? 'Type off' : 'Type';
   ui.pause.textContent = paused ? 'Resume' : 'Pause';
+  if (ui.warp) ui.warp.textContent = warpOn ? 'Warp off' : 'Warp';
   ui.bar.style.display = 'flex';
 }
 
@@ -2812,9 +3268,22 @@ const kbdPointers = new Map();
 // unlock, and the physical release sends nothing at all.
 const kbdMods = new Map();
 
-function kbdSend(rawkey, pressed) {
+function sendRawKey(rawkey, pressed) {
   if (!emu || !running || !HAS_KEY_RAW) return;
   emu.key_raw(rawkey, pressed);
+}
+
+// Its press toggles the lock and its release is never sent.
+const RAW_CAPS_LOCK = 0x62;
+
+// A key of the drawn keyboard: held for as long as the finger is, so warp
+// yields to it like a real one. Text from the device's own keyboard is sent
+// as whole keystrokes and needs no yield.
+function kbdSend(rawkey, pressed) {
+  sendRawKey(rawkey, pressed);
+  if (rawkey === RAW_CAPS_LOCK) liveInput.touch(performance.now());
+  else if (pressed) liveInput.press(`kbd:${rawkey}`, performance.now());
+  else liveInput.release(`kbd:${rawkey}`, performance.now());
 }
 
 // Key size is whichever of three limits bites first. The row has to fit the
@@ -3290,6 +3759,7 @@ function releaseAllVirtualKeys() {
 // still down across a rebuild sends no phantom release to the new machine.
 function forgetVirtualKeys() {
   kbdPointers.clear();
+  liveInput.forget('kbd:');
   // Keystrokes still queued were typed at a machine that is not there any
   // more; the new one must not inherit half a word.
   hostKeyQueue.length = 0;
@@ -3558,7 +4028,7 @@ function pumpHostKeys() {
     if (!connected || document.hidden || !document.hasFocus() || frame < netplayHostKeyFrame) return;
     if (hostKeyQueue.length) {
       const [raw, pressed] = hostKeyQueue.shift();
-      kbdSend(raw, pressed);
+      sendRawKey(raw, pressed);
       // A stalled frame may already have sampled its input. Hold through the
       // next frame too so a queued tap cannot collapse to an all-released state.
       netplayHostKeyFrame = frame + 2;
@@ -3567,7 +4037,7 @@ function pumpHostKeys() {
   }
   for (let i = 0; i < HOST_KEYS_PER_FRAME && hostKeyQueue.length; i++) {
     const [raw, pressed] = hostKeyQueue.shift();
-    kbdSend(raw, pressed);
+    sendRawKey(raw, pressed);
   }
 }
 
@@ -3865,7 +4335,7 @@ function setPaused(next) {
     // A queue report can beat the first animation frame; the pre-pause
     // lastRafMs must not read as starvation.
     lastRafMs = performance.now();
-    requestAnimationFrame(tick);
+    scheduleTick();
   }
 }
 
@@ -4012,6 +4482,7 @@ const QUICK_SLOT = 'quick';
 const NAMED_SLOT_PREFIX = 'named:';
 // The remembered Kickstart's key in the roms store.
 const ROM_SLOT = 'kick';
+const CD32_ROM_SLOT = 'cd32';
 
 let quickStateInfo = null; // metadata of the stored quick state, when there is one
 
@@ -4067,9 +4538,10 @@ function stateRecord(bytes) {
     bytes,
     saved: new Date(),
     emulated: emu.emulated_seconds(),
-    rom: bootRom?.label ?? 'unknown',
+    rom: romForModel()?.label ?? 'unknown',
     df0: diskNames[0],
     df1: diskNames[1],
+    cd: discInDrive() ? cdDisc.main : null,
     machine: emu.machine_model?.() ?? machineModel ?? null,
   };
 }
@@ -4078,8 +4550,10 @@ function describeState(info) {
   if (!info) return '';
   const when = info.saved instanceof Date ? info.saved.toLocaleString() : 'unknown time';
   const machine = info.machine ? `${info.machine}, ` : '';
-  const disks = [info.df0, info.df1]
-    .map((name, drive) => (name ? `DF${drive}: ${name}` : null))
+  const disks = [
+    ...[info.df0, info.df1].map((name, drive) => (name ? `DF${drive}: ${name}` : null)),
+    info.cd ? `CD: ${info.cd}` : null,
+  ]
     .filter(Boolean)
     .join(', ');
   return `${when} - ${disks || 'no disks'} (${machine}${Math.round(info.emulated ?? 0)}s emulated)`;
@@ -4143,17 +4617,44 @@ function unbootAfterFailedStateLoad() {
 // Restore from a blob, whatever produced it. The core leaves the running
 // machine untouched when a blob does not parse, so a bad file costs the
 // visitor nothing but the message.
-function restoreState(bytes, source) {
+//
+// A state names the CD that was in the drive but does not hold it, so it
+// resumes from the disc the page has; without one the core says which.
+async function restoreState(bytes, source) {
   if (netplayBusy()) return false;
+  const machine = emu;
+  keepCd32Nvram();
   try {
-    emu.load_state(bytes);
+    if (cdDisc) {
+      const disc = cdDisc;
+      await disc.open(() => {
+        if (machine !== emu) throw new Error('the machine was replaced');
+        return machine.load_state_with_cd(bytes, disc.cd);
+      });
+    } else {
+      machine.load_state(bytes);
+    }
   } catch (e) {
-    setLoadStatus(`${source} failed to load: ${e.message ?? e}`);
+    const missing = missingDiscFile(e);
+    setLoadStatus(
+      missing
+        ? `${source} failed to load: insert the CD it was saved with first (${missing})`
+        : `${source} failed to load: ${e.message ?? e}`,
+    );
     return false;
   }
+  // The state's drive may be empty; a machine without one leaves the disc
+  // waiting for a CD32.
+  if (cdDisc && emu.cd_led() !== undefined && !discInDrive()) forgetDisc();
+  // The save memory came back with the rest. It replaces the browser's copy
+  // only once the guest writes to it: looking at an old state must not cost
+  // the saves made since.
+  cd32Nvram = cd32NvramText(emu);
+  offerCd32Pad(cd32Running());
   // A timeline jump invalidates both the old workload average and a pending
   // stride transition. Judge the restored scene on its own sustained cost.
   resetRenderStrideController();
+  lastStatEmulated = null;
   // Host-side settings are not part of the machine, so the page's own
   // choices are re-applied over the restored one; the state's idea of them
   // came from whatever session saved it.
@@ -4228,7 +4729,7 @@ async function loadStateFromFile(file) {
   }
   const machine = await machineForStateLoad();
   if (!machine.ready) return;
-  if (!restoreState(bytes, file.name) && machine.booted) unbootAfterFailedStateLoad();
+  if (!(await restoreState(bytes, file.name)) && machine.booted) unbootAfterFailedStateLoad();
 }
 
 async function quickSaveState() {
@@ -4272,7 +4773,7 @@ async function quickLoadState() {
   }
   const machine = await machineForStateLoad();
   if (!machine.ready) return;
-  if (!restoreState(record.bytes, 'this browser') && machine.booted) {
+  if (!(await restoreState(record.bytes, 'this browser')) && machine.booted) {
     unbootAfterFailedStateLoad();
   }
 }
@@ -4532,15 +5033,17 @@ async function refreshStatesPanel() {
     row.appendChild(b);
     return b;
   };
-  const romRow = mkRow();
-  if (storedRomInfo) {
+  if (!storedRoms.has(ROM_SLOT)) {
+    mkText(mkRow(), 'Kickstart: none remembered - load one and it sticks', true);
+  }
+  for (const [slot, { label, size }] of storedRoms) {
+    const romRow = mkRow();
     mkText(
       romRow,
-      `Kickstart: ${storedRomInfo.label} (${Math.round(storedRomInfo.size / 1024)} KB) - remembered for your next visit`,
+      `${slot === CD32_ROM_SLOT ? 'CD32 ROMs' : 'Kickstart'}: ${label} ` +
+        `(${Math.round(size / 1024)} KB) - remembered for your next visit`,
     );
-    mkBtn(romRow, 'Forget', forgetStoredRom);
-  } else {
-    mkText(romRow, 'Kickstart: none remembered - load one and it sticks', true);
+    mkBtn(romRow, 'Forget', () => forgetStoredRom(slot));
   }
   if (storageError) {
     mkText(mkRow(), `browser storage unavailable: ${storageError.message ?? storageError}`, true);
@@ -4606,7 +5109,7 @@ async function loadStoredState(key) {
   }
   const machine = await machineForStateLoad();
   if (!machine.ready) return;
-  if (!restoreState(record.bytes, `"${stateKeyName(key)}"`) && machine.booted) {
+  if (!(await restoreState(record.bytes, `"${stateKeyName(key)}"`)) && machine.booted) {
     unbootAfterFailedStateLoad();
   }
 }
@@ -4735,9 +5238,154 @@ floppySpeedSel.addEventListener('change', () => {
   setFloppySpeed(Number(floppySpeedSel.value));
 });
 
+// --- warp speed ------------------------------------------------------------
+// The desktop's Warp Speed (turbo): the whole machine runs as fast as this
+// computer can take it, or up to a chosen multiple of real time, with the
+// sound off. Unlike the floppy speed it shortens every wait, not just the
+// drive's. A page shell can host the hooks itself: #warp (button),
+// #warp-speed (select; option values are multiples of real time, 0 = flat
+// out) and #warp-yield (checkbox). The limit and the yield choice are
+// remembered per browser, but warp itself never is: a page that opened
+// silent and racing because of a click last week would look broken. ?warp=
+// and the config file's "warp" start it on.
+
+const HAS_WARP = typeof WebEmu.prototype?.run_warp === 'function';
+const WARP_SPEED_STORAGE_KEY = 'copperline-warp-speed';
+const WARP_YIELD_STORAGE_KEY = 'copperline-warp-yield';
+
+// A netplay session is paced by its peers.
+const warpActive = () => warpOn && HAS_WARP && !netplayBusy();
+
+function stepWarp(nowMs, render) {
+  const yielding = warpYields && liveInput.active(performance.now());
+  // Said once per stretch of warp, so the slowdown is not a mystery, and
+  // never over the message that warp is on.
+  if (yielding && !warpYieldHinted && !osdShowing()) {
+    warpYieldHinted = true;
+    showOsd('Warp at 1x while you click or type');
+  }
+  return emu.run_warp(
+    nowMs,
+    yielding ? 1 : warpSpeed,
+    document.hidden ? WARP_HIDDEN_BUDGET_MS : WARP_BUDGET_MS,
+    render,
+  );
+}
+
+// The hooks the shell leaves out go beside their nearest relatives, Pause
+// and the floppy speed, and take their looks from them, whether those came
+// from the shell or were inserted above.
+function buildWarpControls() {
+  let button = $('warp');
+  let speedSel = $('warp-speed');
+  let yieldBox = $('warp-yield');
+  const matching = (element, model) => {
+    element.className = model.className;
+    element.style.cssText = model.style.cssText;
+    return element;
+  };
+  if (!button) {
+    button = matching(document.createElement('button'), pauseBtn);
+    button.id = 'warp';
+    button.title = 'Run the whole machine as fast as this computer can, without sound';
+    pauseBtn.insertAdjacentElement('afterend', button);
+  }
+  let above = floppySpeedSel.closest('label') ?? floppySpeedSel;
+  const addRow = (...parts) => {
+    const row = matching(document.createElement('label'), above);
+    for (const part of parts) {
+      row.appendChild(typeof part === 'string' ? document.createTextNode(part) : part);
+    }
+    above.insertAdjacentElement('afterend', row);
+    above = row;
+  };
+  if (!speedSel) {
+    speedSel = matching(document.createElement('select'), floppySpeedSel);
+    speedSel.id = 'warp-speed';
+    addRow('Warp limit ', speedSel);
+  }
+  if (!yieldBox) {
+    yieldBox = document.createElement('input');
+    yieldBox.type = 'checkbox';
+    yieldBox.id = 'warp-yield';
+    addRow(yieldBox, ' Warp yields to input');
+  }
+  if (!speedSel.options.length) {
+    for (const speed of WARP_SPEEDS) {
+      const option = document.createElement('option');
+      option.value = String(speed);
+      option.textContent = warpSpeedLabel(speed);
+      speedSel.appendChild(option);
+    }
+  }
+  // An older bundle cannot warp; offer nothing rather than a dead button.
+  // Inline, for a shell's own display rules outrank the hidden attribute.
+  if (!HAS_WARP) {
+    for (const el of [button, speedSel, yieldBox]) {
+      (el.closest('label') ?? el).style.display = 'none';
+    }
+  }
+  return { button, speedSel, yieldBox };
+}
+const {
+  button: warpBtn,
+  speedSel: warpSpeedSel,
+  yieldBox: warpYieldBox,
+} = buildWarpControls();
+
+function setWarpLabel() {
+  const label = warpOn ? 'Warp off' : 'Warp';
+  warpBtn.textContent = label;
+  warpBtn.setAttribute('aria-pressed', String(warpOn));
+  if (fsUi?.warp) fsUi.warp.textContent = label;
+}
+setWarpLabel();
+
+function setWarp(on) {
+  if (!HAS_WARP || on === warpOn) return;
+  warpOn = on;
+  warpYieldHinted = false;
+  lastStatEmulated = null;
+  // Neither side's step costs say anything about the other's.
+  cancelRenderStrideTransition();
+  if (on) {
+    // The last moment of sound before warp would otherwise play on.
+    audioNode?.port.postMessage('flush');
+    queuedMs = 0;
+    audioGate.closed = false;
+  }
+  setWarpLabel();
+  if (emu && running) {
+    showOsd(on ? `Warp speed on (${warpSpeedLabel(warpSpeed)})` : 'Warp speed off');
+  }
+}
+
+function toggleWarp() {
+  if (!netplayBusy()) setWarp(!warpOn);
+}
+warpBtn.addEventListener('click', toggleWarp);
+
+function setWarpSpeed(speed, remember = true) {
+  if (!WARP_SPEEDS.includes(speed)) return;
+  warpSpeed = speed;
+  warpSpeedSel.value = String(speed);
+  if (remember) storePref(WARP_SPEED_STORAGE_KEY, warpSpeedLabel(speed));
+}
+warpSpeedSel.addEventListener('change', () => setWarpSpeed(Number(warpSpeedSel.value)));
+
+function setWarpYields(on, remember = true) {
+  warpYields = on;
+  warpYieldBox.checked = on;
+  if (remember) storePref(WARP_YIELD_STORAGE_KEY, on ? 'on' : 'off');
+}
+warpYieldBox.addEventListener('change', () => setWarpYields(warpYieldBox.checked));
+
+setWarpSpeed(parseWarpSpeed(storedPref(WARP_SPEED_STORAGE_KEY)) ?? 0, false);
+setWarpYields(storedPref(WARP_YIELD_STORAGE_KEY) !== 'off', false);
+
 // --- machine model ---------------------------------------------------------
 // Which Amiga the boot button builds: the A500 the page has always booted,
-// or an AGA A1200. Always visible like the floppy speed select: a page
+// an AGA A1200, or a CD32. Always visible like the floppy speed select: a page
 // shell can host its own <select id="machine"> wherever its control bar
 // wants it (option values are model names; data-default presets one), and
 // without the element the control inserts itself below the canvas. The
@@ -4751,7 +5399,7 @@ floppySpeedSel.addEventListener('change', () => {
 // page's copy of the inserted disk carry over, and the new machine powers
 // up - the browser version of picking another profile in the launcher.
 
-const MACHINE_LABELS = { A500: 'A500', A1200: 'A1200 (AGA)' };
+const MACHINE_LABELS = { A500: 'A500', A1200: 'A1200 (AGA)', CD32: 'CD32 (AGA, CD)' };
 
 // A labelled select below the canvas shell, the machine control's pattern,
 // shared by every self-inserted setting. Carries the hook id even when
@@ -4807,6 +5455,13 @@ function matchModelOption(name) {
   return [...machineSel.options].map((o) => o.value).find((v) => v && norm(v) === norm(name));
 }
 
+// Point the select and the next boot at `model`, which may boot another ROM.
+function chooseMachine(model) {
+  machineModel = model;
+  machineSel.value = model;
+  refreshBootButton();
+}
+
 function tryApplyRequestedMachine() {
   if (requestedMachine === null || !machineSel.options.length) return;
   const name = String(requestedMachine).trim();
@@ -4816,8 +5471,7 @@ function tryApplyRequestedMachine() {
   if (!name) return;
   const model = matchModelOption(name);
   if (model) {
-    machineModel = model;
-    machineSel.value = model;
+    chooseMachine(model);
   } else {
     console.warn(`unknown machine ${name}; keeping ${machineSel.value}`);
   }
@@ -4867,7 +5521,7 @@ function syncMachineSelect() {
 machineSel.addEventListener('change', () => {
   const model = machineSel.value;
   if (!model || model === machineModel) return;
-  machineModel = model;
+  chooseMachine(model);
   if (emu && running) {
     // Carry page-owned uploaded disks into the new machine; a disk that only
     // exists inside the old one (restored from a state) cannot come along.
@@ -5232,17 +5886,18 @@ function setTintMode(mode, remember) {
 }
 tintSel.addEventListener('change', () => setTintMode(tintSel.value, true));
 
-// --- display: monitor (CRT shader + bezel) -------------------------------
+// --- display: monitor (tube shader + bezel) ------------------------------
 // The desktop window's monitor look, ported to WebGL2: the CRT preset
 // (bowed tube face, scanlines, aperture grille, corner vignette - the
-// window's `[display] shader = "crt"`) and both of the desktop's bezel
+// window's `[display] shader = "crt"`), the TV preset (the same face fed
+// by a composite signal - `shader = "tv"`) and both of the desktop's bezel
 // styles (`[display] bezel = "1084" | "classic"`), composed exactly as
 // the desktop composes them: the preset paints the picture into the bezel
 // opening's bounding box first and the bezel frames it on top in
 // frame-only mode, so the moulding's rounded corners and recess clip the
 // preset's square viewport. The GLSL sources in initMonitorGl are
 // line-for-line ports of the desktop's WGSL
-// (src/video/window/shaders/{crt,bezel_1084,bezel_classic}.wgsl); keep
+// (src/video/window/shaders/{crt,tv,bezel_1084,bezel_classic}.wgsl); keep
 // them in step.
 //
 // On by default, like nothing else here, because it is the page's face: a
@@ -5254,24 +5909,41 @@ tintSel.addEventListener('change', () => setTintMode(tintSel.value, true));
 
 const MONITOR_STORAGE_KEY = 'copperline-monitor';
 // Each mode pairs a bezel style (the 1084 cabinet, the Classic frame, or
-// none) with the CRT preset on or off. The desktop keeps the two knobs
-// separate; a flat list keeps the one select simple, and the stored
-// values stable - "bezel" has meant the Classic frame alone since before
-// the 1084 front existed, and "1084" has always been the page's default
-// full-monitor look, which the cabinet now actually is.
-const MONITOR_MODES = ['1084', 'classic', 'crt', 'cabinet', 'bezel', 'plain'];
+// none) with a tube shader (the CRT preset, the TV preset, or none). The
+// desktop keeps the two knobs separate; a flat list keeps the one select
+// simple, and the stored values stable - "bezel" has meant the Classic
+// frame alone since before the 1084 front existed, and "1084" has always
+// been the page's default full-monitor look, which the cabinet now
+// actually is.
+const MONITOR_MODES = [
+  '1084',
+  'classic',
+  'crt',
+  'tv-1084',
+  'tv-classic',
+  'tv',
+  'cabinet',
+  'bezel',
+  'plain',
+];
 const MONITOR_COMPOSITION = {
-  1084: { crt: true, bezel: '1084' },
-  classic: { crt: true, bezel: 'classic' },
-  crt: { crt: true, bezel: null },
-  cabinet: { crt: false, bezel: '1084' },
-  bezel: { crt: false, bezel: 'classic' },
-  plain: { crt: false, bezel: null },
+  1084: { shader: 'crt', bezel: '1084' },
+  classic: { shader: 'crt', bezel: 'classic' },
+  crt: { shader: 'crt', bezel: null },
+  'tv-1084': { shader: 'tv', bezel: '1084' },
+  'tv-classic': { shader: 'tv', bezel: 'classic' },
+  tv: { shader: 'tv', bezel: null },
+  cabinet: { shader: null, bezel: '1084' },
+  bezel: { shader: null, bezel: 'classic' },
+  plain: { shader: null, bezel: null },
 };
 const MONITOR_LABELS = {
   1084: '1084 (CRT + cabinet)',
   classic: 'Classic (CRT + bezel)',
   crt: 'CRT filter',
+  'tv-1084': 'TV + 1084 cabinet',
+  'tv-classic': 'TV + Classic bezel',
+  tv: 'TV filter',
   cabinet: '1084 cabinet',
   bezel: 'Classic bezel',
   plain: 'Plain',
@@ -5295,14 +5967,19 @@ const MONITOR_1084_WELL_BOTTOM = 0.117 * MONITOR_1084_WEIGHT;
 const MONITOR_1084_CHIN = 0.1356 * MONITOR_1084_WEIGHT;
 const MONITOR_1084_OPENING_SCALE =
   1 / (1 + MONITOR_1084_TOP + MONITOR_1084_WELL_BOTTOM + MONITOR_1084_CHIN);
-// The CRT preset's look parameters, the desktop's uniforms_for table for
-// ShaderKind::Crt: the tube curvature of the 1084's Philips M34EAQ10X
-// datasheet arcs, the corner falloff, and the radius the preset clips its
-// face corners to (crt.wgsl CORNER_RADIUS), which a bezel's aperture
-// opens to so the moulding always covers the face's own edge.
-const MONITOR_CRT_CURVATURE = 0.3;
-const MONITOR_CRT_VIGNETTE = 0.15;
-const MONITOR_CRT_FACE_RADIUS = 0.0826;
+// The tube presets' look parameters, the desktop's preset_look table for
+// ShaderKind::Crt and ShaderKind::Tv: the mask kind and the corner
+// falloff, which differ, then what the two share - the tube curvature of
+// the 1084's Philips M34EAQ10X datasheet arcs, and the radius a preset
+// clips its face corners to (CORNER_RADIUS in both WGSL sources), which a
+// bezel's aperture opens to so the moulding always covers the face's own
+// edge.
+const MONITOR_TUBE_LOOK = {
+  crt: { mask: 1.0, vignette: 0.15 },
+  tv: { mask: 3.0, vignette: 0.22 },
+};
+const MONITOR_TUBE_CURVATURE = 0.3;
+const MONITOR_TUBE_FACE_RADIUS = 0.0826;
 
 // Screen-tint selector for the shaders' in-picture tint chains, keyed by
 // the tint select's values.
@@ -5501,12 +6178,174 @@ void main() {
 }
 `;
 
+  // The TV preset, ported from shaders/tv.wgsl: the same bowed face fed by
+  // a composite signal instead of RGB. Luma and colour difference are
+  // low-passed along the line by their own bandwidths, the beam's spot
+  // swells with the drive on each gun, a staggered slot mask replaces the
+  // grille, and light scattered in the face glass haloes anything bright.
+  // The derivations of every constant are with the WGSL source.
+  const FS_TV = `#version 300 es
+${FS_COMMON}
+uniform vec4 u_params;  // x: strength, y: scanline count, z: mask kind, w: curvature
+uniform vec4 u_params2; // x: vignette, y: hi-res pixels across the rect drawn
+
+const float TAU = 6.283185307179586;
+const float SQRT_2 = 1.4142135623730951;
+const float GOLDEN_ANGLE = 2.399963229728653;
+const float LUMA_SIGMA = 0.63;
+const float CHROMA_SIGMA = 1.9;
+const int TAPS = 4;
+const float VIDEO_GAMMA = 2.2;
+const float BEAM_DIM = 0.20;
+const float BEAM_BRIGHT = 0.42;
+const float MASK_DIM = 0.5;
+const int SLOT_ROWS = 4;
+const float WEB_DIM = 0.6;
+const float MASK_BOOST = 1.4;
+const int HALO_TAPS = 16;
+const float HALO_RADIUS = 14.0;
+const float HALATION = 0.07;
+const float CORNER_RADIUS = 0.0826;
+const float GLASS_GLOW = 0.01;
+
+vec2 warp(vec2 uv, float k, float aspect) {
+  vec2 c = uv * 2.0 - 1.0;
+  float r2 = c.x * c.x + c.y * c.y * aspect * aspect;
+  vec2 bowed = c * (1.0 + k * r2 * 0.25);
+  vec2 m = vec2(1.0 + k * 0.25, 1.0 + k * 0.25 * aspect * aspect);
+  return (bowed / m) * 0.5 + 0.5;
+}
+
+// The Gauss error function: Abramowitz and Stegun 7.1.26.
+vec3 erf3(vec3 x) {
+  vec3 a = abs(x);
+  vec3 t = vec3(1.0) / (vec3(1.0) + 0.3275911 * a);
+  vec3 poly = t * (0.254829592 + t * (-0.284496736 + t * (1.421413741
+    + t * (-1.453152027 + t * 1.061405429))));
+  return sign(x) * (vec3(1.0) - poly * exp(-a * a));
+}
+
+// The beam profile averaged over a fragment's height, summed over the
+// lines near enough to reach it.
+vec3 beam_profile(float t, float foot, vec3 sigma) {
+  float e = t - roundEven(t);
+  vec3 k = vec3(1.0) / (sigma * SQRT_2);
+  vec3 sum = vec3(0.0);
+  for (int j = -2; j <= 2; j++) {
+    float c = e - float(j);
+    sum += erf3((c + 0.5 * foot) * k) - erf3((c - 0.5 * foot) * k);
+  }
+  return sum * (0.5 / foot);
+}
+
+vec3 to_video(vec3 light) {
+  return pow(max(light, vec3(0.0)), vec3(1.0 / VIDEO_GAMMA));
+}
+
+vec3 to_light(vec3 video) {
+  return pow(max(video, vec3(0.0)), vec3(VIDEO_GAMMA));
+}
+
+vec3 rgb_to_yuv(vec3 c) {
+  float y = dot(c, vec3(0.299, 0.587, 0.114));
+  return vec3(y, 0.492111 * (c.b - y), 0.877283 * (c.r - y));
+}
+
+vec3 yuv_to_rgb(vec3 c) {
+  return vec3(
+    c.x + 1.139883 * c.z,
+    c.x - 0.394642 * c.y - 0.580622 * c.z,
+    c.x + 2.032062 * c.y);
+}
+
+float hires_step() {
+  return 1.0 / max(u_params2.y, 1.0);
+}
+
+vec3 composite(vec2 uv) {
+  float dx = hires_step();
+  float luma = 0.0;
+  float luma_w = 0.0;
+  vec2 chroma = vec2(0.0);
+  float chroma_w = 0.0;
+  for (int i = -TAPS; i <= TAPS; i++) {
+    float x = float(i);
+    vec3 yuv = rgb_to_yuv(to_video(sample_display(uv + vec2(x * dx, 0.0))));
+    float wy = exp(-x * x / (2.0 * LUMA_SIGMA * LUMA_SIGMA));
+    float wc = exp(-x * x / (2.0 * CHROMA_SIGMA * CHROMA_SIGMA));
+    luma += yuv.x * wy;
+    luma_w += wy;
+    chroma += yuv.yz * wc;
+    chroma_w += wc;
+  }
+  return yuv_to_rgb(vec3(luma / luma_w, chroma / chroma_w));
+}
+
+vec3 halation(vec2 uv, vec2 px, float aspect) {
+  float turn = TAU * fract(52.9829189 * fract(dot(px, vec2(0.06711056, 0.00583715))));
+  float radius = HALO_RADIUS * hires_step();
+  vec2 spread = vec2(radius, radius / max(aspect, 1e-6));
+  vec3 sum = vec3(0.0);
+  float weight = 0.0;
+  for (int i = 0; i < HALO_TAPS; i++) {
+    float r = sqrt((float(i) + 0.5) / float(HALO_TAPS));
+    float a = float(i) * GOLDEN_ANGLE + turn;
+    float w = exp(-2.0 * r * r);
+    sum += sample_display(uv + vec2(cos(a), sin(a)) * r * spread) * w;
+    weight += w;
+  }
+  return sum / weight;
+}
+
+void main() {
+  float strength = clamp(u_params.x, 0.0, 1.0);
+  vec2 uv = clamp(v_uv, 0.0, 1.0);
+  float aspect = u_size.y / max(u_size.x, 1.0);
+  vec2 wuv = mix(uv, warp(uv, u_params.w, aspect), strength);
+  vec3 base = sample_display(uv);
+
+  vec3 video = composite(uv);
+  vec3 picture = mix(base, to_light(video), strength);
+
+  float lines = max(u_params.y, 1.0);
+  float t = uv.y * lines - 0.5;
+  float foot = clamp(lines / max(u_size.y, 1.0), 1e-3, 1.0);
+  vec3 sigma = mix(vec3(BEAM_DIM), vec3(BEAM_BRIGHT), clamp(video, 0.0, 1.0));
+  vec3 beam = beam_profile(t, foot, sigma);
+
+  vec2 px = uv * u_size.xy;
+  int col = int(floor(px.x));
+  int phase = col % 3;
+  int stagger = ((col / 3) & 1) == 1 ? SLOT_ROWS / 2 : 0;
+  bool web = (int(floor(px.y)) + stagger) % SLOT_ROWS == SLOT_ROWS - 1;
+  vec3 mask = vec3(
+    phase == 0 ? 1.0 : MASK_DIM,
+    phase == 1 ? 1.0 : MASK_DIM,
+    phase == 2 ? 1.0 : MASK_DIM) * (web ? WEB_DIM : 1.0) * MASK_BOOST;
+
+  vec2 c = uv * 2.0 - 1.0;
+  float vig = max(1.0 - clamp(u_params2.x, 0.0, 1.0) * dot(c, c), 0.0);
+
+  vec3 shaded = picture * mix(vec3(1.0), beam * mask * vig, strength);
+  vec3 halo = halation(uv, px, aspect) * (HALATION * strength);
+  vec3 glow = vec3(GLASS_GLOW * strength);
+
+  vec2 fh = vec2(1.0, aspect);
+  float rc = CORNER_RADIUS * strength;
+  vec2 q = abs((wuv * 2.0 - 1.0) * fh) - fh + vec2(rc);
+  float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - rc;
+  float aa = max(fwidth(d), 1e-6);
+  float face = 1.0 - clamp(d / aa + 0.5, 0.0, 1.0);
+  fragColor = vec4(srgb_encode((shaded + halo + glow) * face), 1.0);
+}
+`;
+
   // The Classic bezel, ported from shaders/bezel_classic.wgsl: the plain
   // plastic front frame, with the picture seated in a rounded opening by
   // a moulded insert, the power LED on the bottom band and the Copperline
   // logotype printed on its left. Two modes via u_params.x, exactly as on
   // the desktop: alone (0) the pass draws frame and picture; under the
-  // CRT preset (1, frame-only) it discards the opening interior and
+  // tube preset (1, frame-only) it discards the opening interior and
   // frames what the preset painted.
   const FS_BEZEL_CLASSIC = `#version 300 es
 ${FS_COMMON}
@@ -6257,6 +7096,7 @@ void main() {
     texH: 0,
     plain: null,
     crt: null,
+    tv: null,
     bezel1084: null,
     bezelClassic: null,
     sticker: null,
@@ -6267,6 +7107,7 @@ void main() {
   const build = () => {
     renderer.plain = program(FS_PLAIN, 'monitor plain');
     renderer.crt = program(FS_CRT, 'monitor crt');
+    renderer.tv = program(FS_TV, 'monitor tv');
     renderer.bezel1084 = program(FS_BEZEL_1084, 'monitor 1084 bezel');
     renderer.bezelClassic = program(FS_BEZEL_CLASSIC, 'monitor classic bezel');
     renderer.sticker = program(FS_STICKER, 'monitor stickers');
@@ -6354,7 +7195,7 @@ function presentFrameMonitor(width, rows, changed) {
     }
     uploadMsThisSecond += performance.now() - uploadStart;
   }
-  // The CRT pass suspends when the scan has no 15 kHz line structure to
+  // The tube pass suspends when the scan has no 15 kHz line structure to
   // draw (a programmable scan; 0 from the getter), like the desktop's
   // preset, leaving the bezel - which frames any scan - or the plain
   // blit. An older wasm bundle has no getter; half the presented rows is
@@ -6410,12 +7251,12 @@ function monitorDraw(width, rows, crtLines) {
     canvas.height = h;
   }
   const comp = MONITOR_COMPOSITION[monitorMode];
-  const crtOn = comp.crt && crtLines > 0;
+  const tube = crtLines > 0 ? comp.shader : null;
   const bezelStyle = comp.bezel;
   // The effect passes resample through a linear filter like the desktop's
   // shader sampler (part of the tube look); the plain blit keeps the 2D
   // path's crisp nearest scale.
-  const filter = crtOn || bezelStyle ? gl.LINEAR : gl.NEAREST;
+  const filter = tube || bezelStyle ? gl.LINEAR : gl.NEAREST;
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
   const tint = MONITOR_TINT_INDEX[tintMode] ?? 0;
@@ -6438,12 +7279,25 @@ function monitorDraw(width, rows, crtLines) {
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   };
   // The scanline count is the beam lines across the rect drawn, not the
-  // whole display: a crop carries its share of them.
-  const crtUniformsFor = (lines) => (p) => {
-    gl.uniform4f(p.u.u_params, 1.0, lines, 1.0, MONITOR_CRT_CURVATURE);
-    gl.uniform4f(p.u.u_params2, MONITOR_CRT_VIGNETTE, 0, 0, 0);
+  // whole display: a crop carries its share of them. So is the column
+  // count the TV preset scales its composite blur by, in hi-res pixels: on
+  // every scan a tube pass draws, the presentation holds one texel per
+  // hi-res pixel (only programmable scans supersample it).
+  const drawTube = (vx, vy, vw, vh, lines, src) => {
+    const look = MONITOR_TUBE_LOOK[tube];
+    draw(
+      monitorGl[tube],
+      vx,
+      vy,
+      vw,
+      vh,
+      (p) => {
+        gl.uniform4f(p.u.u_params, 1.0, lines, look.mask, MONITOR_TUBE_CURVATURE);
+        gl.uniform4f(p.u.u_params2, look.vignette, src ? src[2] : width, 0, 0);
+      },
+      src,
+    );
   };
-  const crtUniforms = crtUniformsFor(crtLines);
 
   if (bezelStyle) {
     // A drawn front's fixed opening owns the glass: no layout draw here.
@@ -6468,7 +7322,7 @@ function monitorDraw(width, rows, crtLines) {
       ox = Math.round((w - ow) * 0.5);
       oy = Math.round((h - oh) * MONITOR_OPENING_TOP_SHARE);
     }
-    if (crtOn) draw(monitorGl.crt, ox, oy, ow, oh, crtUniforms);
+    if (tube) drawTube(ox, oy, ow, oh, crtLines);
     const bezelProg = bezelStyle === '1084' ? monitorGl.bezel1084 : monitorGl.bezelClassic;
     draw(bezelProg, 0, 0, w, h, (p) => {
       gl.uniform4f(p.u.u_opening, ox / w, oy / h, ow / w, oh / h);
@@ -6478,10 +7332,10 @@ function monitorDraw(width, rows, crtLines) {
       // The page runs the preset at full strength or not at all.
       gl.uniform4f(
         p.u.u_params,
-        crtOn ? 1.0 : 0.0,
-        crtOn ? MONITOR_CRT_CURVATURE : 0.0,
-        crtOn ? MONITOR_CRT_FACE_RADIUS : 0.0,
-        crtOn ? 1.0 : 0.0,
+        tube ? 1.0 : 0.0,
+        tube ? MONITOR_TUBE_CURVATURE : 0.0,
+        tube ? MONITOR_TUBE_FACE_RADIUS : 0.0,
+        tube ? 1.0 : 0.0,
       );
     });
     if (bezelStickers.length && monitorGl.sticker) {
@@ -6554,14 +7408,14 @@ function monitorDraw(width, rows, crtLines) {
       gl.clearColor(0, 0, 0, 1);
       gl.clear(gl.COLOR_BUFFER_BIT);
       const src = [lay.sx, lay.sy, lay.sw, lay.sh];
-      if (crtOn) {
+      if (tube) {
         const lines = crtLines * (lay.sh / Math.max(rows, 1));
-        draw(monitorGl.crt, lay.dx, lay.dy, lay.dw, lay.dh, crtUniformsFor(lines), src);
+        drawTube(lay.dx, lay.dy, lay.dw, lay.dh, lines, src);
       } else {
         draw(monitorGl.plain, lay.dx, lay.dy, lay.dw, lay.dh, undefined, src);
       }
-    } else if (crtOn) {
-      draw(monitorGl.crt, 0, 0, w, h, crtUniforms);
+    } else if (tube) {
+      drawTube(0, 0, w, h, crtLines);
     } else {
       draw(monitorGl.plain, 0, 0, w, h);
     }
@@ -6864,6 +7718,9 @@ function updateStatusDisks() {
     const writable = name && emu.floppy_write_protected?.(drive) === false;
     parts.push(`DF${drive}: ${name ?? '-'}${writable ? ' [writable]' : ''}`);
   }
+  if (emu.cd_led() !== undefined) {
+    parts.push(`CD: ${discInDrive() ? cdDisc.main : (emu.cd_name?.() ?? '-')}`);
+  }
   const text = parts.join('  ');
   if (text !== sb.disksText) {
     sb.disksText = text;
@@ -7114,9 +7971,11 @@ function bugReportHref() {
       // The running machine's own description when there is one (it also
       // tracks state loads); otherwise what the next boot would build.
       `machine = ${toml(emu?.machine_summary?.() ?? machineModel ?? 'A500 (default)')}`,
-      `kickstart = ${toml(bootRom?.label ?? 'none')}`,
+      `kickstart = ${toml(romForModel()?.label ?? 'none')}`,
       `df0 = ${toml(diskNames[0] ?? 'empty')}`,
       `df1 = ${toml(diskNames[1] ?? 'empty')}`,
+      `cd = ${toml(cdDisc?.main ?? 'empty')}`,
+      `warp = ${toml(warpOn ? warpSpeedLabel(warpSpeed) : 'off')}`,
       `joystick = ${toml(joyMode)}`,
       // The emulated presentation and the canvas backing store; under
       // the monitor path the latter is display-resolution, so a size
@@ -7196,10 +8055,11 @@ function ensureDropHint() {
     return { box, heading, note };
   };
   dropZones = { insert: zone('Insert disk'), reset: zone('Insert and reset') };
-  dropZones.reset.note.textContent = 'boots from DF0:';
   const footer = document.createElement('div');
   footer.style.cssText = 'text-align:center;font-size:0.8rem;font-weight:400;opacity:0.75;';
-  footer.textContent = '.rom loads a Kickstart - .clstate restores a saved state';
+  footer.textContent =
+    '.rom loads a Kickstart - .cue, .chd, .nrg or .iso goes in the CD32 - ' +
+    '.clstate restores a saved state';
   dropHint.appendChild(footer);
   shell.appendChild(dropHint);
   return dropHint;
@@ -7225,7 +8085,12 @@ function showDropHint(on, zone = 'insert') {
   ensureDropHint().style.display = on ? 'flex' : 'none';
   if (!on) return;
   dropZones.reset.box.style.display = emu ? 'flex' : 'none';
-  dropZones.insert.note.textContent = emu ? 'into DF0:' : 'into DF0: at boot';
+  dropZones.insert.note.textContent = cd32Running()
+    ? 'into the CD drive'
+    : emu
+      ? 'into DF0:'
+      : 'into DF0: at boot';
+  dropZones.reset.note.textContent = cd32Running() ? 'boots from the CD' : 'boots from DF0:';
   for (const [name, { box }] of Object.entries(dropZones)) {
     const lit = name === zone;
     box.style.background = lit ? 'rgba(0,85,170,0.6)' : 'transparent';
@@ -7237,6 +8102,20 @@ function showDropHint(on, zone = 'insert') {
 async function handleDroppedFiles(files, zone = 'insert') {
   const list = Array.from(files ?? []);
   if (!list.length) return;
+  // The files of a disc come together, are never read whole, and so are
+  // not held to the size of a floppy image.
+  if (list.some((f) => isDiscFile(f.name))) {
+    try {
+      const inserted = await insertCd(list);
+      if (inserted && zone === 'reset' && emu && discInDrive()) {
+        emu.reset();
+        setLoadStatus(`Reset with CD: ${cdDisc.main}`);
+      }
+    } catch (err) {
+      setLoadStatus(`drop failed: ${cdError(err)}`);
+    }
+    return;
+  }
   const oversize = list.find((f) => f.size > DISK_URL_MAX_BYTES);
   if (oversize) {
     setLoadStatus(`${oversize.name}: file too large`);
@@ -7250,22 +8129,22 @@ async function handleDroppedFiles(files, zone = 'insert') {
     await loadStateFromFile(state);
     return;
   }
-  // One drive and one ROM socket: the first of each kind wins, extras
-  // are ignored.
-  const rom = list.find((f) => /\.rom$/i.test(f.name));
+  // One drive: the first disk wins, extras are ignored. ROMs are taken
+  // together, for the CD32 has two.
+  const roms = list.filter((f) => /\.rom$/i.test(f.name));
   const disk = list.find((f) => !/\.rom$/i.test(f.name));
   try {
     // Both files are read before either is fitted: fitting a ROM restarts
     // the machine, and a wait for the disk after that would let it boot
     // whatever disk was in DF0 before.
-    const romBytes = rom ? new Uint8Array(await rom.arrayBuffer()) : null;
+    const romImages = await Promise.all(roms.map(readFile));
     const diskBytes = disk ? new Uint8Array(await disk.arrayBuffer()) : null;
-    if (romBytes) fitRom(romBytes, rom.name);
+    if (romImages.length) fitRoms(romImages);
     if (diskBytes) {
       insertDisk(diskBytes, disk.name);
       // A fitted ROM has power-cycled the machine already; otherwise the
       // reset half boots the disk just inserted.
-      if (zone === 'reset' && emu && !rom) {
+      if (zone === 'reset' && emu?.drive_connected(0) && !roms.length) {
         emu.reset();
         lastFddTrack = null; // desktop clears its track latch on reset too
         setLoadStatus(`Reset with DF0: ${disk.name}`);
@@ -7310,25 +8189,29 @@ const pageParams = new URLSearchParams(location.search);
 // Optional copperline.json next to the page: a site sets its defaults in
 // one hand-editable file instead of touching the shell or this glue. All
 // keys are optional; a missing or invalid file is simply no defaults.
-// Link parameters (?df0=/df1=, ?kick=, ?machine=, ?joy=, ?fdspeed=) override
-// the file, and anything the visitor changes by hand wins as usual.
+// Link parameters (?df0=/df1=, ?kick=, ?machine=, ?joy=, ?fdspeed=, ?warp=)
+// override the file, and anything the visitor changes by hand wins as usual.
 //
 //   {
 //     "machine": "A1200",            machine model (WebEmu.models() lists them)
 //     "video": "NTSC",               video standard, like ?video= (PAL|NTSC)
-//     "kick": "roms/kick31.rom",     same-origin path, like ?kick=
+//     "kick": "roms/kick31.rom",     same-origin path, like ?kick=; a list of
+//                                    two for the CD32's Kickstart and extended ROM
 //     "df0": "adf/demo.adf",         URL, like ?df0=
 //     "df1": "adf/demo-disk2.adf",   optional second-drive URL
 //     "floppy_sounds": false,        preset the drive-sounds toggle
 //     "mono_audio": true,            preset the mono-audio toggle
 //     "floppy_speed": 800,           100|200|400|800|0 (0 = turbo)
+//     "warp": "max",                 start at warp speed: max|2|4|8|16, or
+//                                    true for the visitor's own limit
 //     "overscan": "full",            starting view (tv|smart|full); a visitor's
 //                                    own remembered choice wins
 //     "tint": "green",               starting screen tint (none|bw|green|
 //                                    amber|sepia); same visitor rule
 //     "monitor": "plain",            starting monitor presentation
-//                                    (1084|classic|crt|cabinet|bezel|plain,
-//                                    default 1084); same visitor rule
+//                                    (1084|classic|crt|tv-1084|tv-classic|
+//                                    tv|cabinet|bezel|plain, default 1084);
+//                                    same visitor rule
 //     "scaling": "integer",          starting presentation scaling
 //                                    (smooth|integer); same visitor rule
 //     "autocrop": true,              crop to the display the program draws;
@@ -7393,9 +8276,10 @@ async function startup() {
       pageParams.get(key) ?? (typeof cfg[key] === 'string' ? cfg[key] : null);
     if (linkedDisk) fetches.push(insertDiskFromUrl(linkedDisk, drive));
   }
-  const linkedKick =
-    pageParams.get('kick') ?? (typeof cfg.kick === 'string' ? cfg.kick : null);
-  if (linkedKick) fetches.push(fitRomFromUrl(linkedKick));
+  // Twice in the link, or a list in the file, for the CD32's two ROMs.
+  const linkedKicks = pageParams.has('kick') ? pageParams.getAll('kick') : [cfg.kick ?? []].flat();
+  const kickUrls = linkedKicks.filter((url) => typeof url === 'string' && url);
+  if (kickUrls.length) fetches.push(fitRomFromUrl(...kickUrls));
 
   // Starting machine model: the shell's data-default on the #machine
   // select or the config file's "machine", overridden per link by
@@ -7477,6 +8361,7 @@ async function startup() {
     $('joy').dataset.default ??
     ''
   ).trim();
+  if (requestedJoy) joyModeChosen = true;
   if (requestedJoy && requestedJoy !== joyMode) {
     if (JOY_MODES.includes(requestedJoy)) setJoyMode(requestedJoy);
     else if (requestedJoy === 'touch') setJoyMode('keys');
@@ -7493,6 +8378,20 @@ async function startup() {
     setFloppySpeed(requestedSpeed === 'turbo' ? 0 : Number(requestedSpeed));
   } else {
     setFloppySpeed(Number(floppySpeedSel.value));
+  }
+
+  // Warp from the start, and its limit: ?warp=max|2|4|8|16 or the config
+  // file's "warp" (the same names, or true for the remembered limit).
+  const requestedWarp = pageParams.get('warp') ?? cfg.warp;
+  if (requestedWarp === true) setWarp(true);
+  else if (requestedWarp !== undefined && requestedWarp !== false) {
+    const speed = parseWarpSpeed(requestedWarp);
+    if (speed === null) {
+      console.warn(`unknown warp limit ${requestedWarp}; expected max, 2, 4, 8 or 16`);
+    } else {
+      setWarpSpeed(speed, false);
+      setWarp(true);
+    }
   }
 
   // Autoboot: a page dedicated to one demo or the BBS can land straight in
@@ -7522,6 +8421,7 @@ if (typeof WebEmu.prototype.start_netplay === 'function') {
       // disk still on hand. Checked when hosting starts and again when the
       // media is captured for the connection.
       check: () => {
+        if (cd32Selected()) throw new Error('Netplay has no CD32: choose the A500 or A1200');
         if (!wasm || !bootRom) throw new Error('Load a ROM before setting up netplay');
         keepUploadedDisksForRebuild();
         for (let drive = 0; drive < PAGE_FLOPPY_DRIVES; drive++) {
@@ -7529,6 +8429,7 @@ if (typeof WebEmu.prototype.start_netplay === 'function') {
         }
       },
       prepare: async (link, { receiveMedia }) => {
+        if (!receiveMedia && cd32Selected()) throw new Error('Netplay has no CD32: choose the A500 or A1200');
         if (!wasm || (!receiveMedia && !bootRom)) throw new Error('Load a ROM before setting up netplay');
         keepUploadedDisksForRebuild();
         const disks = pendingDisks.slice();
@@ -7544,6 +8445,7 @@ if (typeof WebEmu.prototype.start_netplay === 'function') {
         if (statesPanelOpen) toggleStatesPanel();
         running = false;
         paused = false;
+        setWarp(false);
         netplayMachineReady = false;
         document.exitPointerLock?.();
         forgetVirtualKeys();

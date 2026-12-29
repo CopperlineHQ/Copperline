@@ -20,7 +20,7 @@ use copperline::bus::PortDevice;
 use copperline::chipset::agnus::VideoStandard;
 use copperline::config::{
     machine_profile_defaults, parse_machine_model, parse_video_standard, Config, DisplayScaling,
-    Overscan, TvCentre, TV_H_CENTRE_RANGE, TV_V_CENTRE_RANGE,
+    Overscan, TvCentre, TV_H_CENTRE_RANGE, TV_V_CENTRE_RANGE, WARP_MAX_FRAME_CAP,
 };
 use copperline::emulator::{build_machine, Emulator};
 use copperline::serial::{ChannelSerialHandle, ChannelSerialSink};
@@ -29,6 +29,7 @@ use copperline::video::deinterlace::Deinterlacer;
 use copperline::video::{bitplane, present_common, FB_WIDTH, MAX_CANVAS_PIXELS};
 use wasm_bindgen::prelude::*;
 
+mod cd;
 mod netplay;
 
 #[wasm_bindgen(start)]
@@ -203,6 +204,15 @@ fn take_integral_delta(value: &mut f64) -> i32 {
 /// pause, ...). Mirrors the native pacer's `MAX_REALTIME_CATCHUP`.
 const MAX_CATCHUP_SECONDS: f64 = 0.1;
 
+/// A warped `run`: how much faster than the wall clock the machine is
+/// chased, and how long the call may hold the page's only thread.
+#[derive(Clone, Copy)]
+struct Warp {
+    /// Multiple of real time; infinite runs flat out for the whole budget.
+    multiple: f64,
+    budget_ms: f64,
+}
+
 #[wasm_bindgen]
 pub struct WebEmu {
     netplay: Option<copperline::netplay::Connection<copperline::netplay::PacketQueue>>,
@@ -248,6 +258,10 @@ pub struct WebEmu {
     /// Wall-clock/emulated-time pair the pacer chases from; None until the
     /// first `run` call after (re)boot.
     anchor: Option<(f64, f64)>,
+    /// The multiple of real time `anchor` was taken at. A change of pace
+    /// starts a new anchor: the old pair says nothing about how far the
+    /// guest should have come at the new one.
+    anchor_multiple: f64,
     mouse_remainder: (f64, f64),
     /// Whole-pixel mouse motion not yet applied to the hardware counters.
     /// The JOYxDAT counters are 8 bits and input.device samples them once
@@ -326,7 +340,7 @@ impl WebEmu {
     /// against the model-less constructor keep booting what they always did.
     /// `models` lists the profiles the hosted page offers; any name the
     /// desktop flag takes is accepted here, but the ones outside that list
-    /// may need pieces a browser page cannot supply (CDTV/CD32 want an
+    /// may need pieces a browser page cannot supply (the CDTV wants an
     /// extended ROM and a CD). An unknown name throws.
     ///
     /// `video` picks the video standard ("PAL" or "NTSC", the desktop's
@@ -398,6 +412,7 @@ impl WebEmu {
             last_rendered_frame: None,
             deferred_fields: 0,
             anchor: None,
+            anchor_multiple: 1.0,
             mouse_remainder: (0.0, 0.0),
             mouse_pending: (0, 0),
             serial,
@@ -434,12 +449,12 @@ impl WebEmu {
 
     /// The machine profiles the page's machine select offers, in menu
     /// order. A vetted subset of what the constructor accepts: every model
-    /// here boots the bundled AROS ROM (or a plain Kickstart) with nothing
-    /// but a floppy, so the page can offer it unconditionally. The page
-    /// builds its select from this list, which is also its feature test --
+    /// here boots software from the bundled AROS ROM with nothing but a
+    /// floppy, or on the CD32 a disc (`insert_cd`), so the page can offer it
+    /// unconditionally. The page builds its select from this list, which is also its feature test --
     /// older bundles have no `models` and the select stays hidden.
     pub fn models() -> Vec<String> {
-        vec!["A500".to_string(), "A1200".to_string()]
+        vec!["A500".to_string(), "A1200".to_string(), "CD32".to_string()]
     }
 
     /// The video standards the constructor's `video` argument accepts, in
@@ -517,7 +532,7 @@ impl WebEmu {
     /// forgiven by re-anchoring, so a backgrounded tab resumes at real time
     /// instead of fast-forwarding.
     pub fn run(&mut self, now_ms: f64, max_frames: u32) -> Result<u32, JsValue> {
-        self.run_paced(now_ms, max_frames, true)
+        self.run_paced(now_ms, max_frames, true, None)
     }
 
     /// `run` for a hidden page: step the machine and queue its audio, but
@@ -526,10 +541,61 @@ impl WebEmu {
     /// no frames itself, so a tab that kept running in the background
     /// shows the current picture the moment it is visible again.
     pub fn run_hidden(&mut self, now_ms: f64, max_frames: u32) -> Result<u32, JsValue> {
-        self.run_paced(now_ms, max_frames, false)
+        self.run_paced(now_ms, max_frames, false, None)
     }
 
-    fn run_paced(&mut self, now_ms: f64, max_frames: u32, render: bool) -> Result<u32, JsValue> {
+    /// `run` under warp, the desktop's Warp Speed: chase the wall clock at
+    /// `multiple` times real time, or flat out when `multiple` is 0, and
+    /// render the last frame stepped (unless `render` is false, for a
+    /// hidden page). The multiple is of real time, not of the display's
+    /// refresh, so 4x is 4x on a 60 Hz and a 120 Hz screen alike.
+    ///
+    /// The core shares the page's one thread, so the call returns after
+    /// `budget_ms` host milliseconds however far behind the target the
+    /// machine still is (at least one due frame always runs), and what it
+    /// could not reach is forgiven, not owed: a host that cannot hold the
+    /// multiple runs as fast as the budget allows. Returns the number of
+    /// frames stepped.
+    ///
+    /// The mixed audio is produced as usual; fast-forwarded, it is noise,
+    /// so the page drains `take_audio` and drops it. A netplay session is
+    /// paced by its peers and runs as `run` would.
+    pub fn run_warp(
+        &mut self,
+        now_ms: f64,
+        multiple: f64,
+        budget_ms: f64,
+        render: bool,
+    ) -> Result<u32, JsValue> {
+        if !multiple.is_finite() || multiple < 0.0 || budget_ms.is_nan() {
+            return Err(JsValue::from_str(&format!(
+                "warp needs a multiple of real time (0 for flat out) and a budget in \
+                 milliseconds, got {multiple} and {budget_ms}"
+            )));
+        }
+        let multiple = if multiple == 0.0 {
+            f64::INFINITY
+        } else {
+            multiple
+        };
+        self.run_paced(
+            now_ms,
+            WARP_MAX_FRAME_CAP as u32,
+            render,
+            Some(Warp {
+                multiple,
+                budget_ms,
+            }),
+        )
+    }
+
+    fn run_paced(
+        &mut self,
+        now_ms: f64,
+        max_frames: u32,
+        render: bool,
+        warp: Option<Warp>,
+    ) -> Result<u32, JsValue> {
         if self.netplay.is_some() {
             return self.run_netplay(now_ms, max_frames, render);
         }
@@ -539,16 +605,33 @@ impl WebEmu {
         self.netplay_eligible = false;
         self.last_run_core_ms = 0.0;
         self.last_run_render_ms = 0.0;
+        let multiple = warp.map_or(1.0, |warp| warp.multiple);
+        if self.anchor_multiple != multiple {
+            self.anchor_multiple = multiple;
+            self.anchor = None;
+        }
         let (anchor_wall, anchor_emu) = *self
             .anchor
             .get_or_insert((now_ms, self.emu.bus().emulated_seconds()));
-        let target = anchor_emu + (now_ms - anchor_wall) / 1000.0;
+        let target = if multiple.is_finite() {
+            anchor_emu + (now_ms - anchor_wall) / 1000.0 * multiple
+        } else {
+            f64::INFINITY
+        };
         let mut stepped = 0u32;
         let core_started = Instant::now();
-        while self.emu.bus().emulated_seconds() < target && stepped < max_frames {
+        while self.emu.bus().emulated_seconds() < target
+            && stepped < max_frames
+            && self.emu.bus().cd_media_ready()
+        {
             self.drain_pending_mouse();
             self.emu.step_frame().map_err(js_err)?;
             stepped += 1;
+            if warp
+                .is_some_and(|warp| core_started.elapsed().as_secs_f64() * 1000.0 >= warp.budget_ms)
+            {
+                break;
+            }
         }
         // Audio-saturated or already-on-target ticks step no frames; keep
         // the pool draining so buffered motion cannot stall.
@@ -1369,7 +1452,8 @@ impl WebEmu {
 
     /// Restore a state produced by `save_state` (or by a desktop build).
     /// The machine rebuilds from the blob, so the fitted ROM and inserted
-    /// disks come back with it. A blob that is not a readable state of this
+    /// disks come back with it, but not a CD: a state saved with one in the
+    /// drive needs `load_state_with_cd`. A blob that is not a readable state of this
     /// build's format version throws and leaves the running machine
     /// untouched, so a page can offer a load without risking the session.
     ///
@@ -1378,34 +1462,11 @@ impl WebEmu {
     /// speed choices should re-apply them after a load.
     pub fn load_state(&mut self, blob: &[u8]) -> Result<(), JsValue> {
         self.require_local_session()?;
-        self.emu.load_state_bytes(blob).map_err(js_err)?;
-        self.netplay_eligible = false;
-        // A desktop state can name writable host files. The browser has no
-        // such paths, so adopt every restored image into serialized memory
-        // before the guest gets another chance to write it.
-        self.emu.bus_mut().floppy.make_disk_images_memory_backed();
-        // Emulated time jumps to the state's timeline, so the pacer must
-        // start over from now rather than chase the gap, and motion buffered
-        // against the pre-load machine must not replay into it.
-        self.anchor = None;
-        self.mouse_remainder = (0.0, 0.0);
-        self.mouse_pending = (0, 0);
-        // The restored frame counter may match or precede the last one
-        // presented; forget it so the next render is unconditional, and
-        // paint the restored screen now so a paused page shows it without
-        // stepping the machine. The presentation latch belongs to the old
-        // timeline, so it starts over too.
-        self.last_rendered_frame = None;
-        self.reset_presentation_latches();
-        self.deinterlacer.reset_history();
-        // The reuse detector's snapshot belongs to the replaced machine;
-        // the repaint below must render, not match against it.
-        self.repeated_frame_detector = bitplane::RepeatedFrameDetector::default();
-        // Deferred fields belong to the replaced timeline and must not age
-        // the restored frame's presentation history.
-        self.deferred_fields = 0;
-        self.render_completed_frame();
-        Ok(())
+        // The page has no files a CD could be reopened from: in the scope
+        // of an empty set, one is reported missing by name.
+        copperline::cdrom::media::PagedMedia::default()
+            .scope(|| self.restore_state(blob))
+            .map_err(js_err)
     }
 
     /// Cold reset (power cycle), keeping the fitted ROM and inserted disks.
@@ -1756,6 +1817,40 @@ fn elapsed_fields_for_immediate_render(deferred_fields: &mut u32) -> u32 {
     std::mem::take(deferred_fields).max(1)
 }
 
+impl WebEmu {
+    /// The body of `load_state`, which `load_state_with_cd` shares.
+    fn restore_state(&mut self, blob: &[u8]) -> anyhow::Result<()> {
+        self.emu.load_state_bytes(blob)?;
+        self.netplay_eligible = false;
+        // A desktop state can name writable host files. The browser has no
+        // such paths, so adopt every restored image into serialized memory
+        // before the guest gets another chance to write it.
+        self.emu.bus_mut().floppy.make_disk_images_memory_backed();
+        // Emulated time jumps to the state's timeline, so the pacer must
+        // start over from now rather than chase the gap, and motion buffered
+        // against the pre-load machine must not replay into it.
+        self.anchor = None;
+        self.mouse_remainder = (0.0, 0.0);
+        self.mouse_pending = (0, 0);
+        // The restored frame counter may match or precede the last one
+        // presented; forget it so the next render is unconditional, and
+        // paint the restored screen now so a paused page shows it without
+        // stepping the machine. The presentation latch belongs to the old
+        // timeline, so it starts over too.
+        self.last_rendered_frame = None;
+        self.reset_presentation_latches();
+        self.deinterlacer.reset_history();
+        // The reuse detector's snapshot belongs to the replaced machine;
+        // the repaint below must render, not match against it.
+        self.repeated_frame_detector = bitplane::RepeatedFrameDetector::default();
+        // Deferred fields belong to the replaced timeline and must not age
+        // the restored frame's presentation history.
+        self.deferred_fields = 0;
+        self.render_completed_frame();
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{elapsed_fields_for_immediate_render, WebEmu};
@@ -1848,6 +1943,38 @@ mod tests {
             assert!(now < 5000.0, "no frame presented");
             web.run(now, 4).unwrap();
         }
+    }
+
+    #[test]
+    fn warp_chases_a_multiple_of_the_wall_clock() {
+        let mut web = WebEmu::new(Some("A500".into()), Some("PAL".into()), Some(1.0)).unwrap();
+        let mut now = 1000.0;
+        for multiple in [1.0, 4.0, 8.0] {
+            web.run_warp(now, multiple, f64::INFINITY, true).unwrap();
+            let before = web.emulated_seconds();
+            now += 100.0;
+            web.run_warp(now, multiple, f64::INFINITY, true).unwrap();
+            // Whole frames, so up to one more than was asked for.
+            let ahead = web.emulated_seconds() - before - 0.1 * multiple;
+            assert!((0.0..0.021).contains(&ahead), "{multiple}x: {ahead} s over");
+        }
+        // Back at real time nothing is owed for the time spent ahead.
+        web.run(now, 100).unwrap();
+        let before = web.emulated_seconds();
+        web.run(now + 50.0, 100).unwrap();
+        let ahead = web.emulated_seconds() - before - 0.05;
+        assert!((0.0..0.021).contains(&ahead), "real time: {ahead} s over");
+    }
+
+    #[test]
+    fn a_warped_run_ends_with_its_time_budget_but_always_gets_somewhere() {
+        let mut web = WebEmu::new(Some("A500".into()), Some("PAL".into()), Some(1.0)).unwrap();
+        for tick in 0..3 {
+            let now = 1000.0 + f64::from(tick) * 20.0;
+            assert_eq!(web.run_warp(now, 0.0, 0.0, true).unwrap(), 1);
+        }
+        let flat_out = web.run_warp(1060.0, 0.0, f64::INFINITY, false).unwrap();
+        assert_eq!(flat_out as usize, super::WARP_MAX_FRAME_CAP);
     }
 
     #[test]

@@ -247,11 +247,12 @@ whether you may redistribute it is yours to establish.
 | `[features] save_states` | Adds Save state / Load state buttons |
 | `[branding] icon` | The page's favicon (a plain placeholder without one, so the browser never asks the host for `/favicon.ico`) |
 
-The browser build has no CD drive, no host-directory volume and no memory
-overrides, so the packer refuses `cd` and `run` payloads, the CDTV and CD32
+The web player has no CD drive (the hosted page's
+[CD32 support](browser.md#browser-cd32) is not part of it), no host-directory volume
+and no memory overrides, so the packer refuses `cd` and `run` payloads, the CDTV and CD32
 models, and `[machine] chip`/`fast`/`slow`. It packs any other model but warns
-outside the A500 and A1200, the two the hosted browser build vets against the
-AROS ROM. `[display] shader` and `bezel` are accepted and not drawn yet (the
+outside the A500 and A1200, the two floppy machines the hosted browser build vets
+against the AROS ROM. `[display] shader` and `bezel` are accepted and not drawn yet (the
 packer says so): the page shows the plain picture.
 
 With several disks, the first `--drives` of them start in `DF0:` onwards; the
