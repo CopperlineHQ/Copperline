@@ -37,6 +37,7 @@ const CONTRIBUTORS: &[&str] = &[
     "Tinic Uro",
     "Seppo Tomperi",
     "TronMetatron",
+    "Retro32",
 ];
 const PATREON_SPONSORS: &[&str] = &["Lee Hobson", "Sphair"];
 
