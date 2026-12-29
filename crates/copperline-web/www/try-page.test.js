@@ -239,3 +239,98 @@ test('a link is asked for in the page, and dismissing it gives nothing', async (
   assert.equal(await ask('  ', 'open'), null);
   assert.equal(await ask('https://example.org/a.adf', ''), null);
 });
+
+// The page's key handlers and its URL dialog, with a guest that records the
+// keys it is sent. Events bubble from the dialog to the window.
+function dialogPage() {
+  const sent = [];
+  const windowKeys = {};
+  const made = [];
+  const context = createContext({
+    window: { addEventListener: (type, listener) => (windowKeys[type] = listener) },
+    running: true,
+    joyKeys: false,
+    joyHeld: { right: false },
+    performance: { now: () => 0 },
+    liveInput: { press: () => {}, release: () => {}, touch: () => {}, forget: () => {} },
+    emu: {
+      key_event: (code, down) => {
+        sent.push(`${code} ${down ? 'down' : 'up'}`);
+        return true;
+      },
+    },
+    document: {
+      pointerLockElement: null,
+      createElement: (tag) => {
+        const el = {
+          tag,
+          style: {},
+          listeners: {},
+          addEventListener: (type, listener) => (el.listeners[type] = listener),
+          appendChild: () => {},
+          remove: () => {},
+          showModal: () => {},
+          focus: () => {},
+          value: '',
+        };
+        made.push(el);
+        return el;
+      },
+      body: { appendChild: () => {} },
+    },
+  });
+  context.joystickKey = (code, down) => {
+    if (!context.joyKeys || code !== 'ArrowRight') return false;
+    context.joyHeld.right = down;
+    return true;
+  };
+  runInContext(part('const consumedKeys', '// --- mouse'), context);
+  runInContext(part('function askForUrl', '// Optional in the page shell'), context);
+  const key = (target, type, code) => {
+    const event = {
+      code,
+      key: code,
+      stopped: false,
+      prevented: false,
+      stopPropagation: () => (event.stopped = true),
+      preventDefault: () => (event.prevented = true),
+    };
+    target?.listeners[type]?.(event);
+    if (!event.stopped) windowKeys[type](event);
+    return event;
+  };
+  const open = () => {
+    runInContext("askForUrl('Disk image URL')", context);
+    return made.findLast((el) => el.tag === 'dialog');
+  };
+  return { context, sent, key, open };
+}
+
+test('a key held while the URL dialog opens is let go of in the machine', () => {
+  const { context, sent, key, open } = dialogPage();
+  key(null, 'keydown', 'ShiftLeft');
+  context.joyKeys = true;
+  key(null, 'keydown', 'ArrowRight');
+  assert.equal(context.joyHeld.right, true);
+  const dialog = open();
+  key(dialog, 'keyup', 'ShiftLeft');
+  key(dialog, 'keyup', 'ArrowRight');
+  assert.deepEqual(sent, ['ShiftLeft down', 'ShiftLeft up']);
+  assert.equal(context.joyHeld.right, false);
+});
+
+test('what is typed in the URL dialog stays in it, the key that closes it included', () => {
+  const { sent, key, open } = dialogPage();
+  const dialog = open();
+  key(dialog, 'keydown', 'KeyA');
+  key(dialog, 'keyup', 'KeyA');
+  // A button is pressed by the release of Space, so that must not be cancelled.
+  key(dialog, 'keydown', 'Space');
+  assert.equal(key(dialog, 'keyup', 'Space').prevented, false);
+  key(dialog, 'keydown', 'Enter');
+  key(null, 'keyup', 'Enter'); // the dialog closed on the press
+  assert.deepEqual(sent, []);
+  key(null, 'keydown', 'Enter');
+  key(null, 'keyup', 'Enter');
+  assert.deepEqual(sent, ['Enter down', 'Enter up']);
+});

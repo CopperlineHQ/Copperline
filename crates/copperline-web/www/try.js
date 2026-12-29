@@ -2085,8 +2085,9 @@ function updatePadStatus(releasedPort1) {
 // default still has to be suppressed on every repeat or holding a cursor
 // key scrolls the page. Track which codes the first keydown consumed.
 const consumedKeys = new Set();
-// Codes whose keydown the page itself spent (Esc releasing the mouse):
-// the guest never saw the down, so the keyup must not reach it either.
+// Codes whose keydown the page itself spent (Esc releasing the mouse, the
+// keys of the URL dialog): the guest never saw the down, so the keyup must
+// not reach it either.
 const pageSpentKeys = new Set();
 window.addEventListener('keydown', (e) => {
   if (!emu || !running) return;
@@ -8023,10 +8024,18 @@ function askForUrl(question) {
     form.appendChild(label);
     form.appendChild(row);
     dialog.appendChild(form);
-    // What is typed here is for neither the guest nor the joystick keys.
-    for (const type of ['keydown', 'keyup']) {
-      dialog.addEventListener(type, (e) => e.stopPropagation());
-    }
+    // What is typed here is for neither the guest nor the joystick keys. A
+    // key that was already down there still gets its release, and the key
+    // that closes the dialog is let go of on the page, which must drop it.
+    dialog.addEventListener('keydown', (e) => {
+      if (!consumedKeys.has(e.code)) pageSpentKeys.add(e.code);
+      e.stopPropagation();
+    });
+    dialog.addEventListener('keyup', (e) => {
+      if (consumedKeys.has(e.code)) return;
+      pageSpentKeys.delete(e.code);
+      e.stopPropagation();
+    });
     dialog.addEventListener('close', () => {
       dialog.remove();
       resolve((dialog.returnValue === 'open' && input.value.trim()) || null);
