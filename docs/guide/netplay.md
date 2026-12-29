@@ -40,7 +40,7 @@ yet been qualified.
 (browser-netplay)=
 ## Set up in the browser
 
-On the [browser page](browser.md), open **Controls -> Netplay**. The host loads
+On the [browser page](browser.md), open **Settings -> Play with a friend**. The host loads
 the ROM and disks and chooses the machine settings. The guest receives that
 setup automatically over the encrypted peer connection. Both pages need the
 same emulator build. Connecting starts a fresh machine, replacing any running
@@ -68,7 +68,7 @@ contains an opaque room ID, with no ROM URLs, connection codes or credentials.
 The host owns Amiga port 1 and the joining player port 2. On each page, the
 usual first gamepad, keyboard joystick or touch controls drive that player's
 port. Desktop browsers start in keyboard joystick mode; touch devices start
-with touch controls. Cycle **Joystick** off to type ordinary Amiga keys.
+with touch controls. Turn the joystick off under **Input** to type ordinary Amiga keys.
 Both keyboards contribute to the shared keyboard. The desktop F11/F12
 netplay shortcuts do not apply to the browser.
 
@@ -96,7 +96,7 @@ transferring a running save state.
 
 ### Changing disks during browser play
 
-When a game asks for another disk, the host opens **Controls -> Netplay**, selects
+When a game asks for another disk, the host opens **Settings -> Play with a friend**, selects
 **DF0** (or DF1) under **Drive**, and chooses the next image under **Swap disk**.
 Both machines pause, the guest receives and verifies the replacement, and both
 resume at the same emulated frame. The guest does not need to select a file.

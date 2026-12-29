@@ -274,8 +274,6 @@ export function mountNetplayPanel(parent, { prepare, check = () => {}, start, st
       <button id="netplay-copy" type="button" disabled>Copy code</button>
     </details>`;
   for (const button of root.querySelectorAll('button')) button.className = 'btn btn--ghost';
-  root.addEventListener('keydown', event => event.stopPropagation());
-  root.addEventListener('keyup', event => event.stopPropagation());
   parent.insertBefore(root, parent.querySelector('.try-side-section'));
   const field = name => root.querySelector(`#netplay-${name}`);
   const service = document.querySelector('meta[name="copperline-netplay-service"]')?.content?.trim();

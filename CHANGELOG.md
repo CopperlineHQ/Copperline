@@ -18,6 +18,8 @@ for the earlier release notes.
   loaded into memory, and it keeps the CD32's save memory between visits.
 - The browser version has the desktop's Warp Speed, with an optional limit,
   and its TV shader, alone or with either monitor surround.
+- On an upright phone the browser version can put the touch joystick below the
+  picture instead of over it.
 
 ### Changed
 

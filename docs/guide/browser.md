@@ -9,7 +9,10 @@ locally, and embedding the emulator in your own web pages.
 (using-the-hosted-page)=
 ## Using the hosted web emulator
 
-The web version runs at [copperline.dev/try](https://copperline.dev/try/):
+The web version runs at [copperline.dev/try](https://copperline.dev/try/). Everything is
+in the row of controls under the picture: each drive has its own menu, **Input** and
+**Saves** have theirs, and the slider icon opens **Settings**, which holds the machine,
+the picture and netplay.
 
 - **Machine models:** Choose between an Amiga 500 (68000, 512 KiB chip RAM, 512 KiB slow RAM),
   an AGA Amiga 1200 (68EC020, 2 MiB chip RAM) or a [CD32](#browser-cd32). Selecting a model
@@ -17,12 +20,13 @@ The web version runs at [copperline.dev/try](https://copperline.dev/try/):
   parameter: `?machine=A1200`.
 - **Video standards:** Toggle between PAL (default) and NTSC. URL query parameter: `?video=NTSC`.
 - **Boot ROMs:** The open-source AROS Kickstart replacement is fetched automatically at load.
-  You can also load 512 KiB or 256 KiB Kickstart ROM files via the **Kickstart ROM** picker or
+  You can also load 512 KiB or 256 KiB Kickstart ROM files via **Settings -> Kickstart ROM** or
   drag-and-drop. URL query parameter: `?kick=<url>` (a same-origin path).
 - **Floppy disk images:** Mount disk images in `DF0:` and `DF1:` (ADF, ADZ, DMS, IPF, SCP,
-  or gzip/ZIP-packed). Images mount read-only unless **Open disks writable** is checked,
-  which keeps guest writes in memory. **Blank DF0/DF1** inserts an empty formatted disk,
-  and **Download DF0/DF1** exports the current image. URL query parameters:
+  or gzip/ZIP-packed) from the menu of each drive. Images mount read-only unless
+  **Open disks writable** is checked, which keeps guest writes in memory. **Blank disk**
+  inserts an empty formatted disk, **Download this disk** exports the current image, and
+  **Open from a link** fetches one from a server that allows cross-origin requests. URL query parameters:
   `?df0=<url>&df1=<url>`. Gzip images may expand to at most 128 MiB; netplay
   replacements have a smaller 16 MiB limit on both the file and its expanded contents.
   A disk image dropped on the page goes into `DF0:`. With a machine running, the drop
@@ -65,12 +69,12 @@ The web version runs at [copperline.dev/try](https://copperline.dev/try/):
 (browser-cd32)=
 ### CD32 discs
 
-Choose **CD32** under **Machine**, or insert a disc before anything has booted and the
+Choose **CD32** under **Settings -> Model**, or insert a disc before anything has booted and the
 page chooses it for you.
 
-- **Insert CD** takes a `.cue` with the files it lists, or a `.chd`, `.nrg` or `.iso`
-  (a `.sub` file can come along). Select all the files of the disc together, or drop
-  them on the page together. **Eject CD** empties the drive. Cue sheets with MP3 tracks
+- **Open CD image** in the CD drive's menu takes a `.cue` with the files it lists, or a
+  `.chd`, `.nrg` or `.iso` (a `.sub` file can come along). Select all the files of the disc together, or drop
+  them on the page together. **Eject** empties the drive. Cue sheets with MP3 tracks
   are not supported in the browser.
 - **The disc is not copied into memory or browser storage.** The page reads the parts the
   drive gets to from the files on your disk and keeps at most 16 MiB of them. If a read
@@ -78,7 +82,7 @@ page chooses it for you.
   files where they are while the disc is in the drive: a file that moves or changes can
   no longer be read, and the page then ejects the disc and says so.
 - **ROMs:** The bundled AROS ROMs start CD32 discs, but compatibility is better with the
-  CD32's own Kickstart and extended ROM. **Load Kickstart** accepts the two files
+  CD32's own Kickstart and extended ROM. **Kickstart ROM** accepts the two files
   together, one after the other, or as a single 1 MiB dump. The page tells the two apart
   by their contents and remembers them separately from the Kickstart of the other
   machines.
@@ -110,40 +114,46 @@ URL parameters override defaults in [`copperline.json`](#browser-page-config).
 - **Mouse:** Click the canvas to engage browser Pointer Lock for relative mouse tracking.
   Press `Esc` to release. On touch devices, drag on the canvas to move the pointer.
 - **Physical keyboard:** Maps host keyboard scancodes directly to Amiga raw keycodes.
-- **On-screen keyboard:** Click **Keyboard** to toggle a virtual Amiga 600 keyboard layout
+- **On-screen keyboard:** Choose **Input -> Keyboard** to toggle a virtual Amiga 600 keyboard layout
   with latching modifier keys (`Shift`, `Ctrl`, `Alt`, `Amiga`) for mobile and tablet devices.
-- **Joystick emulation:** Cycle between off, **Keys** (arrow keys + Ctrl/Alt), **CD32**
+- **Joystick emulation:** The **Input** menu offers off, **Keys** (arrow keys + Ctrl/Alt), **CD32**
   (adds C/X/D/S/Enter/Z/A), and, on touch screens, **Touch** (virtual on-screen D-pad and
-  fire button, plus the CD32 pad's other six buttons while a CD32 runs). URL query parameter: `?joy=off|keys|cd32|touch`.
+  fire button, plus the CD32 pad's other six buttons while a CD32 runs). On an upright
+  phone the touch controls sit below the picture; in fullscreen, or where there is no
+  room, they lie over it. URL query parameter: `?joy=off|keys|cd32|touch`.
 - **Gamepads:** Standard USB and Bluetooth gamepads are detected automatically via the
   browser Gamepad API. The first gamepad drives Amiga port 2 (the joystick port); a second
   one takes port 1 for two-player games, and the mouse returns to port 1 when it
   disconnects.
+- **Leaving fullscreen:** Hold `Esc` in Chrome and other Chromium-based browsers, press it
+  in other browsers, or use the on-screen **Exit** button.
 
 (browser-save-states)=
 ### Save states in the browser
 
 The web build uses the same `.clstate` file format as the desktop version:
 
-- **Save state / Load state:** Download or upload state files (`.clstate`). Transfers
+Everything is in the **Saves** menu:
+
+- **Save to a file / Load from a file:** Download or upload state files (`.clstate`). Transfers
   between browser and desktop require devices supported by both builds; the chunked
   format carries states across releases that only add or drop state fields. Desktop
   states that depend on host files or native-only devices are not portable to the
-  browser.
+  browser. States saved by 0.19 or earlier cannot be loaded.
 - **Quick save / Quick load:** Stores the current session in browser local storage (IndexedDB)
   for instant resumption across page reloads.
-- **Saved states panel:** Manage named state slots in browser storage.
+- **All saves:** Manage named state slots in browser storage.
 
 ### Rollback netplay
 
-**Controls -> Netplay** connects two browsers using WebRTC. The host shares an
+**Settings -> Play with a friend** connects two browsers using WebRTC. The host shares an
 invitation link or QR code; the other player opens it and clicks **Join game**.
 **Advanced** keeps manual offer/answer codes for pages without a room service.
 The host sends ROMs, floppy images and machine settings over the encrypted peer
 connection. The guest verifies them before startup and uses them only for the
 session; its remembered ROM and local choices are preserved. Both pages start
 fresh machines with matching ROMs, disks and hardware settings.
-During play the host can use **Netplay -> Swap disk** or **Eject selected drive**;
+During play the host can use **Swap disk** or **Eject selected drive** there;
 both peers pause and apply the disk change together. The guest receives each
 replacement automatically, including repeated swaps in DF0. Up to eight
 spectators can watch through a separate spectator invitation.
@@ -477,8 +487,14 @@ When using the bundled `try.js` harness, standard UI elements can be connected b
 - `#df0list` / `#kicklist`: `<select>` elements populated from remote disk/ROM manifests.
 - `#bezel-stickers`: optional `<script type="application/json">` decal placement manifest for the monitor bezel.
 - `#pause`, `#screenshot`, `#keyboard`: Action button triggers.
+- `#touchpad`: optional empty element that sets room aside for the touch joystick, for
+  example below the picture on a phone. The joystick is drawn in it while it is at least
+  130 CSS pixels tall (220 for a CD32, which has more buttons), and over the picture
+  otherwise, in fullscreen, and while a keyboard is open.
+- `#extra-controls`: optional element for controls the page does not have.
 
-The glue inserts the warp and CD controls itself when the page does not have them.
+The glue builds most controls itself when the page does not have them, the warp and CD
+ones included. They go into `#extra-controls`, or beside a related control without it.
 
 (browser-page-config)=
 ### Page configuration file (`copperline.json`)
