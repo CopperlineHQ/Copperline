@@ -198,6 +198,13 @@ impl Palette {
         }
     }
 
+    /// Which entries differ from `other`, in either nibble plane.
+    pub(crate) fn changed_entries(&self, other: &Self) -> [bool; PALETTE_ENTRIES] {
+        std::array::from_fn(|entry| {
+            self.hi[entry] != other.hi[entry] || self.lo[entry] != other.lo[entry]
+        })
+    }
+
     /// Absolute-entry variant of `write_banked`, used by the replay
     /// renderer's palette diffs.
     pub fn write_entry(&mut self, entry: usize, loct: bool, value: u16) {

@@ -28,14 +28,77 @@ struct IndexedOutputCacheEntry {
     control: ControlState,
     palette: Palette,
     outputs: Box<[DenisePlayfieldOutput; 256]>,
+    /// The palette entries each output was resolved from.
+    sources: Box<[[u8; 2]; 256]>,
+}
+
+impl IndexedOutputCacheEntry {
+    fn new(control: ControlState, palette: &Palette) -> Self {
+        Self {
+            control,
+            palette: *palette,
+            outputs: Box::new(std::array::from_fn(|idx| {
+                denise_playfield_output(control, palette, idx as u8, &mut 0)
+            })),
+            sources: Box::new(std::array::from_fn(|idx| {
+                indexed_output_sources(control, idx as u8)
+            })),
+        }
+    }
+
+    /// Move to another palette, resolving again only the outputs that read an
+    /// entry the two palettes disagree on.
+    fn follow_palette(&mut self, palette: &Palette) {
+        let changed = self.palette.changed_entries(palette);
+        self.palette = *palette;
+        for (idx, (output, sources)) in self.outputs.iter_mut().zip(&*self.sources).enumerate() {
+            if sources.iter().any(|&entry| changed[usize::from(entry)]) {
+                *output = denise_playfield_output(self.control, palette, idx as u8, &mut 0);
+            }
+        }
+        debug_assert!(
+            self.outputs.iter().enumerate().all(|(idx, output)| {
+                *output == denise_playfield_output(self.control, palette, idx as u8, &mut 0)
+            }),
+            "indexed_output_sources misses an entry the resolver reads"
+        );
+    }
+}
+
+/// The palette entries `denise_playfield_output` reads for `idx` outside HAM:
+/// the one behind the colour latch and the one behind the colour, which for
+/// an extra-half-brite pixel is in the lower half of the bank.
+fn indexed_output_sources(control: ControlState, idx: u8) -> [u8; 2] {
+    let resolved = if control.dual_playfield() {
+        dual_playfield_pixel(idx, control).1 as u8
+    } else {
+        idx
+    };
+    if control.aga() {
+        let latch = resolved ^ control.bplam();
+        let half_brite = control.extra_half_brite() && latch & 0x20 != 0;
+        [latch, if half_brite { latch & 0x1F } else { latch }]
+    } else if control.dual_playfield() {
+        [resolved; 2]
+    } else {
+        // Same out-of-range PF2 priority quirk as the resolver.
+        let invalid_pf2_priority = control.playfield_priority_code(2) > 4;
+        let idx = if invalid_pf2_priority && idx & 0x10 != 0 {
+            idx & 0x30
+        } else {
+            idx
+        };
+        [idx & 0x1F; 2]
+    }
 }
 
 /// Small frame-local cache for the indexed (non-HAM) Denise/Lisa colour
 /// resolver. A normal screen reuses one control/palette pair for hundreds of
 /// rows; resolving all possible indices once turns the per-pixel mode,
-/// priority, EHB, BPLAM, and palette branches into one indexed load. Copper
-/// palette/control changes naturally produce another entry, while HAM stays
-/// on the history-dependent resolver.
+/// priority, EHB, BPLAM, and palette branches into one indexed load. There is
+/// one entry per control: a Copper colour gradient changes an entry or two on
+/// every row, so the table follows the palette in place. HAM stays on the
+/// history-dependent resolver.
 #[derive(Default)]
 pub(super) struct IndexedOutputCache {
     entries: Vec<IndexedOutputCacheEntry>,
@@ -49,24 +112,23 @@ impl IndexedOutputCache {
     ) -> &[DenisePlayfieldOutput; 256] {
         debug_assert!(!control.ham());
         let color_key = indexed_color_key(control);
-        if let Some(idx) = self.entries.iter().position(|entry| {
-            indexed_color_key(entry.control) == color_key && entry.palette == *palette
-        }) {
-            return &self.entries[idx].outputs;
+        if let Some(idx) = self
+            .entries
+            .iter()
+            .position(|entry| indexed_color_key(entry.control) == color_key)
+        {
+            let entry = &mut self.entries[idx];
+            if entry.palette != *palette {
+                entry.follow_palette(palette);
+            }
+            return &entry.outputs;
         }
 
-        let outputs = Box::new(std::array::from_fn(|idx| {
-            let mut ignored_history = 0;
-            denise_playfield_output(control, palette, idx as u8, &mut ignored_history)
-        }));
         if self.entries.len() == INDEXED_OUTPUT_CACHE_LEN {
             self.entries.remove(0);
         }
-        self.entries.push(IndexedOutputCacheEntry {
-            control,
-            palette: *palette,
-            outputs,
-        });
+        self.entries
+            .push(IndexedOutputCacheEntry::new(control, palette));
         &self.entries.last().expect("just inserted").outputs
     }
 }

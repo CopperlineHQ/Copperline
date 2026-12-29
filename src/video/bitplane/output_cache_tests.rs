@@ -147,9 +147,72 @@ fn indexed_cache_invalidates_palette_high_and_low_writes_in_every_bank() {
             let mut changed = palette;
             changed.write_entry(idx, loct, 1);
             assert_cached_outputs(&mut cache, control, &changed);
-            assert_eq!(cache.entries.len(), 2, "entry {idx}, LOCT {loct}");
+            // The entry follows the palette in place.
+            assert_eq!(cache.entries.len(), 1, "entry {idx}, LOCT {loct}");
         }
     }
+}
+
+/// A gradient rewrites a few colour registers per row. Whatever the control
+/// registers select, every output must match a fresh resolve afterwards.
+#[test]
+fn indexed_cache_follows_palette_writes_under_any_colour_control() {
+    let mut random = 0x0bad_cafe_1234_5678;
+    let mut palette = populated_palette(&mut random);
+    let mut half_brite = 0;
+    let mut dual = 0;
+    for _ in 0..1024 {
+        let control = ControlState {
+            agnus_revision: if next_word(&mut random) & 1 != 0 {
+                AgnusRevision::AgaAlice
+            } else {
+                AgnusRevision::Ocs
+            },
+            bplcon0: next_word(&mut random) & !0x0800,
+            bplcon2: next_word(&mut random),
+            bplcon3: next_word(&mut random),
+            bplcon4: next_word(&mut random),
+            ..ControlState::default()
+        };
+        if control.ham() {
+            continue;
+        }
+        half_brite += u32::from(control.extra_half_brite());
+        dual += u32::from(control.dual_playfield());
+        let mut cache = IndexedOutputCache::default();
+        cache.outputs(control, &palette);
+        for _ in 0..16 {
+            for _ in 0..1 + next_word(&mut random) % 3 {
+                let word = next_word(&mut random);
+                palette.write_entry(usize::from(word & 0xFF), word & 0x100 != 0, word >> 3);
+            }
+            assert_cached_outputs(&mut cache, control, &palette);
+        }
+        assert_eq!(cache.entries.len(), 1);
+    }
+    assert!(half_brite > 20 && dual > 200, "{half_brite} {dual}");
+}
+
+/// Two register sets that alternate down the screen keep an entry each, and
+/// each picks up the palette writes made while the other was in use.
+#[test]
+fn indexed_cache_keeps_alternating_controls_apart_while_the_palette_moves() {
+    let mut random = 0x5eed_0000_0000_0001;
+    let mut palette = populated_palette(&mut random);
+    let mut cache = IndexedOutputCache::default();
+    for step in 0..2048usize {
+        palette.write_entry(
+            usize::from(next_word(&mut random)) & 0x1F,
+            false,
+            next_word(&mut random),
+        );
+        let control = ControlState {
+            bplcon0: [0x5200, 0x6200, 0x6600][step % 3],
+            ..ControlState::default()
+        };
+        assert_cached_outputs(&mut cache, control, &palette);
+    }
+    assert_eq!(cache.entries.len(), 3);
 }
 
 #[test]

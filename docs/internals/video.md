@@ -300,9 +300,12 @@ per-plane scroll delays) is constant and is computed once per run rather
 than per pixel. The per-pixel decisions inside a run are unchanged -- the
 chunking is a host-CPU optimization, not a model change.
 History-independent colour modes also cache their complete 256-entry
-Denise/Lisa index tables in up to eight frame-local entries. The cache
-compares the palette, the AGA colour-path selection and
-the complete BPLCON0, BPLCON2, BPLCON3 and BPLCON4 registers. Scroll, fetch,
+Denise/Lisa index tables in up to eight frame-local entries, one per
+colour control: the AGA colour-path selection and
+the complete BPLCON0, BPLCON2, BPLCON3 and BPLCON4 registers. A Copper colour
+gradient rewrites an entry or two on every row, so a table follows the palette
+in place: it records which one or two palette entries each index reads and
+resolves again only the indices whose entries changed. Scroll, fetch,
 DMA, display-window and collision changes reuse that table: they affect
 which sample is drawn or how its output is composed, rather than the
 colour, colour latch and playfield mask resolved for a given sample index.
