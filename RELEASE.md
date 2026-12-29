@@ -485,9 +485,10 @@ tests on both x64 and ARM64. On ARM64 only the instrumented binary uses
 Rust's bundled `rust-lld`. The release binaries use the default MSVC linker.
 
 The browser build has run end to end on Apple Silicon with rustc 1.96
-(LLVM 22), not yet on a hosted runner. Hosted runners have a newer stable
-Rust, on LLVM 23, whose profile format has been checked with a small module
-only.
+(LLVM 22), and in a
+[hosted pull request run](https://github.com/CopperlineHQ/Copperline/actions/runs/52535255007)
+with rustc 1.100.1 (LLVM 23), which passed the bundle checks in 28 minutes
+and skipped the publishing steps.
 
 Rules for changing it:
 
