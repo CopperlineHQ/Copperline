@@ -1660,6 +1660,18 @@ impl AtaBus {
             return;
         }
         self.clear_irq();
+        if cmd == 0x90 && self.drives.iter().any(Option::is_some) {
+            // EXECUTE DEVICE DIAGNOSTIC goes to every device on the cable,
+            // whichever is selected. They are left as after a reset, with
+            // their signatures and device 0 selected; code 0x01 in the error
+            // register says that they passed.
+            self.soft_reset();
+            self.sector_count = 0x01;
+            self.sector_number = 0x01;
+            self.drive_head = 0;
+            self.raise_irq();
+            return;
+        }
         if self.drives[self.selected()].is_none() {
             // Every command addressed to an absent device fails with
             // command-aborted and raises the completion interrupt, so the
@@ -2106,6 +2118,32 @@ mod tests {
         bus.write_reg(Some(IdeReg::DriveHead), 1, 0);
         assert_eq!(bus.read_reg(Some(IdeReg::CylLow), 1), 0);
         assert_eq!(bus.read_reg(Some(IdeReg::CylHigh), 1), 0);
+    }
+
+    /// EXECUTE DEVICE DIAGNOSTIC is for the whole cable: it passes and
+    /// leaves the signatures whichever slot is selected, even an empty one,
+    /// and aborts only when there is nothing on the cable.
+    #[test]
+    fn a_diagnostic_passes_on_a_cable_with_any_device() {
+        let cd_path = temp_cd_image(2);
+        for selected in [0, DH_DRV] {
+            let mut bus = AtaBus::new();
+            bus.attach_drive(0, AtapiDrive::open(&cd_path).unwrap());
+            bus.write_reg(Some(IdeReg::CylLow), 1, 0x55);
+            bus.write_reg(Some(IdeReg::DriveHead), 1, u32::from(selected));
+            bus.write_reg(Some(IdeReg::StatusCommand), 1, 0x90);
+            assert!(bus.irq_level());
+            assert_eq!(bus.read_reg(Some(IdeReg::ErrorFeature), 1), 0x01);
+            assert_eq!(bus.read_reg(Some(IdeReg::DriveHead), 1) as u8 & DH_DRV, 0);
+            assert_eq!(bus.read_reg(Some(IdeReg::CylLow), 1), 0x14);
+            assert_eq!(bus.read_reg(Some(IdeReg::CylHigh), 1), 0xEB);
+            let status = bus.read_reg(Some(IdeReg::StatusCommand), 1) as u8;
+            assert_eq!(status & (ST_BSY | ST_DRQ | ST_ERR), 0);
+        }
+        let mut empty = AtaBus::new();
+        empty.write_reg(Some(IdeReg::StatusCommand), 1, 0x90);
+        assert_ne!(empty.status & ST_ERR, 0);
+        std::fs::remove_file(&cd_path).ok();
     }
 
     /// Host-written cylinder registers survive a drive-select write:
