@@ -1815,10 +1815,9 @@ in-memory volume at startup (volume name = directory name, files and
 subdirectories included; entries whose names cannot exist on an Amiga
 volume are skipped with a warning). The guest sees an ordinary bootable
 disk and may write to it, but the volume lives only in memory -- nothing
-is written back to the host directory, and changes are lost at exit. The
-stock A1200/A600 Kickstart `scsi.device` only probes the IDE master; a
-slave drive needs a guest OS or driver that supports two units (Kickstart
-3.1.4, for example).
+is written back to the host directory, and changes are lost at exit.
+Kickstart 3.1 and AROS look for a slave drive only when there is a master
+too, so fit a single drive as `master`.
 
 Files and subdirectories keep their host modification times, but the
 volume's own dates (creation and last change) are fixed at 1 January
