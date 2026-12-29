@@ -761,9 +761,16 @@ impl CdImage {
             }
         }
 
+        let paths: Vec<PathBuf> = files.iter().map(|(name, _)| dir.join(name)).collect();
+        if let Some(path) = media::mistaken_path(&paths) {
+            bail!(
+                "opening CD image {}: not among the files supplied for the disc",
+                path.display()
+            );
+        }
         let mut sources = Vec::with_capacity(files.len());
-        for (name, format) in &files {
-            sources.push(Source::open(&dir.join(name), *format)?);
+        for (path, (_, format)) in paths.iter().zip(&files) {
+            sources.push(Source::open(path, *format)?);
         }
 
         // Lay the files out back to back on the disc. Within one file,

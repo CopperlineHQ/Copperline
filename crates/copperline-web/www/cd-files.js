@@ -57,9 +57,10 @@ export class CdFiles {
   // files. `onFailure(error)` hears of a file that stops being readable
   // (moved, edited or on a drive that went away) while the disc is in use.
   constructor(WebCd, files, onFailure = () => {}) {
-    // Without the directories it has inside a ZIP: the core goes by the last
-    // part of a name too.
-    this.main = mainDiscFile(files).name.split('/').pop();
+    // Inside a ZIP the files have directories, and may share a name but for
+    // those. `path` is for the core and `main` for people.
+    this.path = mainDiscFile(files).name;
+    this.main = this.path.split('/').pop();
     this.cd = new WebCd();
     this.files = new Map();
     for (const file of files) this.files.set(this.cd.add_file(file.name, file.size), file);

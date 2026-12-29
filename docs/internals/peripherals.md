@@ -1610,12 +1610,18 @@ A browser can read any part of a file the visitor picked, but only
 asynchronously, which nothing in the synchronous core can wait for in the
 middle of a frame. `PagedMedia` bridges the two for the cue, ISO, NRG and
 CHD backends. An MP3 cue track is indexed from end to end when the disc is
-opened, so all of it passes through the cache once. The frontend registers the files and their lengths; reads go
-through a least-recently-used cache of 64 KiB blocks, at most 256 of them
-(16 MiB) over the whole set, and a missing block is recorded as wanted and
-fails the read with `WouldBlock`. The frontend takes the wanted ranges,
-neighbouring blocks joined up to 1 MiB, and supplies their bytes when they
-arrive.
+opened, so all of it passes through the cache once. The frontend registers
+the files and their lengths; reads go through a least-recently-used cache of
+64 KiB blocks, at most 256 of them (16 MiB) over the whole set, and a missing
+block is recorded as wanted and fails the read with `WouldBlock`. The
+frontend takes the wanted ranges, neighbouring blocks joined up to 1 MiB,
+and supplies their bytes when they arrive.
+
+Files are matched from the end of their paths, because a cue sheet or a save
+state may name them by where they were on another machine: the file name has
+to agree, and of several the one with the most directories in common is
+used. Two equally good candidates are an error. So is a cue sheet with two
+different paths that find one file, since then the other is missing.
 
 The guest must never see that failure, so the frontend asks
 `Bus::cd_media_ready` before each frame. For the CD32 that is

@@ -35,7 +35,8 @@ impl WebCd {
 
     /// Add a file of the image, `size` bytes long, and return the number
     /// requests name it by. A cue sheet finds the files it lists by name,
-    /// whatever directory or letter case it gives them in.
+    /// whatever directory or letter case it gives them in; when two files
+    /// share one, `name` needs the directories that tell them apart.
     pub fn add_file(&self, name: &str, size: f64) -> u32 {
         self.media.add_file(name, size as u64)
     }
