@@ -36,8 +36,13 @@ impl Bus {
             || self.bus_event_observers != 0
             || !self.ui_beam_traps.is_empty()
             || self.precise_timed_device_trace()
-            || !self.ddf_seq_active()
         {
+            return None;
+        }
+        // A wide-FMODE line answers from its published slot mask. One whose
+        // fetch registers changed under way stays on the per-clock path.
+        let sequenced = self.ddf_seq_active();
+        if !sequenced && self.wide_bitplane_dynamic_vpos.get() == Some(self.agnus.vpos) {
             return None;
         }
         let line_end = self.agnus.current_line_cck().saturating_sub(1).min(0xe2);
@@ -61,7 +66,15 @@ impl Bus {
         if let Some(deadline) = self.blit_irq_delay_cck {
             span = span.min(deadline);
         }
-        if let Some(fetch) = self.ddf_seq_next_fetch(hpos, hpos + span) {
+        let fetch = if sequenced {
+            self.ddf_seq_next_fetch(hpos, hpos + span)
+        } else if self.bitplane_slot_active_at(self.agnus.vpos, hpos) {
+            return None;
+        } else {
+            // The test above published the line's mask if it was not current.
+            self.wide_bitplane_hot_line.next_slot(hpos)
+        };
+        if let Some(fetch) = fetch {
             span = span.min(fetch - hpos);
         }
         if span < 2 {

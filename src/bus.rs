@@ -730,6 +730,38 @@ impl WideBitplaneHotLine {
     fn invalidate(&self) {
         self.valid.set(false);
     }
+
+    /// First bus slot at or after `hpos` in the published mask.
+    fn next_slot(&self, hpos: u32) -> Option<u32> {
+        let mut word = (hpos / 64) as usize;
+        let mut bits = self.slot_mask.get(word)?.get() & (u64::MAX << (hpos % 64));
+        while bits == 0 {
+            word += 1;
+            bits = self.slot_mask.get(word)?.get();
+        }
+        Some(word as u32 * 64 + bits.trailing_zeros())
+    }
+
+    /// Whether the published plan certainly captures nothing in the colour
+    /// clocks `from..to` of line `vpos`. The capture path takes all hi-res
+    /// planes together at the start of their period and each lo-res plane in
+    /// its own slot. The clock the run starts on always counts as busy: the
+    /// capture path reports the line there (`COPPERLINE_DIAG_CAPROW`).
+    fn captures_nothing_in(&self, vpos: u32, from: u32, to: u32) -> bool {
+        if !self.is_current(vpos) || to > SLOT_MASK_BITS {
+            return false;
+        }
+        let Some(plan) = self.plan.get() else {
+            return false;
+        };
+        if plan.hires_like {
+            let period = plan.period.max(1);
+            let next = plan.start + from.saturating_sub(plan.start).div_ceil(period) * period;
+            next >= to
+        } else {
+            !(from..to).contains(&plan.start) && self.next_slot(from).is_none_or(|slot| slot >= to)
+        }
+    }
 }
 
 impl Default for WideBitplaneHotLine {

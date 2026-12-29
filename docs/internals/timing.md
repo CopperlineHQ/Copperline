@@ -180,7 +180,9 @@ a `BitplaneSlotPlan` keyed on the register inputs (`BitplaneSlotKey`,
 published as a complete per-line slot mask and is also shared with the DMA
 capture path for its stable cadence and row width. The colour-clock arbiter
 therefore performs a bit test, while capture does not re-derive the same DDF
-geometry on every quantum. A mid-line DDF, BPLCON0, DMACON, DIW or FMODE write
+geometry on every quantum. The mask also says where the next fetch is, so
+capture returns at once for colour clocks that fetch nothing, and an idle span
+can run up to that slot in one step. A mid-line DDF, BPLCON0, DMACON, DIW or FMODE write
 invalidates the publication and selects the existing block-delay-aware
 calculation for the rest of that line. If a delayed BPLCON0 or DMACON change
 crosses the line boundary, the following line also remains dynamic until the
