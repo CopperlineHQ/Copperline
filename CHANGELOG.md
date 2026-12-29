@@ -48,6 +48,8 @@ for the earlier release notes.
 - The WHDLoad support archive is now WHDLoad 21.0. whdload.de replaced
   the previous release, so the game library's download and the
   development fetch script rejected the file.
+- The browser version starts in Safari with the Wipr content blocker on.
+  It stayed on "loading emulator" forever.
 
 ## 1.5.0 - 2026-12-19
 
