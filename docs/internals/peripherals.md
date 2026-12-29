@@ -715,6 +715,31 @@ byte on the file rather than from a cached copy. Two handles on one image
 -- a save state reopened beside the machine that took it -- therefore see
 each other's writes and never append over each other.
 
+(whdload-from-memory)=
+### WHDLoad from memory (`whdload/memory.rs`)
+
+The desktop version unpacks a WHDLoad package into host directories and
+mounts them live. The browser version has no directories, so `Game` builds
+the package into an FFS volume (`dirfs::build_image_from_entries`) and puts
+it on the A1200's IDE port as the slave drive, never booted from. The master
+is the generated boot volume, with WHDLoad, the Kickstart images and the
+`S/Startup-Sequence`.
+
+Both are session disks (`harddrive/session.rs`): an immutable base, known by
+its SHA-256, and the sectors written since. The game's saves are the written
+sectors of its disk, kept under the digest of the base. The digest therefore
+has to come out the same whenever the package is opened: files are sorted,
+every date is 1 January 2000, and the volume's size, file system and 4 MiB
+of free space are part of the format. A unit test pins the digest of a
+fixture, because a change to any of these orphans everyone's saves.
+
+These disks also carry their base into save states, unlike the netplay ones,
+whose peer has the image already. A state then needs nothing else to resume,
+at the cost of about the package's size.
+
+WHDLoad runs with `NoWriteCache`. By default it holds what a game writes in
+memory until the player quits the game, and a page is closed without that.
+
 ## lide.device-compatible Zorro II IDE (`ide_zorro.rs`)
 
 `[lide]` attaches a Zorro II IDE board compatible with LIV2's
@@ -1584,13 +1609,19 @@ reopens (re-indexes) it on load.
 A browser can read any part of a file the visitor picked, but only
 asynchronously, which nothing in the synchronous core can wait for in the
 middle of a frame. `PagedMedia` bridges the two for the cue, ISO, NRG and
-CHD backends (an MP3 cue track, which is indexed from end to end at load,
-is refused). The frontend registers the files and their lengths; reads go
-through a least-recently-used cache of 64 KiB blocks, at most 256 of them
-(16 MiB) over the whole set, and a missing block is recorded as wanted and
-fails the read with `WouldBlock`. The frontend takes the wanted ranges,
-neighbouring blocks joined up to 1 MiB, and supplies their bytes when they
-arrive.
+CHD backends. An MP3 cue track is indexed from end to end when the disc is
+opened, so all of it passes through the cache once. The frontend registers
+the files and their lengths; reads go through a least-recently-used cache of
+64 KiB blocks, at most 256 of them (16 MiB) over the whole set, and a missing
+block is recorded as wanted and fails the read with `WouldBlock`. The
+frontend takes the wanted ranges, neighbouring blocks joined up to 1 MiB,
+and supplies their bytes when they arrive.
+
+Files are matched from the end of their paths, because a cue sheet or a save
+state may name them by where they were on another machine: the file name has
+to agree, and of several the one with the most directories in common is
+used. Two equally good candidates are an error. So is a cue sheet with two
+different paths that find one file, since then the other is missing.
 
 The guest must never see that failure, so the frontend asks
 `Bus::cd_media_ready` before each frame. For the CD32 that is

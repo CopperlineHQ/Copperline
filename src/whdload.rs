@@ -47,7 +47,10 @@ use std::path::{Path, PathBuf};
 use anyhow::{bail, Context, Result};
 
 use crate::config::{RawConfig, RawFilesysMount};
+use crate::dirfs::VolumeEntry;
 use crate::lha;
+
+pub mod memory;
 
 /// The unmodified WHDLoad distribution archive, as published on whdload.de.
 /// The WHDLoad binary is unpacked from it at stage time; the archive is
@@ -67,6 +70,9 @@ pub const GAME_VOLUME: &str = "WHDGame";
 
 /// DF0: enters the boot vote at priority 5; the staged boot volume must win.
 const BOOT_PRIORITY: i8 = 6;
+
+/// The derived machine's fast RAM: the full Zorro II space.
+const FAST_RAM_BYTES: u32 = 8 * 1024 * 1024;
 
 /// The located WHDLoad support assets.
 pub struct WhdbootAssets {
@@ -379,46 +385,51 @@ fn read_kick_candidate(path: &Path) -> Option<KickImage> {
     if !plausible {
         return None;
     }
-    let mut data = std::fs::read(path).ok()?;
-    if data.starts_with(CLOANTO_TAG) {
-        let key_path = path.parent()?.join("rom.key");
-        let Ok(key) = std::fs::read(&key_path) else {
+    let data = std::fs::read(path).ok()?;
+    let key = data.starts_with(CLOANTO_TAG).then(|| {
+        let key_path = path.with_file_name("rom.key");
+        std::fs::read(&key_path).unwrap_or_else(|_| {
             log::warn!(
                 "whdload: {} is Cloanto-encrypted but {} is missing; skipped",
                 path.display(),
                 key_path.display()
             );
-            return None;
-        };
-        if key.is_empty() {
+            Vec::new()
+        })
+    });
+    KickImage::decode(path.to_path_buf(), data, key.as_deref())
+}
+
+impl KickImage {
+    /// The Kickstart in a ROM file: decrypted with `key` if it is a Cloanto
+    /// one, put in byte order, and cut to the size of the part. `None` when
+    /// it does not hold one.
+    fn decode(source: PathBuf, mut data: Vec<u8>, key: Option<&[u8]>) -> Option<Self> {
+        if data.starts_with(CLOANTO_TAG) {
+            let key = key.filter(|key| !key.is_empty())?;
+            data = data[CLOANTO_TAG.len()..]
+                .iter()
+                .zip(key.iter().cycle())
+                .map(|(&b, &k)| b ^ k)
+                .collect();
+        }
+        // Byte-swapped EPROM-programmer dumps open $xx11 $F94E instead of the
+        // big-endian $11xx $4EF9 ROM header (see memory.rs).
+        if data.len() >= 4 && data[1] == 0x11 && data[2..4] == [0xF9, 0x4E] {
+            for pair in data.chunks_exact_mut(2) {
+                pair.swap(0, 1);
+            }
+        }
+        // A 256 KiB part dumped through a 512 KiB window appears doubled.
+        if data.len() == 0x80000 && data[..0x40000] == data[0x40000..] {
+            data.truncate(0x40000);
+        }
+        if !matches!(data.len(), 0x40000 | 0x80000) || data.first() != Some(&0x11) {
             return None;
         }
-        data = data[CLOANTO_TAG.len()..]
-            .iter()
-            .zip(key.iter().cycle())
-            .map(|(&b, &k)| b ^ k)
-            .collect();
+        let crc = lha::crc16(&data);
+        Some(Self { source, data, crc })
     }
-    // Byte-swapped EPROM-programmer dumps open $xx11 $F94E instead of the
-    // big-endian $11xx $4EF9 ROM header (see memory.rs).
-    if data.len() >= 4 && data[1] == 0x11 && data[2..4] == [0xF9, 0x4E] {
-        for pair in data.chunks_exact_mut(2) {
-            pair.swap(0, 1);
-        }
-    }
-    // A 256 KiB part dumped through a 512 KiB window appears doubled.
-    if data.len() == 0x80000 && data[..0x40000] == data[0x40000..] {
-        data.truncate(0x40000);
-    }
-    if data.first() != Some(&0x11) {
-        return None;
-    }
-    let crc = lha::crc16(&data);
-    Some(KickImage {
-        source: path.to_path_buf(),
-        data,
-        crc,
-    })
 }
 
 /// Scan the given directories (non-recursively) for Kickstart images.
@@ -436,16 +447,21 @@ fn scan_kickstarts(dirs: &[PathBuf]) -> Vec<KickImage> {
         paths.sort();
         for path in paths {
             if let Some(image) = read_kick_candidate(&path) {
-                let duplicate = images
-                    .iter()
-                    .any(|i| i.crc == image.crc && i.data.len() == image.data.len());
-                if !duplicate {
-                    images.push(image);
-                }
+                add_kickstart(&mut images, image);
             }
         }
     }
     images
+}
+
+/// Add an image unless the collection has it already.
+fn add_kickstart(images: &mut Vec<KickImage>, image: KickImage) {
+    let duplicate = images
+        .iter()
+        .any(|i| i.crc == image.crc && i.data.len() == image.data.len());
+    if !duplicate {
+        images.push(image);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -567,9 +583,25 @@ fn find_slaves(dir: &Path) -> Result<Vec<PathBuf>> {
     }
     let mut slaves = Vec::new();
     walk(dir, dir, &mut slaves)?;
-    // Deterministic preference: shallowest, then lexicographic.
-    slaves.sort_by_key(|p| (p.components().count(), p.to_string_lossy().to_lowercase()));
+    sort_slaves(&mut slaves);
     Ok(slaves)
+}
+
+/// Deterministic preference: shallowest, then lexicographic.
+fn sort_slaves(slaves: &mut [PathBuf]) {
+    slaves.sort_by_key(|p| (p.components().count(), p.to_string_lossy().to_lowercase()));
+}
+
+/// The slave to start, of the ones [`find_slaves`] put in order.
+fn choose_slave(slaves: Vec<PathBuf>) -> Option<PathBuf> {
+    if slaves.len() > 1 {
+        log::info!(
+            "whdload: {} slaves in the package, using {}",
+            slaves.len(),
+            slaves[0].display()
+        );
+    }
+    slaves.into_iter().next()
 }
 
 /// An AmigaDOS path (`/`-separated) for a relative host path.
@@ -662,6 +694,138 @@ fn configured_assets(raw: &RawConfig) -> Option<WhdbootAssets> {
         whdload_archive: whd.or_else(|| found.as_ref().map(|f| f.whdload_archive.clone()))?,
         skick_archive: skick.or_else(|| found.and_then(|f| f.skick_archive)),
     })
+}
+
+/// Where on the boot volume WHDLoad looks for Kickstart images.
+const KICKSTART_DRAWER: &str = "Devs/Kickstarts";
+/// The Kickstart of the A1200 a package runs on.
+const MACHINE_KICKSTART: &str = "kick40068.A1200";
+
+/// The contents of the support archives; see [`WhdbootAssets`].
+pub struct SupportArchives {
+    /// `WHDLoad_usr.lha`.
+    pub whdload: Vec<u8>,
+    /// `skick346.lha`; without it no relocation tables are staged.
+    pub skick: Option<Vec<u8>>,
+}
+
+/// The images a slave says it needs one of, none of which was found.
+#[derive(Clone, Debug)]
+pub struct MissingKickstart(pub Vec<KickRequirement>);
+
+impl std::fmt::Display for MissingKickstart {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for (i, req) in self.0.iter().enumerate() {
+            let comma = if i == 0 { "" } else { ", " };
+            write!(
+                f,
+                "{comma}{} ({} KiB, CRC16 ${:04X})",
+                req.name,
+                req.size / 1024,
+                req.crc
+            )?;
+        }
+        Ok(())
+    }
+}
+
+/// Which images to stage, by their name in `Devs:Kickstarts/`: every one
+/// WHDLoad knows, and the ones the slave declares.
+fn choose_kickstarts<'a>(
+    slave: &SlaveInfo,
+    images: &'a [KickImage],
+) -> std::result::Result<BTreeMap<String, &'a KickImage>, MissingKickstart> {
+    // BTreeMap for deterministic staging order.
+    let mut stage: BTreeMap<String, &KickImage> = BTreeMap::new();
+    for image in images {
+        if let Some(name) = canonical_kick_name(image.data.len() as u32, image.crc) {
+            stage.entry(name.to_string()).or_insert(image);
+        }
+    }
+    // Slave-declared images are matched strictly by their declared size and
+    // CRC -- the values WHDLoad itself verifies at load time -- and staged
+    // under the declared name, overriding a canonical entry that happens to
+    // share it (the declaration is authoritative for that name). A canonical
+    // image under the same name does NOT satisfy the requirement: with the
+    // wrong content WHDLoad would only fail later, in the guest, instead of
+    // here with the precise ask.
+    let mut requirement_met = slave.kicks.is_empty();
+    for req in &slave.kicks {
+        if let Some(image) = images
+            .iter()
+            .find(|i| i.data.len() as u32 == req.size && i.crc == req.crc)
+        {
+            stage.insert(req.name.clone(), image);
+            requirement_met = true;
+        }
+    }
+    match requirement_met {
+        true => Ok(stage),
+        false => Err(MissingKickstart(slave.kicks.clone())),
+    }
+}
+
+/// Everything on the boot volume: WHDLoad, the script that starts it on the
+/// slave, and the Kickstart images with their relocation tables.
+fn boot_volume(
+    slave_rel: &Path,
+    extra_args: Option<&str>,
+    support: &SupportArchives,
+    kicks: &BTreeMap<String, &KickImage>,
+) -> Result<Vec<VolumeEntry>> {
+    let file = |path: PathBuf, data: Vec<u8>| VolumeEntry {
+        path,
+        data: Some(data),
+    };
+    let member = Path::new("WHDLoad/C/WHDLoad");
+    let whdload = lha::read_first_from_bytes(support.whdload.clone(), |path| {
+        lha::same_member(path, member)
+    })
+    .context("unpacking the WHDLoad binary")?
+    .with_context(|| format!("the WHDLoad archive has no member {}", member.display()))?;
+    let drawer = Path::new(KICKSTART_DRAWER);
+    let mut files = vec![
+        file(PathBuf::from("C/WHDLoad"), whdload.data),
+        file(
+            PathBuf::from("S/Startup-Sequence"),
+            startup_sequence(slave_rel, extra_args).into_bytes(),
+        ),
+        VolumeEntry {
+            path: drawer.to_path_buf(),
+            data: None,
+        },
+    ];
+    for (name, image) in kicks {
+        log::info!(
+            "whdload: staged Devs:Kickstarts/{name} from {}",
+            image.source.display()
+        );
+        files.push(file(drawer.join(name), image.data.clone()));
+        let Some(skick) = &support.skick else {
+            continue;
+        };
+        // Most games need no table, so one that cannot be had is not a
+        // reason to refuse them: WHDLoad asks for it by name if it matters.
+        let rtb = format!("{name}.RTB");
+        let member = Path::new("Kickstarts").join(&rtb);
+        match lha::read_first_from_bytes(skick.clone(), |path| lha::same_member(path, &member)) {
+            Ok(Some(table)) => files.push(file(drawer.join(rtb), table.data)),
+            Ok(None) => log::warn!(
+                "whdload: no {rtb} in the SKick archive; OCS/ECS slaves needing it will abort"
+            ),
+            Err(e) => log::warn!(
+                "whdload: cannot unpack {rtb} from the SKick archive ({e:#}); OCS/ECS slaves \
+                 needing it will abort"
+            ),
+        }
+    }
+    if support.skick.is_none() && !kicks.is_empty() {
+        log::warn!(
+            "whdload: missing SKick support archive ({SKICK_ARCHIVE}); Kickstart \
+             images staged without .RTB relocation tables"
+        );
+    }
+    Ok(files)
 }
 
 /// Stage `game` -- an `.lha` or `.zip` archive, or a directory holding a
@@ -795,27 +959,17 @@ pub fn prepare(game: &Path, opts: &Options) -> Result<PreparedGame> {
         dest
     };
 
-    let slaves = find_slaves(&game_dir)?;
-    let slave_rel = match slaves.as_slice() {
-        [] => bail!(
+    let slave_rel = choose_slave(find_slaves(&game_dir)?).with_context(|| {
+        format!(
             "{} contains no .slave file; not a WHDLoad package?",
             game.display()
-        ),
-        [one] => one.clone(),
-        [first, ..] => {
-            log::info!(
-                "whdload: {} slaves in the package, using {}",
-                slaves.len(),
-                first.display()
-            );
-            first.clone()
-        }
-    };
+        )
+    })?;
     let slave_bytes = std::fs::read(game_dir.join(&slave_rel))
         .with_context(|| format!("reading slave {}", slave_rel.display()))?;
     let slave = parse_slave(&slave_bytes)
         .with_context(|| format!("parsing slave {}", slave_rel.display()))?;
-    if slave.exp_mem > 8 * 1024 * 1024 && !slave.exp_mem_optional {
+    if slave.exp_mem > FAST_RAM_BYTES && !slave.exp_mem_optional {
         // The derived A1200 host tops out at the Zorro II 8 MiB; the guest
         // WHDLoad will refuse with its own requester if this really is
         // short, so warn with the fix rather than failing the launch.
@@ -833,70 +987,22 @@ pub fn prepare(game: &Path, opts: &Options) -> Result<PreparedGame> {
         std::fs::remove_dir_all(&boot_dir)
             .with_context(|| format!("clearing {}", boot_dir.display()))?;
     }
-    std::fs::create_dir_all(boot_dir.join("C"))?;
-    std::fs::create_dir_all(boot_dir.join("S"))?;
-    let kick_dir = boot_dir.join("Devs").join("Kickstarts");
-    std::fs::create_dir_all(&kick_dir)?;
-
-    let whdload_bin = lha::read_member(&assets.whdload_archive, Path::new("WHDLoad/C/WHDLoad"))
-        .with_context(|| {
-            format!(
-                "unpacking the WHDLoad binary from {}",
-                assets.whdload_archive.display()
-            )
-        })?;
-    std::fs::write(boot_dir.join("C").join("WHDLoad"), whdload_bin)?;
-    std::fs::write(
-        boot_dir.join("S").join("Startup-Sequence"),
-        startup_sequence(&slave_rel, opts.extra_args.as_deref()),
-    )?;
-
-    // --- Kickstart images --------------------------------------------------
+    let support = SupportArchives {
+        whdload: std::fs::read(&assets.whdload_archive)
+            .with_context(|| format!("reading {}", assets.whdload_archive.display()))?,
+        skick: assets.skick_archive.as_ref().and_then(|path| {
+            std::fs::read(path)
+                .inspect_err(|e| log::warn!("whdload: reading {}: {e}", path.display()))
+                .ok()
+        }),
+    };
     let mut kickstart_dirs = opts.kickstart_dirs.clone();
     if let Some(dir) = assets.whdload_archive.parent() {
         // Users may drop Kickstart images next to the support archives.
         kickstart_dirs.push(dir.join("Kickstarts"));
     }
     let images = scan_kickstarts(&kickstart_dirs);
-    // name -> image data to stage. BTreeMap for deterministic staging order.
-    let mut stage: BTreeMap<String, &KickImage> = BTreeMap::new();
-    for image in &images {
-        if let Some(name) = canonical_kick_name(image.data.len() as u32, image.crc) {
-            stage.entry(name.to_string()).or_insert(image);
-        }
-    }
-    // Slave-declared images are matched strictly by their declared size and
-    // CRC -- the values WHDLoad itself verifies at load time -- and staged
-    // under the declared name, overriding a canonical entry that happens to
-    // share it (the declaration is authoritative for that name). A canonical
-    // image under the same name does NOT satisfy the requirement: with the
-    // wrong content WHDLoad would only fail later, in the guest, instead of
-    // here with the precise ask.
-    let mut requirement_met = slave.kicks.is_empty();
-    for req in &slave.kicks {
-        if let Some(image) = images
-            .iter()
-            .find(|i| i.data.len() as u32 == req.size && i.crc == req.crc)
-        {
-            stage.insert(req.name.clone(), image);
-            requirement_met = true;
-        }
-    }
-
-    if !requirement_met {
-        let wanted = slave
-            .kicks
-            .iter()
-            .map(|req| {
-                format!(
-                    "{} ({} KiB, CRC16 ${:04X})",
-                    req.name,
-                    req.size / 1024,
-                    req.crc
-                )
-            })
-            .collect::<Vec<_>>()
-            .join(", ");
+    let kicks = choose_kickstarts(&slave, &images).map_err(|missing| {
         let searched = if kickstart_dirs.is_empty() {
             "no Kickstart directories are configured ([whdload] kickstarts)".to_string()
         } else {
@@ -909,48 +1015,39 @@ pub fn prepare(game: &Path, opts: &Options) -> Result<PreparedGame> {
                     .join(", ")
             )
         };
-        bail!(
+        anyhow::anyhow!(
             "this slave needs a Kickstart image it can load from Devs:Kickstarts/ \
-             ({wanted}); {searched}. Copperline identifies images by content, so any \
+             ({missing}); {searched}. Copperline identifies images by content, so any \
              file name works"
-        );
-    }
-
-    let mut staged_kicks = Vec::new();
-    for (name, image) in &stage {
-        std::fs::write(kick_dir.join(name), &image.data)
-            .with_context(|| format!("staging {name}"))?;
-        log::info!(
-            "whdload: staged Devs:Kickstarts/{name} from {}",
-            image.source.display()
-        );
-        if let Some(skick) = &assets.skick_archive {
-            let member = PathBuf::from("Kickstarts").join(format!("{name}.RTB"));
-            match lha::read_member(skick, &member) {
-                Ok(rtb) => {
-                    std::fs::write(kick_dir.join(format!("{name}.RTB")), rtb)?;
+        )
+    })?;
+    for entry in boot_volume(&slave_rel, opts.extra_args.as_deref(), &support, &kicks)
+        .with_context(|| {
+            format!(
+                "staging the boot volume from {}",
+                assets.whdload_archive.display()
+            )
+        })?
+    {
+        let at = boot_dir.join(&entry.path);
+        match entry.data {
+            Some(data) => {
+                if let Some(parent) = at.parent() {
+                    std::fs::create_dir_all(parent)?;
                 }
-                Err(_) => log::warn!(
-                    "whdload: no {name}.RTB in {}; OCS/ECS slaves needing it will abort",
-                    skick.display()
-                ),
+                std::fs::write(&at, data).with_context(|| format!("writing {}", at.display()))?;
             }
+            None => std::fs::create_dir_all(&at)?,
         }
-        staged_kicks.push(name.clone());
     }
-    if assets.skick_archive.is_none() && !staged_kicks.is_empty() {
-        log::warn!(
-            "whdload: missing SKick support archive ({SKICK_ARCHIVE}); Kickstart \
-             images staged without .RTB relocation tables"
-        );
-    }
+    let staged_kicks: Vec<String> = kicks.keys().cloned().collect();
 
     // The A1200 host machine boots best from its own Kickstart; a staged
-    // kick40068.A1200 doubles as the machine ROM (already decoded and
+    // image of it doubles as the machine ROM (already decoded and
     // byte-order-normalized).
-    let machine_rom = stage
-        .contains_key("kick40068.A1200")
-        .then(|| kick_dir.join("kick40068.A1200"));
+    let machine_rom = kicks
+        .contains_key(MACHINE_KICKSTART)
+        .then(|| boot_dir.join(KICKSTART_DRAWER).join(MACHINE_KICKSTART));
 
     if let Some(name) = &slave.name {
         log::info!("whdload: {}", name);
@@ -1458,6 +1555,54 @@ mod tests {
             whdload_archive: assets_dir.join(WHDLOAD_USR_ARCHIVE),
             skick_archive: None,
         }
+    }
+
+    /// Only slaves that relocate a Kickstart need a table from the SKick
+    /// archive, so what is wrong with the archive must not stop the others,
+    /// nor damage in one table cost the rest.
+    #[test]
+    fn a_damaged_skick_archive_costs_only_the_tables_it_cannot_give() {
+        let image = KickImage {
+            source: PathBuf::from("kick.rom"),
+            data: fake_kick(0x40000, 1),
+            crc: 0,
+        };
+        let name = "kick34005.A500";
+        let kicks = BTreeMap::from([(name.to_string(), &image)]);
+        let table = |skick: Vec<u8>| {
+            let support = SupportArchives {
+                whdload: build_lha(&[("WHDLoad/C/WHDLoad", b"whdload".as_slice())]),
+                skick: Some(skick),
+            };
+            let files = boot_volume(Path::new("Test.Slave"), None, &support, &kicks).unwrap();
+            let staged = |file: String| {
+                let path = Path::new(KICKSTART_DRAWER).join(file);
+                let entry = files.iter().find(|entry| entry.path == path);
+                entry.and_then(|entry| entry.data.clone())
+            };
+            assert!(staged(name.to_string()).unwrap() == image.data);
+            staged(format!("{name}.RTB"))
+        };
+        let archive = build_lha(&[
+            ("Kickstarts/kick33180.A500.RTB", b"another".as_slice()),
+            ("Kickstarts/kick34005.A500.RTB", b"wanted".as_slice()),
+        ]);
+        let damaged = |contents: &[u8]| {
+            let mut archive = archive.clone();
+            let at = archive.windows(contents.len()).position(|w| w == contents);
+            archive[at.unwrap()] ^= 0xFF;
+            archive
+        };
+        assert_eq!(
+            table(archive.clone()).as_deref(),
+            Some(b"wanted".as_slice())
+        );
+        assert_eq!(
+            table(damaged(b"another")).as_deref(),
+            Some(b"wanted".as_slice())
+        );
+        assert_eq!(table(damaged(b"wanted")), None);
+        assert_eq!(table(b"not an archive".to_vec()), None);
     }
 
     #[test]

@@ -26,10 +26,11 @@
 //!   guest's clock stands still while the host fetches, so what the guest
 //!   sees does not depend on how fast the host's storage is.
 
+use std::any::Any;
 use std::collections::{BTreeSet, HashMap};
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 /// The unit blocks are asked for, supplied and evicted in: 27 or 32
@@ -81,8 +82,11 @@ struct Shelf {
 type BlockId = (u32, u64);
 
 struct PagedEntry {
-    name: String,
+    /// The components of its path.
+    path: Vec<String>,
     len: u64,
+    /// See [`Pager::keep`].
+    kept: Option<Box<dyn Any + Send>>,
 }
 
 struct Block {
@@ -96,14 +100,17 @@ thread_local! {
 
 impl PagedMedia {
     /// Add a file the frontend can read, `len` bytes long, and return the
-    /// id its blocks are asked for and supplied by. Files are found by name
-    /// alone (see [`Self::scope`]); of two with one name, the newer is
-    /// found, and an image already open keeps the one it opened.
+    /// id its blocks are asked for and supplied by. `name` may have
+    /// directories, separated by `/`, and needs them where files in
+    /// different ones share a name (see [`Self::scope`]). Of two with one
+    /// path the newer is found, and an image already open keeps the one it
+    /// opened.
     pub fn add_file(&self, name: &str, len: u64) -> u32 {
         let mut shelf = self.shelf();
         shelf.files.push(PagedEntry {
-            name: file_name(name).to_string(),
+            path: components(name).into_iter().map(str::to_string).collect(),
             len,
+            kept: None,
         });
         (shelf.files.len() - 1) as u32
     }
@@ -111,12 +118,14 @@ impl PagedMedia {
     /// Run `operation` with every disc image it opens -- by loading one, or
     /// by restoring a machine state that names one -- read from this set.
     ///
-    /// A path is matched by its last component, since the set has no
-    /// directories: a cue sheet's `FILE "disc\track01.bin"` and the path a
-    /// save state recorded on another machine both find `track01.bin`.
-    /// Letter case is a tie-break, not a requirement, as it is on the file
-    /// systems most cue sheets were written on. A path that matches no file
-    /// of the set is an error rather than a host path to try.
+    /// A path finds the file whose own path agrees with it for the most
+    /// components from the end, and the last one has to: a cue sheet's
+    /// `FILE "disc\track01.bin"` and the path a save state recorded on
+    /// another machine both find `track01.bin`, but of `a/track.bin` and
+    /// `b/track.bin` only the one in the right directory will do. Letter case
+    /// is a tie-break, not a requirement, as it is on the file systems most
+    /// cue sheets were written on. A path that matches no file of the set, or
+    /// several equally well, is an error rather than a host path to try.
     ///
     /// The scope is confined to this thread and ends even on panic.
     pub fn scope<T>(&self, operation: impl FnOnce() -> T) -> T {
@@ -221,27 +230,83 @@ impl PagedMedia {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn find(&self, path: &Path) -> Option<PagedFile> {
+    /// The file `path` finds, by the rules of [`Self::scope`], and how well
+    /// it matches.
+    fn find(&self, path: &Path) -> io::Result<(PagedFile, Match)> {
         let path = path.to_string_lossy();
-        let name = file_name(&path);
+        let wanted = components(&path);
         let shelf = self.shelf();
-        let position = |matches: &dyn Fn(&str) -> bool| {
-            shelf.files.iter().rposition(|file| matches(&file.name))
+        let candidates = || {
+            let matches = shelf
+                .files
+                .iter()
+                .map(|file| Match::of(&file.path, &wanted));
+            matches
+                .enumerate()
+                .filter(|(_, found)| found.components > 0)
         };
-        let id = position(&|file| file == name)
-            .or_else(|| position(&|file| file.eq_ignore_ascii_case(name)))?;
-        Some(PagedFile {
+        // Of equals the last, which is the newest.
+        let (id, best) = candidates()
+            .max_by_key(|&(_, found)| found)
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "not among the files supplied for the disc",
+                )
+            })?;
+        if candidates()
+            .any(|(other, found)| found == best && shelf.files[other].path != shelf.files[id].path)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "several of the files supplied for the disc have that name",
+            ));
+        }
+        let file = PagedFile {
             media: self.clone(),
             id: id as u32,
             len: shelf.files[id].len,
             pos: 0,
-        })
+        };
+        Ok((file, best))
     }
 }
 
-/// The last component of a path in either separator convention.
-fn file_name(path: &str) -> &str {
-    path.rsplit(['/', '\\']).next().unwrap_or(path)
+/// How well a file's path agrees with the one looked for.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Match {
+    /// Components in common, from the end, whatever their letter case.
+    components: usize,
+    /// How many of those are the same to the letter.
+    exact: usize,
+}
+
+impl Match {
+    fn of(file: &[String], wanted: &[&str]) -> Self {
+        let common = || {
+            let pairs = file.iter().rev().zip(wanted.iter().rev());
+            pairs.take_while(|(a, b)| a.eq_ignore_ascii_case(b))
+        };
+        Self {
+            components: common().count(),
+            exact: common().filter(|(a, b)| a == b).count(),
+        }
+    }
+}
+
+/// The components of a path in either separator convention.
+fn components(path: &str) -> Vec<&str> {
+    let mut names = Vec::new();
+    for name in path.split(['/', '\\']) {
+        match name {
+            "" | "." => {}
+            ".." => {
+                names.pop();
+            }
+            name => names.push(name),
+        }
+    }
+    names
 }
 
 impl Shelf {
@@ -333,12 +398,7 @@ fn current() -> Option<PagedMedia> {
 impl MediaFile {
     pub(super) fn open(path: &Path) -> io::Result<Self> {
         match current() {
-            Some(media) => media.find(path).map(Self::Paged).ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::NotFound,
-                    "not among the files supplied for the disc",
-                )
-            }),
+            Some(media) => media.find(path).map(|(file, _)| Self::Paged(file)),
             None => File::open(path).map(Self::Host),
         }
     }
@@ -381,6 +441,25 @@ impl Pager {
     /// As [`MediaFile::request`].
     pub(super) fn request(&self, offset: u64, len: u64) -> bool {
         self.media.shelf().request(self.id, offset, len)
+    }
+
+    /// Keep something worked out about the file with it, for as long as
+    /// the set lasts. A load that runs out of blocks starts over once they
+    /// are there, so a backend that has to go through a whole file keeps
+    /// how far it got.
+    #[cfg_attr(not(feature = "cd-mp3"), allow(dead_code))]
+    pub(super) fn keep<T: Any + Send>(&self, value: T) {
+        if let Some(file) = self.media.shelf().files.get_mut(self.id as usize) {
+            file.kept = Some(Box::new(value));
+        }
+    }
+
+    /// Take back what [`Self::keep`] kept.
+    #[cfg_attr(not(feature = "cd-mp3"), allow(dead_code))]
+    pub(super) fn take_kept<T: Any + Send>(&self) -> Option<T> {
+        let mut shelf = self.media.shelf();
+        let kept = shelf.files.get_mut(self.id as usize)?.kept.take()?;
+        kept.downcast().ok().map(|value| *value)
     }
 }
 
@@ -438,9 +517,36 @@ pub(super) fn is_paged() -> bool {
 /// Whether `path` names a file of the set in scope, or of the host.
 pub(super) fn is_file(path: &Path) -> bool {
     match current() {
-        Some(media) => media.find(path).is_some(),
+        Some(media) => media.find(path).is_ok(),
         None => path.is_file(),
     }
+}
+
+/// The first of `paths` that would open a file of the set in scope which is
+/// really another of them. That happens when files in different directories
+/// share a name and not all of them were supplied.
+pub(super) fn mistaken_path(paths: &[PathBuf]) -> Option<&Path> {
+    let media = current()?;
+    let same = |a: &Path, b: &Path| {
+        let (a, b) = (a.to_string_lossy(), b.to_string_lossy());
+        let (a, b) = (components(&a), components(&b));
+        a.len() == b.len() && a.iter().zip(&b).all(|(a, b)| a.eq_ignore_ascii_case(b))
+    };
+    let mut taken: HashMap<u32, (&Path, Match)> = HashMap::new();
+    for path in paths {
+        let Ok((file, found)) = media.find(path) else {
+            continue; // opening it says what is wrong
+        };
+        match taken.get(&file.id) {
+            Some((other, _)) if same(other, path) => {}
+            Some((other, better)) if *better < found => return Some(other),
+            Some(_) => return Some(path),
+            None => {
+                taken.insert(file.id, (path, found));
+            }
+        }
+    }
+    None
 }
 
 /// Read the cue sheet at `path`.
@@ -493,6 +599,11 @@ pub(crate) mod testing {
             }
         }
 
+        /// Empty the cache, as if the drive had long been elsewhere.
+        pub(crate) fn forget(&self) {
+            self.media.shelf().blocks.clear();
+        }
+
         pub(crate) fn load(&mut self, name: &str) -> anyhow::Result<CdImage> {
             for _ in 0..64 {
                 let image = self.media.scope(|| CdImage::load(Path::new(name)));
@@ -511,7 +622,6 @@ mod tests {
     use super::super::{CdImage, DATA_SECTOR_BYTES, RAW_SECTOR_BYTES};
     use super::testing::Page;
     use super::*;
-    use std::path::PathBuf;
 
     fn numbered_iso(sectors: u32) -> Vec<u8> {
         let mut iso = vec![0u8; sectors as usize * DATA_SECTOR_BYTES];
@@ -668,6 +778,68 @@ mod tests {
         assert_eq!(audio[2..4], (-first).to_le_bytes());
     }
 
+    /// Files in different directories may share a name, in a ZIP as on a
+    /// disk. Each must be read from its own, and never one for the other.
+    #[test]
+    fn files_that_share_a_name_are_told_apart_by_directory() {
+        let track = |marker: u8| vec![marker; 2 * RAW_SECTOR_BYTES];
+        let (one, two) = (track(1), track(2));
+        let sheet = |first: &str, second: &str| {
+            let track = |n, name| {
+                format!("FILE \"{name}\" BINARY\n  TRACK 0{n} AUDIO\n    INDEX 01 00:00:00\n")
+            };
+            track(1, first) + &track(2, second)
+        };
+        let load = |cue: &str, files: &[(&str, &[u8])]| {
+            let mut all = vec![("Game/game.cue", cue.as_bytes())];
+            all.extend_from_slice(files);
+            let mut page = Page::new(&all);
+            let mut image = page.load("Game/game.cue").map_err(|e| format!("{e:#}"))?;
+            let mut markers = Vec::new();
+            for sector in [0, 2] {
+                let mut raw = [0u8; RAW_SECTOR_BYTES];
+                while !image.request(sector, 1) {
+                    page.fetch();
+                }
+                image.read_audio_sector(sector, &mut raw).unwrap();
+                markers.push(raw[0]);
+            }
+            Ok::<_, String>(markers)
+        };
+        let (data, extra) = ("Game/data/track.bin", "Game/extra/track.bin");
+        let cue = sheet("data\\track.bin", "extra/TRACK.bin");
+        for files in [
+            [(data, &one[..]), (extra, &two)],
+            [(extra, &two), (data, &one)],
+        ] {
+            assert_eq!(load(&cue, &files).unwrap(), [1, 2]);
+        }
+        // Beside the sheet is as good a place as any other.
+        let beside = [("Game/track.bin", &one[..]), (extra, &two)];
+        let cue_beside = sheet("track.bin", "./audio/../extra/track.bin");
+        assert_eq!(load(&cue_beside, &beside).unwrap(), [1, 2]);
+        // A sheet may also list one file twice.
+        let cue_twice = sheet("data/track.bin", "data/track.bin");
+        assert_eq!(load(&cue_twice, &[(data, &one)]).unwrap(), [1, 1]);
+
+        // With one missing the other does not stand in for it, whichever
+        // the sheet lists first.
+        for (first, second) in [("data", "extra"), ("extra", "data")] {
+            let cue = sheet(
+                &format!("{first}/track.bin"),
+                &format!("{second}/track.bin"),
+            );
+            let error = load(&cue, &[(extra, &two)]).unwrap_err();
+            assert!(
+                error.ends_with("data/track.bin: not among the files supplied for the disc"),
+                "{error}"
+            );
+        }
+        // Nor is there a guess when the sheet does not say which.
+        let error = load(&sheet("track.bin", "x.bin"), &[(data, &one), (extra, &two)]);
+        assert!(error.unwrap_err().contains("several of the files"));
+    }
+
     #[test]
     fn a_file_the_page_does_not_have_is_named_not_waited_for() {
         let cue = "FILE \"other.bin\" BINARY\n  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00\n";
@@ -675,6 +847,20 @@ mod tests {
         let error = format!("{:#}", page.load("game.cue").unwrap_err());
         assert!(error.contains("other.bin"), "{error}");
         assert!(!page.media.is_waiting());
+
+        // The page tells the visitor which file to add, from these words.
+        for (name, format) in [("a.bin", "BINARY"), ("b.wav", "WAVE"), ("c.mp3", "MP3")] {
+            let cue =
+                format!("FILE \"{name}\" {format}\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n");
+            let mut page = Page::new(&[("game.cue", cue.as_bytes())]);
+            let error = format!("{:#}", page.load("game.cue").unwrap_err());
+            assert!(
+                error.ends_with(&format!(
+                    "opening CD image {name}: not among the files supplied for the disc"
+                )),
+                "{error}"
+            );
+        }
 
         let big = vec![b' '; MAX_CUE_BYTES as usize + 1];
         let mut page = Page::new(&[("disc.bin", &big)]);

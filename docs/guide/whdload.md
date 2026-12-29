@@ -21,6 +21,9 @@ You can also launch packages from the launcher's **WHDLoad** pages, pass an
 archive, unpacked directory, or `.slave` file positionally on the command line,
 or drop an archive or `.slave` file onto the running emulator window.
 
+The [browser version](browser.md#browser-whdload) runs packages too, with its own rules
+for ROMs and saves. The rest of this chapter is about the desktop version.
+
 ## Quick start in the launcher
 
 1. Open Copperline's launcher and pick the **WHDLoad** tab.

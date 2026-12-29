@@ -283,6 +283,13 @@ the fetched support archives (`tools/fetch-whdload.sh` populates
 asset directory -- identification is by content, the filename does not
 matter -- and skips cleanly without either.
 
+Two more tests there cover the browser version's way of running a package,
+with both volumes in memory on the A1200's IDE port. They need only the
+support archives: `TestGame.lha` boots on the bundled AROS, and on Kickstart
+3.1 too if there is one, and resumes from a save state;
+`SaveGame.lha` counts its starts in a file, and the count has to go on in
+the next machine.
+
 ### copperhf.device integration matrix
 
 `COPPERHF-DEVICE-PLAN.md`'s M6 splits the {RDB, RDB-less} x {OFS,
@@ -606,7 +613,7 @@ open-source test and runtime artifacts, never copyrighted ROM or disk images
   `hostfs-test`, `clipboard-test`, `modem-test`, `a2091-test`, `tape-test`,
   `hdbench`, `copperhf-test`, `osbench`) used by asset-free and asset-backed
   integration tests.
-- Asset-free test fixtures under `tests/assets/whdload/TestGame.lha`,
+- Asset-free test fixtures under `tests/assets/whdload/*.lha`,
   `tests/fixtures/`, `tests/fuzz-regressions/archives/`, `fuzz/corpus/archives/`,
   and `tests/golden/copperhf/*.png`.
 

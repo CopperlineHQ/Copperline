@@ -18,8 +18,9 @@
 //! FFS handler built in -- OFS is the only filesystem a 1.3 guest can read
 //! from a directory mount with no guest-side setup.
 
+use std::borrow::Cow;
 use std::ffi::{OsStr, OsString};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const BSIZE: usize = 512;
@@ -132,13 +133,133 @@ fn build_image_with_time(
         }
         stamp(&mut entries, amiga_datestamp(timestamp));
     }
+    let datestamp = timestamp.map_or(UNDATED_VOLUME, amiga_datestamp);
+    build_planned(dir, &entries, volume_name, filesystem, 0, limit, datestamp)
+}
+
+/// One file or drawer of a volume whose contents are in memory.
+#[derive(Clone, Debug)]
+pub struct VolumeEntry {
+    /// Where it goes, relative to the root of the volume.
+    pub path: PathBuf,
+    /// A file's contents, or `None` for a drawer. The drawers a file is in
+    /// need no entries of their own.
+    pub data: Option<Vec<u8>>,
+}
+
+/// Build a volume from files in memory, with a fixed timestamp for every
+/// entry and the root, and at least `free` bytes left for the guest to
+/// write. For hosts with no directory to read, such as a browser page.
+///
+/// The same entries give the same bytes in whatever order they come, which
+/// is what lets a saved overlay of the guest's writes be put back over a
+/// volume that was built again. Names are treated as [`build_image`] treats
+/// a host directory's; two that AmigaDOS could not tell apart are one entry,
+/// the later file replacing the earlier.
+pub fn build_image_from_entries(
+    files: Vec<VolumeEntry>,
+    volume_name: &str,
+    filesystem: crate::diskimage::FileSystem,
+    free: u64,
+    limit: u64,
+    timestamp: SystemTime,
+) -> anyhow::Result<Vec<u8>> {
+    let time = amiga_datestamp(timestamp);
+    let entries = plan_entries(files, time)?;
+    build_planned(
+        Path::new(volume_name),
+        &entries,
+        volume_name,
+        filesystem,
+        free.div_ceil(data_payload_bytes(filesystem)),
+        limit,
+        time,
+    )
+}
+
+/// Whether [`build_image_from_entries`] gives a file or drawer of this name
+/// a place on the volume, or leaves it out.
+pub(crate) fn is_volume_name(name: &OsStr) -> bool {
+    Path::new(name).extension() != Some(OsStr::new("uaem")) && osstring_to_latin1(name).is_some()
+}
+
+/// Arrange loose entries as the tree [`scan_tree`] would find them in.
+fn plan_entries(files: Vec<VolumeEntry>, mtime: (u32, u32, u32)) -> anyhow::Result<Vec<EntryPlan>> {
+    fn sort(entries: &mut [EntryPlan]) {
+        entries.sort_by(|a, b| {
+            let bytes = |entry: &EntryPlan| entry.name_osstring.as_encoded_bytes().to_vec();
+            bytes(a).cmp(&bytes(b))
+        });
+        for entry in entries {
+            sort(&mut entry.children);
+        }
+    }
+    let mut root: Vec<EntryPlan> = Vec::new();
+    'files: for VolumeEntry { path, data } in files {
+        let mut siblings = &mut root;
+        let mut components = path.components().peekable();
+        let mut data = data;
+        while let Some(component) = components.next() {
+            let name_osstring = component.as_os_str().to_os_string();
+            if Path::new(&name_osstring).extension() == Some(OsStr::new("uaem")) {
+                continue 'files;
+            }
+            let Some(name) = osstring_to_latin1(&name_osstring) else {
+                continue 'files;
+            };
+            let is_dir = components.peek().is_some() || data.is_none();
+            let found = siblings
+                .iter()
+                .position(|entry| entry.name.eq_ignore_ascii_case(&name));
+            let index = found.unwrap_or_else(|| {
+                siblings.push(EntryPlan {
+                    name,
+                    name_osstring,
+                    is_dir,
+                    size: 0,
+                    mtime,
+                    data: None,
+                    children: Vec::new(),
+                });
+                siblings.len() - 1
+            });
+            let entry = &mut siblings[index];
+            anyhow::ensure!(
+                entry.is_dir == is_dir,
+                "{} is both a file and a directory",
+                path.display()
+            );
+            if !is_dir {
+                entry.size = data.as_ref().map_or(0, |data| data.len() as u64);
+                entry.data = data.take();
+                continue 'files;
+            }
+            siblings = &mut entry.children;
+        }
+    }
+    sort(&mut root);
+    Ok(root)
+}
+
+/// Lay out a scanned tree as a volume just big enough for it, some slack
+/// and at least `free_blocks` more. `dir` is where the files without
+/// contents of their own are read from.
+fn build_planned(
+    dir: &Path,
+    entries: &[EntryPlan],
+    volume_name: &str,
+    filesystem: crate::diskimage::FileSystem,
+    free_blocks: u64,
+    limit: u64,
+    datestamp: (u32, u32, u32),
+) -> anyhow::Result<Vec<u8>> {
     let content_blocks: u64 = 3 + entries
         .iter()
         .map(|e| e.blocks_needed(filesystem))
         .sum::<u64>();
 
     // Fixed-point size estimate: bitmap blocks depend on the total size.
-    let slack = (content_blocks / 20).max(64);
+    let slack = (content_blocks / 20).max(64).max(free_blocks);
     let mut total = content_blocks + slack;
     loop {
         let with_meta = content_blocks + slack + bitmap_overhead(total);
@@ -158,13 +279,8 @@ fn build_image_with_time(
         );
     }
 
-    let mut b = Builder::new_at(
-        total as usize,
-        volume_name,
-        filesystem,
-        timestamp.map_or(UNDATED_VOLUME, amiga_datestamp),
-    );
-    b.write_tree(dir, &entries, b.root_key)?;
+    let mut b = Builder::new_at(total as usize, volume_name, filesystem, datestamp);
+    b.write_tree(dir, entries, b.root_key)?;
     Ok(b.finish())
 }
 
@@ -217,6 +333,8 @@ struct EntryPlan {
     is_dir: bool,
     size: u64,
     mtime: (u32, u32, u32),
+    /// A file's contents, when they are not to be read from the host.
+    data: Option<Vec<u8>>,
     children: Vec<EntryPlan>,
 }
 
@@ -321,6 +439,7 @@ fn scan_tree(dir: &Path) -> anyhow::Result<Vec<EntryPlan>> {
                 is_dir: true,
                 size: 0,
                 mtime,
+                data: None,
                 children: scan_tree(&entry.path())?,
             });
         } else if file_type.is_file() {
@@ -330,6 +449,7 @@ fn scan_tree(dir: &Path) -> anyhow::Result<Vec<EntryPlan>> {
                 is_dir: false,
                 size: meta.len(),
                 mtime,
+                data: None,
                 children: Vec::new(),
             });
         } else {
@@ -543,8 +663,13 @@ impl Builder {
         entry: &EntryPlan,
         parent: u32,
     ) -> anyhow::Result<u32> {
-        let data = std::fs::read(host_path)
-            .map_err(|e| anyhow::anyhow!("reading {}: {e}", host_path.display()))?;
+        let data = match &entry.data {
+            Some(data) => Cow::Borrowed(data.as_slice()),
+            None => Cow::Owned(
+                std::fs::read(host_path)
+                    .map_err(|e| anyhow::anyhow!("reading {}: {e}", host_path.display()))?,
+            ),
+        };
         let header = self.alloc()?;
         self.put32(header, 0, T_HEADER);
         self.put32(header, 4, header);

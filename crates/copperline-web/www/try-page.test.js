@@ -3,7 +3,10 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { createContext, runInContext } from 'node:vm';
-import { CdFiles, missingDiscFile } from './cd-files.js';
+import { CdFiles, discFiles, missingDiscFile } from './cd-files.js';
+import { zipOf } from './test-zip.js';
+import * as whdloadFiles from './whdload-files.js';
+import { isZipFile } from './zip-files.js';
 
 // Exercise parts of the page without booting its DOM/WebGL shell.
 const page = readFileSync(new URL('./try.js', import.meta.url), 'utf8');
@@ -87,13 +90,23 @@ function cdPage() {
   const context = createContext({
     CdFiles,
     WebCd,
+    discFiles,
+    isZipFile,
     missingDiscFile,
+    ...whdloadFiles,
     HAS_CD: true,
     cdDisc: null,
+    whdWaiting: null,
+    whdPicks: 0,
+    insertWhdload: () => {
+      context.games++;
+      context.whdPicks++;
+    },
+    games: 0,
     emu: {
       cd_name: () => drive.name,
-      insert_cd: (cd, name) => {
-        if (cd.fetched) drive.name = name;
+      insert_cd: (cd, path) => {
+        if (cd.fetched) Object.assign(drive, { path, name: path.split('/').pop() });
         return cd.fetched;
       },
       eject_cd: () => {
@@ -109,7 +122,12 @@ function cdPage() {
   context.setLoadStatus = (text) => {
     context.status = text;
   };
-  runInContext(part('const discInDrive', "// The CD32's save memory. Games keep"), context);
+  runInContext(
+    part('const discInDrive', "// The CD32's save memory. Games keep") +
+      part('async function handleDroppedFiles', '\n}\n') +
+      '}',
+    context,
+  );
   const file = (name) => ({
     name,
     size: 16,
@@ -121,6 +139,8 @@ function cdPage() {
     drive,
     context,
     pick: (name) => listeners.cd({ target: { files: [file(name)] } }),
+    pickFile: (picked) => listeners.cd({ target: { files: [picked] } }),
+    drop: (...files) => context.handleDroppedFiles(files),
     eject: () => listeners.ejectcd(),
     finishReads: () => held.splice(0).forEach((finish) => finish()),
   };
@@ -166,6 +186,377 @@ test('a disc that stops being readable leaves its replacement alone', async () =
   finishReads();
   await second;
   assert.equal(drive.name, 'second.iso');
+});
+
+test('a disc in a ZIP goes in like its files would', async () => {
+  const { drive, context, pickFile } = cdPage();
+  await pickFile(await zipOf({ 'Game/Game.cue': 'FILE', 'Game/01.mp3': 'music' }, 'game.zip'));
+  assert.equal(drive.path, 'Game/Game.cue', 'the core can tell its directory');
+  assert.equal(context.status, 'CD: Game.cue');
+  await pickFile(await zipOf({ 'game.adf': 'floppy' }, 'game.zip'));
+  assert.equal(drive.name, 'Game.cue', 'the disc in the drive stays');
+  assert.match(context.status, /^CD insert failed: not a CD image/);
+});
+
+test('ejecting or another pick cancels a ZIP that is still being read', async () => {
+  for (const next of ['eject', 'pick']) {
+    const { drive, context, pick, pickFile, eject, finishReads } = cdPage();
+    const zipped = pickFile(await zipOf({ 'game.cue': 'FILE' }, 'game.zip'));
+    const other = next === 'eject' ? eject() : pick('other.iso');
+    finishReads();
+    await Promise.all([zipped, other]);
+    assert.equal(drive.name, next === 'eject' ? undefined : 'other.iso');
+    assert.equal(context.status, next === 'eject' ? 'CD ejected' : 'CD: other.iso');
+  }
+});
+
+test('what a dropped ZIP turns out to be is too late after an eject or a newer pick', async () => {
+  const disc = await zipOf({ 'a.cue': 'FILE' }, 'a.zip');
+  const game = await zipOf({ 'Game/Game.slave': 'slave' }, 'game.zip');
+  for (const mounted of [true, false]) {
+    const { drive, context, pick, drop, eject, finishReads } = cdPage();
+    if (mounted) {
+      const first = pick('first.iso');
+      finishReads();
+      await first;
+    }
+    const dropped = drop(disc);
+    eject();
+    await dropped;
+    assert.equal(drive.name, undefined);
+    assert.equal(context.status, mounted ? 'CD ejected' : '');
+    // The next one is not held to it.
+    await drop(disc);
+    assert.equal(drive.name, 'a.cue');
+  }
+
+  const { drive, context, pick, drop, finishReads } = cdPage();
+  const dropped = drop(disc);
+  const picked = pick('b.iso');
+  await dropped;
+  finishReads();
+  await picked;
+  assert.equal(drive.name, 'b.iso');
+
+  const waiting = drop(game);
+  context.whdPicks++; // another game, or Remove
+  await waiting;
+  assert.equal(context.games, 0);
+  await drop(game);
+  assert.equal(context.games, 1);
+});
+
+// The WHDLoad section of a page, with stand-ins for the wasm classes and
+// for the browser's storage. With `realBoot`, the page's own boot() builds the
+// machines.
+function whdloadPage({ running = false, needs = null, realBoot = false } = {}) {
+  const stores = { roms: new Map(), saves: new Map() };
+  const freed = [];
+  const boots = [];
+  class WebWhdGame {
+    constructor(bytes) {
+      this.contents = new TextDecoder().decode(bytes);
+      if (this.contents === 'junk') throw new Error('no .slave file in it');
+      this.roms = [];
+    }
+    static is_kickstart(bytes) {
+      return bytes[0] === 0x11;
+    }
+    id() {
+      return `id of ${this.contents}`;
+    }
+    title() {
+      return this.contents === 'two' ? 'Two: the Sequel\nby someone' : undefined;
+    }
+    set_support(...support) {
+      this.support = support;
+    }
+    add_kickstart(name) {
+      this.roms.push(name);
+    }
+    missing_kickstart() {
+      return needs && !this.roms.includes(needs) ? 'kick34005.A500 (256 KiB, CRC16 $F9E3)' : undefined;
+    }
+    free() {
+      freed.push(this.contents);
+    }
+  }
+  // A machine with a game in it, whose disk the test writes to.
+  const machineWith = (id, saves = []) => ({
+    saves: Uint8Array.from(saves),
+    whdload_id: () => id,
+    whdload_saves() {
+      return this.saves.slice();
+    },
+    load_whdload_saves(bytes) {
+      this.saves = bytes;
+    },
+    // As the wasm class does, it answers nothing once freed.
+    free() {
+      this.whdload_id = this.whdload_saves = () => {
+        throw new Error('null pointer passed to rust');
+      };
+    },
+  });
+  const controls = {};
+  const context = createContext({
+    ...whdloadFiles,
+    WebWhdGame,
+    TextDecoder,
+    wasm: {},
+    emu: running ? machineWith(undefined) : null,
+    running,
+    whdGame: null,
+    machineModel: 'A500',
+    bootRom: null,
+    arosRom: { rom: new Uint8Array(16), label: 'AROS' },
+    storedRoms: new Map(),
+    ROM_STORE: 'roms',
+    SAVE_STORE: 'saves',
+    status: '',
+    fetchBytes: async (url) => url,
+    withDb: async (name, _, run) => {
+      await new Promise(setImmediate);
+      if (context.storageFails) throw new Error('quota');
+      const store = stores[name];
+      return run({
+        get: (key) => store.get(key),
+        put: (value, key) => store.set(key, value),
+        delete: (key) => store.delete(key),
+      });
+    },
+    readFile: async (file) => ({ name: file.name, bytes: new Uint8Array(await file.arrayBuffer()) }),
+    matchModelOption: (name) => name,
+    keepUploadedDisksForRebuild: () => {},
+    refreshStatesPanel: () => {},
+    requireLocalPage: () => {},
+    showOsd: (text) => context.osd.push(text),
+    osd: [],
+    storageFails: false,
+    console: { warn: () => {}, error: (e) => assert.fail(e) },
+    $: (id) =>
+      (controls[id] ??= { addEventListener: (_, listener) => (controls[id].fire = listener) }),
+  });
+  context.chooseMachine = (model) => (context.machineModel = model);
+  context.boot = () => boots.push(runInContext('whdGame?.name ?? null', context));
+  context.setLoadStatus = (text) => (context.status = text);
+  runInContext(
+    part('const whdSelected', '// What a machine of `model` boots from') +
+      part('const HAS_WHDLOAD', '// --- fullscreen ---') +
+      part('async function deleteWhdSaves', '// Rebuild the panel from storage'),
+    context,
+  );
+  if (realBoot) bootFor(context, machineWith);
+  return {
+    context,
+    stores,
+    freed,
+    boots,
+    machineWith,
+    pick: (...files) => controls.whdload.fire({ target: { files } }),
+    remove: () => controls.ejectwhdload.fire(),
+    // Resolves once everything the page has started is done.
+    idle: async () => {
+      for (let turn = 0; turn < 20; turn++) await new Promise(setImmediate);
+    },
+    run: (code) => runInContext(code, context),
+  };
+}
+
+// Give `context` the page's boot(), over machines whose other methods do
+// nothing, on a page whose other functions do nothing.
+function bootFor(context, machineWith) {
+  const nothing = () => {};
+  const machine = (id) =>
+    new Proxy(machineWith(id), {
+      get: (target, name) => (name in target ? target[name] : nothing),
+    });
+  class WebEmu {
+    constructor() {
+      return machine(undefined);
+    }
+    static with_whdload(pkg) {
+      return machine(pkg.id());
+    }
+  }
+  Object.assign(context, {
+    WebEmu,
+    performance,
+    window: {},
+    bootBtn: {},
+    overlay: { style: {} },
+    machineGeneration: 0,
+    PAGE_FLOPPY_DRIVES: 2,
+    pendingDisks: [null, null],
+    diskNames: [null, null],
+    padAssignments: new Map(),
+    cdDisc: null,
+    discInDrive: () => false,
+    storedPref: () => null,
+    romForModel: () => context.arosRom,
+    netplayBusy: () => false,
+  });
+  const boot = part('async function boot(', '// --- main loop ---');
+  for (const [, name, call] of boot.matchAll(/(?<![.\w$])([a-z_]\w*)(\()?/gi)) {
+    if (!(name in globalThis) && !context[name]) context[name] = call ? nothing : null;
+  }
+  runInContext(boot, context);
+}
+
+const romFile = (name, first = 0x11) => {
+  const bytes = new Uint8Array(256 * 1024);
+  bytes[0] = first;
+  return new File([bytes], name);
+};
+
+test('a WHDLoad game waits for the A1200, or replaces the running machine', async () => {
+  const idle = whdloadPage();
+  await idle.pick(new File(['one'], 'One_v1.0.lha'));
+  assert.equal(idle.context.status, 'WHDLoad: One_v1.0 (starts when the A1200 boots)');
+  assert.equal(idle.context.machineModel, 'A1200');
+  assert.deepEqual(idle.boots, []);
+
+  const live = whdloadPage({ running: true });
+  await live.pick(new File(['one'], 'One_v1.0.lha'));
+  await live.pick(new File(['two'], 'Two.zip'));
+  assert.deepEqual(live.boots, ['One_v1.0', 'Two: the Sequel']);
+  assert.deepEqual(live.freed, ['one']);
+  await live.pick(new File(['junk'], 'Three.lha'));
+  assert.equal(live.context.status, 'WHDLoad: no .slave file in it');
+  assert.equal(live.run('whdGame.name'), 'Two: the Sequel', 'the game that runs stays');
+});
+
+test('a game that lacks a Kickstart starts once it is chosen, and the ROM is kept', async () => {
+  const page = whdloadPage({ needs: 'kick13.rom' });
+  await page.pick(new File(['one'], 'One.lha'));
+  assert.match(page.context.status, /^WHDLoad: One needs Kickstart 1\.3: kick34005/);
+  await page.pick(romFile('notes.bin', 0));
+  assert.match(page.context.status, /notes\.bin is not a Kickstart ROM/);
+  assert.equal(page.run('whdGame'), null);
+  await page.pick(romFile('kick13.rom'));
+  assert.match(page.context.status, /^WHDLoad: One \(starts/);
+  assert.equal(page.stores.roms.get('whdload').files[0].name, 'kick13.rom');
+  // The next game has it from the start.
+  await page.pick(new File(['two'], 'Two.lha'));
+  assert.match(page.context.status, /^WHDLoad: Two: the Sequel \(starts/);
+  assert.deepEqual(page.freed, ['one']);
+});
+
+test('a removed game is out of the machine and of the next boot', async () => {
+  const page = whdloadPage({ running: true });
+  await page.pick(new File(['one'], 'One.lha'));
+  page.context.emu = page.machineWith('id of one');
+  page.remove();
+  assert.deepEqual(page.boots, ['One', null]);
+  assert.deepEqual(page.freed, ['one']);
+});
+
+test('what a game writes is stored once the disk is quiet, and comes back', async () => {
+  const page = whdloadPage();
+  await page.pick(new File(['one'], 'One.lha'));
+  const { saves } = page.stores;
+  const emu = (page.context.emu = page.machineWith('id of one', [1]));
+  page.run('watchWhdSaves()');
+  await page.run('keepWhdSaves()');
+  await page.run('keepWhdSaves()');
+  assert.equal(saves.size, 0, 'nothing written, nothing stored');
+  emu.saves = Uint8Array.of(1, 2);
+  await page.run('keepWhdSaves()');
+  emu.saves = Uint8Array.of(1, 2, 3);
+  await page.run('keepWhdSaves()');
+  assert.equal(saves.size, 0, 'still writing');
+  await page.run('keepWhdSaves()');
+  assert.deepEqual([...saves.get('id of one').saves], [1, 2, 3]);
+  assert.equal(saves.get('id of one').name, 'One');
+
+  // Rebuilding the machine must not lose what came after the last look.
+  emu.saves = Uint8Array.of(4);
+  page.context.fresh = page.machineWith('id of one');
+  assert.equal(await page.run('loadWhdSaves(fresh)'), '');
+  assert.deepEqual([...page.context.fresh.saves], [4]);
+});
+
+test('the saves of the machine that goes are kept, whatever comes instead', async () => {
+  for (const next of ['nothing', 'another game', 'the same game']) {
+    const page = whdloadPage({ running: true, realBoot: true });
+    await page.pick(new File(['one'], 'One.lha'));
+    await page.idle();
+    const old = page.context.emu;
+    assert.equal(old.whdload_id(), 'id of one', page.context.status);
+    old.saves = Uint8Array.of(5);
+    await page.run('keepWhdSaves()');
+    assert.equal(page.stores.saves.size, 0, 'seen once, not stored yet');
+    old.saves = Uint8Array.of(5, 6);
+
+    if (next === 'nothing') page.remove();
+    else await page.pick(new File([next === 'another game' ? 'two' : 'one'], 'Next.lha'));
+    await page.idle();
+    assert.notEqual(page.context.emu, old);
+    assert.throws(() => old.whdload_id(), /null pointer/);
+    assert.deepEqual([...page.stores.saves.get('id of one').saves], [5, 6], next);
+    assert.equal(page.stores.saves.size, 1);
+    const { emu } = page.context;
+    if (next === 'nothing') assert.equal(emu.whdload_id(), undefined);
+    else assert.deepEqual([...emu.saves], next === 'the same game' ? [5, 6] : []);
+  }
+  // Netplay takes the machine away without booting another.
+  const goes = part('netplayMachineReady = false;\n        document', 'emu = null;');
+  assert.match(goes, /keepWhdSaves\(false\);\s+emu\?\.free\(\);/);
+});
+
+test('saves that storage refused are tried again, and are not lost meanwhile', async () => {
+  const page = whdloadPage();
+  await page.pick(new File(['one'], 'One.lha'));
+  const { context, stores } = page;
+  context.emu = page.machineWith('id of one', [1]);
+  page.run('watchWhdSaves()');
+  context.emu.saves = Uint8Array.of(1, 2);
+  context.storageFails = true;
+  await page.run('keepWhdSaves(false)');
+  await page.run('keepWhdSaves()');
+  assert.equal(stores.saves.size, 0);
+  assert.equal(context.osd.length, 1, 'said once, not every second');
+  assert.match(context.osd[0], /could not keep the game's saves.*quota/);
+  context.storageFails = false;
+
+  // The same game again finds them before storage has them.
+  context.fresh = page.machineWith('id of one');
+  assert.equal(await page.run('loadWhdSaves(fresh)'), '');
+  assert.deepEqual([...context.fresh.saves], [1, 2]);
+  await page.idle();
+  assert.deepEqual([...stores.saves.get('id of one').saves], [1, 2]);
+
+  // One written while the last is on its way to storage goes after it.
+  context.emu.saves = Uint8Array.of(3);
+  page.run('keepWhdSaves(false)');
+  context.emu.saves = Uint8Array.of(4);
+  page.run('keepWhdSaves(false)');
+  await page.idle();
+  assert.deepEqual([...stores.saves.get('id of one').saves], [4]);
+
+  // Deleted ones do not come back from a write that was still to be done.
+  context.emu.saves = Uint8Array.of(5);
+  page.run('keepWhdSaves(false)');
+  await page.run("deleteWhdSaves('id of one', 'One')");
+  await page.idle();
+  await page.run('keepWhdSaves()');
+  assert.equal(stores.saves.size, 0);
+});
+
+test('stored saves that cannot be used are left alone', async () => {
+  const page = whdloadPage();
+  const stored = { saves: Uint8Array.of(9) };
+  page.stores.saves.set('id of one', stored);
+  const emu = (page.context.emu = page.machineWith('id of one'));
+  emu.load_whdload_saves = () => {
+    throw new Error('damaged');
+  };
+  const problem = await page.run('loadWhdSaves(emu)');
+  assert.match(problem, /could not be read.*damaged/);
+  page.run('watchWhdSaves(false)');
+  emu.saves = Uint8Array.of(1);
+  await page.run('keepWhdSaves(false)');
+  assert.equal(page.stores.saves.get('id of one'), stored);
 });
 
 test('controls the page does not place go beside a related one, or where it asks', () => {

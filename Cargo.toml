@@ -107,8 +107,8 @@ update-check = ["dep:ureq", "dep:semver"]
 mhi = ["dep:symphonia-bundle-mp3", "dep:symphonia-core"]
 # MP3 audio tracks in cue sheets (`FILE "track02.mp3" MP3`, src/cdrom/mp3.rs):
 # the same Symphonia decoder as `mhi`, behind its own switch so a build can
-# have either without the other; default-on for the same reason `mhi` is,
-# and off in the browser build.
+# have either without the other; default-on for the same reason `mhi` is.
+# The browser build turns it on by name.
 cd-mp3 = ["dep:symphonia-bundle-mp3", "dep:symphonia-core"]
 # Commodore's CD32 Full Motion Video module: the L64111 MPEG Layer II path
 # reuses Symphonia, while the CL450's MPEG-1 video path uses CopperlineHQ's

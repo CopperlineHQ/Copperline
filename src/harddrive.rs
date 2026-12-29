@@ -675,7 +675,7 @@ impl HardDriveImage {
         filesystem: crate::diskimage::FileSystem,
         session: bool,
     ) -> anyhow::Result<Self> {
-        let mut backing = if path.is_dir() {
+        let backing = if path.is_dir() {
             let volume = volume_override.map(str::to_string).unwrap_or_else(|| {
                 path.file_name()
                     .map(|n| n.to_string_lossy().into_owned())
@@ -750,6 +750,56 @@ impl HardDriveImage {
         if !session && !matches!(backing, Backing::Memory(_)) {
             crate::hostbind::opened(crate::hostbind::Kind::HardDrive, path);
         }
+        Self::attach_backing(path, backing, device_name, bus_name, boot_pri, session)
+    }
+
+    /// A session disk from the bytes of an image, for a host with no files
+    /// to open. `name` is what messages call it. Save states hold the whole
+    /// disk, since there is no telling whether the host will have the same
+    /// bytes again when one is loaded.
+    pub fn from_memory(
+        name: &str,
+        image: Vec<u8>,
+        device_name: &str,
+        bus_name: &'static str,
+        boot_pri: i8,
+    ) -> anyhow::Result<Self> {
+        let path = Path::new(name);
+        let backing = Backing::Memory(image);
+        let mut disk = Self::attach_backing(path, backing, device_name, bus_name, boot_pri, true)?;
+        if let Backing::Session(image) = &mut disk.backing {
+            image.carry_base();
+        }
+        Ok(disk)
+    }
+
+    /// Another drive with the contents a session disk has now. The two share
+    /// what neither has written.
+    pub fn session_copy(&self) -> anyhow::Result<Self> {
+        let Backing::Session(image) = &self.backing else {
+            anyhow::bail!("not a session disk");
+        };
+        Ok(Self {
+            path: self.path.clone(),
+            backing: Backing::Session(image.clone()),
+            total_sectors: self.total_sectors,
+            rdb_overlay: self.rdb_overlay.clone(),
+            overlay_write_warned: self.overlay_write_warned,
+            bus_name: self.bus_name,
+            fault: self.fault.clone(),
+        })
+    }
+
+    /// Check an image's size and give a bare partition its RDB; for a
+    /// session, take the contents into memory.
+    fn attach_backing(
+        path: &Path,
+        mut backing: Backing,
+        device_name: &str,
+        bus_name: &'static str,
+        boot_pri: i8,
+        session: bool,
+    ) -> anyhow::Result<Self> {
         let len = match &backing {
             Backing::File(file) => file
                 .metadata()
@@ -915,6 +965,15 @@ impl HardDriveImage {
             bus_name,
             fault: crate::diskfault::FaultPolicySet::default(),
         })
+    }
+
+    /// SHA-256 of a session disk's contents before any writes, which is what
+    /// its overlay fits; `None` for any other drive.
+    pub fn session_id(&self) -> Option<[u8; 32]> {
+        match &self.backing {
+            Backing::Session(image) => Some(image.id()),
+            _ => None,
+        }
     }
 
     /// Export writes to a session disk without including its immutable base.

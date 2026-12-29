@@ -86,3 +86,13 @@ test('a file the disc lacks is named, whichever way the core reports it', () => 
   assert.equal(missingDiscFile(restore), 'a.chd');
   assert.equal(missingDiscFile(new Error('not a readable CHD image')), null);
 });
+
+test('the core gets the path of a disc inside a ZIP, the visitor its name', () => {
+  const files = named('disc.cue', 'track.bin', 'track.bin');
+  const paths = ['Game/disc.cue', 'Game/data/track.bin', 'Game/extra/track.bin'];
+  files.forEach((file, i) => Object.defineProperty(file, 'name', { value: paths[i] }));
+  const disc = new CdFiles(FakeCd, files);
+  assert.equal(disc.path, 'Game/disc.cue');
+  assert.equal(disc.main, 'disc.cue');
+  assert.deepEqual(disc.cd.names.map(([name]) => name), paths);
+});

@@ -6,6 +6,8 @@
 // slice, so a 600 MB disc costs the page the few megabytes the core caches.
 // DOM-free, so it can be tested under Node.
 
+import { isZipFile, zipFiles } from './zip-files.js';
+
 // The files that name a whole disc, the most specific first: a cue sheet
 // beside an ISO describes the audio tracks the ISO alone does not have.
 const DISC_TYPES = ['cue', 'chd', 'nrg', 'iso'];
@@ -14,6 +16,13 @@ const extension = (name) => /\.([^.]+)$/.exec(name)?.[1].toLowerCase() ?? '';
 
 export function isDiscFile(name) {
   return DISC_TYPES.includes(extension(name));
+}
+
+// The picked files, with the contents of a ZIP in place of the ZIP. A disc
+// can be forty files, which are easier to keep and to pick as one.
+export async function discFiles(files) {
+  const contents = files.map((file) => (isZipFile(file.name) ? zipFiles(file) : [file]));
+  return (await Promise.all(contents)).flat();
 }
 
 // Which of the picked files to open. The others are what it refers to.
@@ -26,9 +35,10 @@ export function mainDiscFile(files) {
     if (match.length === 1) return match[0];
   }
   throw new Error(
-    files.some((file) => /^(bin|img|wav|sub)$/.test(extension(file.name)))
+    files.some((file) => /^(bin|img|wav|mp3|sub)$/.test(extension(file.name)))
       ? 'choose the .cue file as well, together with the files it lists'
-      : 'not a CD image: choose a .cue with its .bin files, or a .chd, .nrg or .iso',
+      : 'not a CD image: choose a .cue with the files it lists, a .zip of them, ' +
+        'or a .chd, .nrg or .iso',
   );
 }
 
@@ -47,7 +57,10 @@ export class CdFiles {
   // files. `onFailure(error)` hears of a file that stops being readable
   // (moved, edited or on a drive that went away) while the disc is in use.
   constructor(WebCd, files, onFailure = () => {}) {
-    this.main = mainDiscFile(files).name;
+    // Inside a ZIP the files have directories, and may share a name but for
+    // those. `path` is for the core and `main` for people.
+    this.path = mainDiscFile(files).name;
+    this.main = this.path.split('/').pop();
     this.cd = new WebCd();
     this.files = new Map();
     for (const file of files) this.files.set(this.cd.add_file(file.name, file.size), file);

@@ -55,12 +55,10 @@ impl std::fmt::Debug for WavPcm {
 const MAX_SAMPLE_RATE: u32 = 768_000;
 
 impl WavPcm {
-    pub(super) fn open(path: &Path) -> Result<Self> {
+    pub(super) fn open(file: MediaFile, path: &Path) -> Result<Self> {
         let unreadable =
             |e: hound::Error| anyhow!("{}: not a readable WAVE file: {e}", path.display());
-        let mut input = MediaFile::open(path)
-            .map(BufReader::new)
-            .map_err(|e| unreadable(e.into()))?;
+        let mut input = BufReader::new(file);
         let pager = input.get_ref().pager();
         // hound stops reading where the samples start, but does not say
         // where that was.

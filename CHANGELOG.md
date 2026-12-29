@@ -16,6 +16,11 @@ for the earlier release notes.
 - The browser version runs CD32 discs from CUE, CHD, NRG and ISO images. It
   reads the image from your disk as the drive needs it, so the disc is not
   loaded into memory, and it keeps the CD32's save memory between visits.
+  Cue sheets can list WAV and MP3 tracks, and a disc of many files can be
+  opened as one ZIP.
+- The browser version runs WHDLoad games from their `.lha` or `.zip`
+  packages. It asks for the Kickstart ROM a game needs, remembers it, and
+  keeps the game's saves between visits.
 - The browser version has the desktop's Warp Speed, with an optional limit,
   and its TV shader, alone or with either monitor surround.
 - On an upright phone the browser version can put the touch joystick below the

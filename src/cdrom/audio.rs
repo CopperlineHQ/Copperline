@@ -20,7 +20,7 @@
 //! a header scan rather than a full decode, and the emulator never holds
 //! a disc's worth of PCM in memory.
 
-use super::{wav::WavPcm, RAW_SECTOR_BYTES};
+use super::{media::MediaFile, wav::WavPcm, RAW_SECTOR_BYTES};
 use anyhow::{bail, Context, Result};
 use std::path::Path;
 
@@ -98,9 +98,8 @@ impl Pcm {
     fn request(&self, first: u64, count: u64) -> bool {
         match self {
             Pcm::Wav(wav) => wav.request(first, count),
-            // Always a host file (see `AudioSource::open`).
             #[cfg(feature = "cd-mp3")]
-            Pcm::Mp3(_) => true,
+            Pcm::Mp3(mp3) => mp3.request(first, count),
         }
     }
 }
@@ -132,26 +131,19 @@ impl std::fmt::Debug for AudioSource {
 }
 
 impl AudioSource {
-    /// Open an audio file and size it in CD-DA sectors. Decodes nothing
-    /// beyond the headers.
-    pub(super) fn open(path: &Path, format: FileFormat) -> Result<Self> {
+    /// Read `file` as audio and size it in CD-DA sectors. Decodes nothing
+    /// beyond the headers. `path` names it in errors.
+    pub(super) fn open(file: MediaFile, path: &Path, format: FileFormat) -> Result<Self> {
         let (pcm, rate, src_frames) = match format {
             FileFormat::Binary => bail!("{}: BINARY is not an audio format", path.display()),
             FileFormat::Wave => {
-                let wav = WavPcm::open(path)?;
+                let wav = WavPcm::open(file, path)?;
                 let (rate, frames) = (wav.rate(), wav.frames());
                 (Pcm::Wav(wav), rate, frames)
             }
             #[cfg(feature = "cd-mp3")]
             FileFormat::Mp3 => {
-                // Indexing the stream's frames reads the whole file.
-                if super::media::is_paged() {
-                    bail!(
-                        "{}: MP3 audio tracks are not supported on paged media",
-                        path.display()
-                    );
-                }
-                let mp3 = super::mp3::Mp3Pcm::open(path)?;
+                let mp3 = super::mp3::Mp3Pcm::open(file, path)?;
                 let (rate, frames) = (mp3.rate(), mp3.frames());
                 (Pcm::Mp3(Box::new(mp3)), rate, frames)
             }
