@@ -18,6 +18,7 @@ Code contributions from (the full list is on
 - Tinic Uro
 - Seppo Tomperi
 - TronMetatron
+- Retro32
 
 ## Patreon sponsors
 
