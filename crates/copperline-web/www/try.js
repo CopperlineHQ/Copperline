@@ -2085,10 +2085,24 @@ function updatePadStatus(releasedPort1) {
 // default still has to be suppressed on every repeat or holding a cursor
 // key scrolls the page. Track which codes the first keydown consumed.
 const consumedKeys = new Set();
-// Codes whose keydown the page itself spent (Esc releasing the mouse, the
-// keys of the URL dialog): the guest never saw the down, so the keyup must
+// Codes whose keydown the page itself spent (Esc releasing the mouse, typing
+// in one of its text boxes): the guest never saw the down, so the keyup must
 // not reach it either.
 const pageSpentKeys = new Set();
+// What is typed in EL is for neither the guest nor the joystick keys. A key
+// that was already down there still gets its release, and one pressed in EL
+// may be let go of elsewhere, once EL has closed.
+function keepKeysIn(el) {
+  el.addEventListener('keydown', (e) => {
+    if (!consumedKeys.has(e.code)) pageSpentKeys.add(e.code);
+    e.stopPropagation();
+  });
+  el.addEventListener('keyup', (e) => {
+    if (consumedKeys.has(e.code)) return;
+    pageSpentKeys.delete(e.code);
+    e.stopPropagation();
+  });
+}
 window.addEventListener('keydown', (e) => {
   if (!emu || !running) return;
   if (e.repeat) {
@@ -5009,14 +5023,11 @@ function ensureStatesPanel() {
   save.textContent = 'Save new';
   save.style.cssText = PANEL_BTN_CSS;
   save.addEventListener('click', () => saveNamedState(name.value));
-  // Typing a name must reach neither the guest's keyboard nor the page's
-  // joystick mapping; Enter saves, like the button.
-  const fence = (e) => {
-    e.stopPropagation();
-    if (e.type === 'keydown' && e.key === 'Enter') saveNamedState(name.value);
-  };
-  name.addEventListener('keydown', fence);
-  name.addEventListener('keyup', fence);
+  keepKeysIn(name);
+  // Enter saves, like the button.
+  name.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') saveNamedState(name.value);
+  });
   root.appendChild(list);
   saveRow.appendChild(name);
   saveRow.appendChild(save);
@@ -8024,18 +8035,7 @@ function askForUrl(question) {
     form.appendChild(label);
     form.appendChild(row);
     dialog.appendChild(form);
-    // What is typed here is for neither the guest nor the joystick keys. A
-    // key that was already down there still gets its release, and the key
-    // that closes the dialog is let go of on the page, which must drop it.
-    dialog.addEventListener('keydown', (e) => {
-      if (!consumedKeys.has(e.code)) pageSpentKeys.add(e.code);
-      e.stopPropagation();
-    });
-    dialog.addEventListener('keyup', (e) => {
-      if (consumedKeys.has(e.code)) return;
-      pageSpentKeys.delete(e.code);
-      e.stopPropagation();
-    });
+    keepKeysIn(dialog);
     dialog.addEventListener('close', () => {
       dialog.remove();
       resolve((dialog.returnValue === 'open' && input.value.trim()) || null);
@@ -8712,5 +8712,6 @@ if (typeof WebEmu.prototype.start_netplay === 'function') {
       },
     },
   );
+  keepKeysIn(netplayPanel.root);
 }
 startup();

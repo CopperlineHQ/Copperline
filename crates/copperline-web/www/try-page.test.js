@@ -224,6 +224,7 @@ test('a link is asked for in the page, and dismissing it gives nothing', async (
         },
         body: { appendChild: () => {} },
       },
+      keepKeysIn: () => {},
     });
     runInContext(part('function askForUrl', '// Optional in the page shell'), context);
     const answer = runInContext("askForUrl('Disk image URL')", context);
