@@ -190,9 +190,9 @@ maps each board window via `BoardBacking::Device(slot)`:
    `write`, `tick`, `int2_line`/`int6_line`, and `reset` (DMA routes through
    the `DeviceHost` parameter). Add a `BoardDevice` variant in
    `src/zorro_device/state.rs` with a new permanent wire ID (never reuse IDs,
-   even from disabled features), and update all forwarding `match` arms
-   (`read`, `write`, `peek_word`, `tick`, `next_deadline`, `streams_audio`,
-   `int2_line`, `int6_line`, `take_activity`, `reset`, `kind`).
+   even from disabled features). Every `ZorroDevice` method is forwarded to it
+   from that one line; a boxed board also needs `#[dispatch(deref)]` before
+   its type.
    - Report `streams_audio() == true` whenever `tick` feeds a Paula audio ring
      so the precise core's wait-loop skip does not batch device time across
      audio samples.
