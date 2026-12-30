@@ -2461,7 +2461,7 @@ let touchJoyUi = null;
 // stays clear, and the canvas is the trackpad again. Fullscreen and the
 // keyboards take the room away, and the pad goes back over the picture.
 const touchpad = $('touchpad');
-const TOUCHPAD_MIN_PX = 130;
+const TOUCHPAD_MIN_PX = 104; // the stick, and a little room around it
 const TOUCHPAD_CD32_MIN_PX = 220; // the CD32's extra buttons need the height
 
 function touchJoySurface() {
@@ -2522,7 +2522,8 @@ function ensureTouchJoyUi() {
 function placeTouchJoyAtRest(ui) {
   const s = ui.host.getBoundingClientRect();
   const c = ui.surface.getBoundingClientRect();
-  const low = ui.surface === canvas ? 0.72 : 0.6;
+  // As low as leaves the whole stick on a short #touchpad.
+  const low = ui.surface === canvas ? 0.72 : Math.min(0.6, 1 - TOUCHPAD_MIN_PX / 2 / c.height);
   const put = (el, fx, fy) => {
     el.style.left = `${c.left - s.left + c.width * fx}px`;
     el.style.top = `${c.top - s.top + c.height * fy}px`;
@@ -2553,8 +2554,10 @@ function touchPadButtonAt(ui, touch) {
 function updateTouchJoyUi() {
   if (!touchJoyUi && joyMode !== 'touch') return;
   const ui = ensureTouchJoyUi();
-  const on = joyMode === 'touch';
   const surface = touchJoySurface();
+  // The start screen is over the picture until a machine runs, and there the
+  // pad would only lie across its buttons.
+  const on = joyMode === 'touch' && (surface !== canvas || overlay.style.display === 'none');
   if (surface !== ui.surface) {
     ui.surface = surface;
     ui.host = surface === canvas ? $('shell') : surface;
@@ -2684,6 +2687,8 @@ if (touchpad) {
   // Turning the phone, or a browser bar sliding away, changes the room.
   new ResizeObserver(() => updateTouchJoyUi()).observe(touchpad);
 }
+// The start screen comes and goes in several places; its box tells of each.
+new ResizeObserver(() => updateTouchJoyUi()).observe(overlay);
 
 // --- controls ------------------------------------------------------------
 
