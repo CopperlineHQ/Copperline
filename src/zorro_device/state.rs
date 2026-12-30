@@ -6,17 +6,22 @@ use serde::de::{Error, SeqAccess, Visitor};
 use serde::ser::SerializeTuple;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+use super::{DeviceDeadline, DeviceHost, ZorroDevice};
+
 // Keep the enum and its wire IDs together. Retired IDs remain reserved; an
 // unavailable feature must never change the interpretation of another board.
+// `ZorroDevice` is forwarded to every board listed; a boxed board is marked
+// `#[dispatch(deref)]` so that its calls reach the board inside the box.
 macro_rules! board_types {
-    ($($(#[$gate:meta])* $variant:ident($ty:ty) = $id:literal,)+) => {
+    ($($(#[$gate:meta])* $variant:ident($(#[$route:meta])* $ty:ty) = $id:literal,)+) => {
         /// A functional expansion board owned and serialized with the Bus.
         ///
         /// The wire representation is a tuple of a stable u32 kind and that
         /// board's payload. A build without a board's feature rejects its ID.
+        #[whichever::dispatch(ZorroDevice, from = false)]
         #[allow(clippy::large_enum_variant)]
         pub enum BoardDevice {
-            $($(#[$gate])* $variant($ty),)+
+            $($(#[$gate])* $variant($(#[$route])* $ty),)+
         }
 
         impl Serialize for BoardDevice {
@@ -74,24 +79,23 @@ board_types! {
     Wasm(crate::wasmboard::WasmBoard) = 3,
     Filesys(crate::filesys::FilesysBoard) = 4,
     Z3660(crate::z3660::Z3660) = 5,
-    Picasso2(Box<crate::picasso2::Picasso2>) = 6,
+    Picasso2(#[dispatch(deref)] Box<crate::picasso2::Picasso2>) = 6,
     IdeZorro(crate::ide_zorro::IdeZorro) = 7,
-    GraffityZ2(Box<crate::graffity::GraffityZ2>) = 8,
-    GraffityZ3(Box<crate::graffity::GraffityZ3>) = 9,
-    Toccata(Box<crate::toccata::Toccata>) = 10,
+    GraffityZ2(#[dispatch(deref)] Box<crate::graffity::GraffityZ2>) = 8,
+    GraffityZ3(#[dispatch(deref)] Box<crate::graffity::GraffityZ3>) = 9,
+    Toccata(#[dispatch(deref)] Box<crate::toccata::Toccata>) = 10,
     #[cfg(feature = "mhi")]
-    Mhi(Box<crate::mhi::Mhi>) = 11,
+    Mhi(#[dispatch(deref)] Box<crate::mhi::Mhi>) = 11,
     #[cfg(feature = "cd32-fmv")]
-    Cd32Fmv(Box<crate::cd32_fmv::Cd32Fmv>) = 12,
+    Cd32Fmv(#[dispatch(deref)] Box<crate::cd32_fmv::Cd32Fmv>) = 12,
     Copperhf(crate::copperhf::CopperhfBoard) = 13,
     Sf2000Sd(crate::sf2000sd::Sf2000Sd) = 14,
-    Flyer(Box<crate::flyer::Flyer>) = 15,
+    Flyer(#[dispatch(deref)] Box<crate::flyer::Flyer>) = 15,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::zorro_device::ZorroDevice;
 
     // The same fixture is read and reproduced in the full and core-only CI
     // builds. It contains no optional board, so those features must not affect it.

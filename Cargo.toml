@@ -275,6 +275,11 @@ toml_edit = { version = "0.25", optional = true }
 # away into nothing at all.
 zeroize = { version = "1", optional = true }
 serde-big-array = "0.5"
+# Writes the `match` that hands each `ZorroDevice` call to the board a
+# `BoardDevice` holds (src/zorro_device/state.rs). An attribute macro that
+# leaves nothing behind at run time; its default feature only serves
+# manifests that rename the crate.
+whichever = { version = "0.11", default-features = false }
 # Release-version precedence for the update check (src/update.rs): which of
 # two versions is newer, pre-releases included. Already in every default
 # build through wasmtime's wasmparser, so naming it adds no crate.
