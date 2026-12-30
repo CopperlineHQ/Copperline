@@ -12,7 +12,7 @@ locally, and embedding the emulator in your own web pages.
 The web version runs at [copperline.dev/try](https://copperline.dev/try/). Everything is
 in the row of controls under the picture: each drive has its own menu, **Input** and
 **Saves** have theirs, and the slider icon opens **Settings**, which holds the machine,
-the picture and netplay.
+the picture and netplay. On a phone held sideways the controls are beside the picture.
 
 - **Machine models:** Choose between an Amiga 500 (68000, 512 KiB chip RAM, 512 KiB slow RAM),
   an AGA Amiga 1200 (68EC020, 2 MiB chip RAM) or a [CD32](#browser-cd32). Selecting a model
@@ -107,16 +107,18 @@ The CD32 has no floppy drives, and netplay is not available on it.
 (browser-whdload)=
 ### WHDLoad games
 
-**WHDLoad game** in **Settings -> More settings** starts a game from its
-[WHDLoad package](whdload.md), an `.lha` or `.zip` file. You can also drop the package on the
+**WHDLoad game** on the start screen opens a game from its
+[WHDLoad package](whdload.md), an `.lha` or `.zip` file. While a machine is running, use
+**Start a WHDLoad game** in the menu of `DF0:` or the CD drive, or drop the package on the
 page. The page builds an A1200 with 8 MiB of fast RAM around the game, so choosing one
-restarts a running machine. **Remove WHDLoad game** takes it out again.
+restarts a running machine. The game then has a drive of its own, **HD**, in the row of
+controls. Its menu opens another game, and **Remove game** takes this one out again.
 
 - **Kickstart ROMs:** Many games need a second Kickstart, mostly 1.3, whatever the A1200
-  itself runs on. The page names the one that is missing; choose or drop that file and the
-  game starts. Encrypted ROMs need their `rom.key` chosen together with them. The browser
-  remembers these ROMs for other games, and **All saves** in the **Saves** menu lists and
-  forgets them.
+  itself runs on. The page names the one that is missing, on the start button and in the
+  **HD** menu; choose it there or drop the file, and the game can start. Encrypted ROMs need
+  their `rom.key` chosen together with them. The browser remembers these ROMs for other
+  games, and **All saves** in the **Saves** menu lists and forgets them.
 - **Boot ROM:** The A1200 uses its own Kickstart 3.1 (40.068) if it is among the ROMs you
   have given the page, else the Kickstart you chose if it is 2.04 or later, else AROS. Some
   games run on AROS, but the real Kickstart is more compatible.
@@ -159,8 +161,9 @@ URL parameters override defaults in [`copperline.json`](#browser-page-config).
 - **Joystick emulation:** The **Input** menu offers off, **Keys** (arrow keys + Ctrl/Alt), **CD32**
   (adds C/X/D/S/Enter/Z/A), and, on touch screens, **Touch** (virtual on-screen D-pad and
   fire button, plus the CD32 pad's other six buttons while a CD32 runs). On an upright
-  phone the touch controls sit below the picture; in fullscreen, or where there is no
-  room, they lie over it. URL query parameter: `?joy=off|keys|cd32|touch`.
+  phone the touch controls sit below the picture, which gets a little smaller on a short
+  phone to make room; in fullscreen, on a phone held sideways, or where there is no room,
+  they lie over it once a machine runs. URL query parameter: `?joy=off|keys|cd32|touch`.
 - **Gamepads:** Standard USB and Bluetooth gamepads are detected automatically via the
   browser Gamepad API. The first gamepad drives Amiga port 2 (the joystick port); a second
   one takes port 1 for two-player games, and the mouse returns to port 1 when it
@@ -589,7 +592,7 @@ When using the bundled `try.js` harness, standard UI elements can be connected b
 - `#pause`, `#screenshot`, `#keyboard`: Action button triggers.
 - `#touchpad`: optional empty element that sets room aside for the touch joystick, for
   example below the picture on a phone. The joystick is drawn in it while it is at least
-  130 CSS pixels tall (220 for a CD32, which has more buttons), and over the picture
+  104 CSS pixels tall (220 for a CD32, which has more buttons), and over the picture
   otherwise, in fullscreen, and while a keyboard is open.
 - `#extra-controls`: optional element for controls the page does not have.
 

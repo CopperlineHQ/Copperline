@@ -727,11 +727,43 @@ test('the touch pad leaves the picture while the page has room for it', () => {
   };
   assert.equal(surface(null), 'picture', 'no #touchpad in the page');
   assert.equal(surface(0), 'picture', 'not laid out');
-  assert.equal(surface(200), 'pad');
+  assert.equal(surface(103), 'picture', 'too short for the stick');
+  assert.equal(surface(104), 'pad');
   assert.equal(surface(200, { cd32: true }), 'picture', 'too short for the CD32 buttons');
   assert.equal(surface(300, { cd32: true }), 'pad');
   assert.equal(surface(300, { fullscreen: true }), 'picture');
   assert.equal(surface(300, { keyboard: true }), 'picture');
+});
+
+test('the touch pad keeps off the start screen, and whole on a short #touchpad', () => {
+  const element = () => ({ style: {} });
+  const draw = ({ height, started }) => {
+    const box = { left: 0, top: 0, width: 300, height };
+    const canvas = { getBoundingClientRect: () => ({ ...box, height: 240 }) };
+    const pad = { clientHeight: height, getBoundingClientRect: () => box };
+    const onPad = height >= 104;
+    const ui = {
+      base: element(), knob: element(), fire: element(), padButtons: [],
+      surface: onPad ? pad : canvas, host: onPad ? pad : canvas,
+    };
+    const context = createContext({
+      $: () => pad, canvas, ui, joyMode: 'touch', isFullscreen: () => false,
+      kbdOpen: false, hostKbdOpen: false, cd32Running: () => false,
+      padButtonTouches: new Map(), overlay: { style: { display: started ? 'none' : '' } },
+    });
+    runInContext(part('let touchJoyUi = ', 'function ensureTouchJoyUi'), context);
+    runInContext('touchJoyUi = ui; function ensureTouchJoyUi() { return ui; }', context);
+    runInContext(part('function placeTouchJoyAtRest', '// The CD32 pad button under'), context);
+    runInContext(part('function updateTouchJoyUi', 'function touchJoyPos'), context);
+    runInContext('updateTouchJoyUi()', context);
+    return ui.base.style;
+  };
+  assert.equal(draw({ height: 0, started: false }).visibility, 'hidden');
+  assert.equal(draw({ height: 0, started: true }).visibility, 'visible');
+  assert.equal(draw({ height: 104, started: false }).visibility, 'visible', 'covers nothing there');
+  // The stick is 96 pixels across.
+  assert.equal(draw({ height: 104, started: true }).top, '52px');
+  assert.equal(draw({ height: 200, started: true }).top, '120px');
 });
 
 test('a link is asked for in the page, and dismissing it gives nothing', async () => {
