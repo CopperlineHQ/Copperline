@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { createContext, runInContext } from 'node:vm';
 import { CdFiles, discFiles, missingDiscFile } from './cd-files.js';
+import { sortRomImages } from './rom-images.js';
 import { zipOf } from './test-zip.js';
 import * as whdloadFiles from './whdload-files.js';
 import { isZipFile } from './zip-files.js';
@@ -244,6 +245,146 @@ test('what a dropped ZIP turns out to be is too late after an eject or a newer p
   assert.equal(context.games, 0);
   await drop(game);
   assert.equal(context.games, 1);
+});
+
+// The ROM section of a page, with stand-ins for the machine and storage.
+function romPage({ machineModel = 'A500', running = false } = {}) {
+  const store = new Map();
+  const fitted = [];
+  const context = createContext({
+    sortRomImages,
+    wasm: {},
+    emu: running
+      ? {
+          load_rom: (rom, ext) => {
+            if (rom.length < 16) throw new Error('not a ROM');
+            fitted.push([rom, ext]);
+          },
+        }
+      : null,
+    bootBtn: {},
+    machineModel,
+    bootRom: null,
+    cd32Rom: null,
+    cd32Parts: { main: null, ext: null },
+    whdWaiting: null,
+    ROM_STORE: 'roms',
+    ROM_SLOT: 'kick',
+    CD32_ROM_SLOT: 'cd32',
+    WHDLOAD_ROM_SLOT: 'whdload',
+    busy: false,
+    storageFails: false,
+    status: '',
+    withDb: async (_name, _mode, run) => {
+      await new Promise(setImmediate);
+      if (context.storageFails) throw new Error('blocked');
+      return run({
+        put: (value, key) => store.set(key, value),
+        delete: (key) => store.delete(key),
+      });
+    },
+    netplayBusy: () => context.busy,
+    requireLocalPage: () => {
+      if (context.busy) throw new Error('Disconnect netplay');
+    },
+    syncNetplayControls: () => {},
+    updateStateButtons: () => {},
+    refreshStatesPanel: () => {},
+    showOsd: () => {},
+  });
+  const button = {};
+  context.$ = (id) => (id === 'aros' ? button : null);
+  context.setLoadStatus = (text) => (context.status = text);
+  context.cd32Selected = () => context.machineModel === 'CD32';
+  context.cd32Running = () => running && context.cd32Selected();
+  runInContext(
+    part('function romForModel', '// Startup probe: put the remembered ROM') +
+      part('async function deleteStoredRom', '// Route disk bytes from any source'),
+    context,
+  );
+  const run = (code) => runInContext(code, context);
+  const aros = { rom: new Uint8Array(32), ext: new Uint8Array(16), label: 'AROS' };
+  context.aros = aros;
+  run('arosRom = aros; bootRom = aros; refreshBootButton()');
+  return {
+    context,
+    store,
+    fitted,
+    button,
+    aros,
+    run,
+    fit: async (...images) => {
+      context.images = images;
+      run('fitRoms(images)');
+      for (let turn = 0; turn < 5; turn++) await new Promise(setImmediate);
+    },
+  };
+}
+
+test('Use AROS takes out a Kickstart picked a moment ago and forgets it', async () => {
+  const kick = { bytes: new Uint8Array(64), name: 'kick31.rom' };
+  for (const running of [false, true]) {
+    const { context, store, fitted, button, aros, run, fit } = romPage({ running });
+    assert.equal(button.disabled, true, 'nothing to go back from');
+    await fit(kick);
+    assert.equal(button.disabled, false);
+    assert.equal(context.bootBtn.textContent, 'Boot Kickstart');
+    assert.ok(store.has('kick'));
+
+    await run('fitAros()');
+    assert.equal(button.disabled, true);
+    assert.equal(context.bootBtn.textContent, 'Boot AROS');
+    assert.equal(run('romForModel()'), aros);
+    assert.ok(!store.has('kick'), 'the next visit boots AROS too');
+    assert.equal(run('storedRoms.size'), 0);
+    assert.equal(context.status, running ? 'AROS loaded - machine power-cycled' : 'will boot AROS');
+    assert.equal(fitted.length, running ? 2 : 0);
+    if (running) assert.deepEqual(fitted[1], [aros.rom, aros.ext]);
+  }
+});
+
+test('Use AROS leaves the ROMs of the other machines and of WHDLoad games', async () => {
+  const { context, store, button, aros, run } = romPage({ machineModel: 'CD32' });
+  run(`cd32Rom = { rom: [], ext: [], label: 'cd32.rom' };
+    bootRom = { rom: [], ext: null, label: 'kick31.rom' };
+    refreshBootButton();`);
+  for (const slot of ['kick', 'cd32', 'whdload']) store.set(slot, {});
+  await run('fitAros()');
+  assert.equal(run('romForModel()'), aros);
+  assert.equal(button.disabled, true);
+  assert.deepEqual([...store.keys()], ['kick', 'whdload']);
+
+  context.machineModel = 'A500';
+  run('refreshBootButton()');
+  assert.equal(run('romForModel()').label, 'kick31.rom');
+  assert.equal(button.disabled, false);
+});
+
+test('Use AROS is offered for a machine whose Kickstart came out of a save state', async () => {
+  const { fitted, button, aros, run } = romPage({ running: true });
+  run('romFromState = true; updateArosButton()');
+  assert.equal(button.disabled, false);
+  await run('fitAros()');
+  assert.deepEqual(fitted, [[aros.rom, aros.ext]]);
+  assert.equal(button.disabled, true);
+});
+
+test('Use AROS says so when the browser cannot forget the Kickstart', async () => {
+  const { context, aros, run, fit } = romPage();
+  await fit({ bytes: new Uint8Array(64), name: 'kick31.rom' });
+  context.storageFails = true;
+  await run('fitAros()');
+  assert.equal(run('romForModel()'), aros);
+  assert.equal(context.status, 'AROS loaded, but could not forget the Kickstart: blocked');
+});
+
+test('Use AROS does nothing while netplay owns the machine', async () => {
+  const { context, store, fitted, run, fit } = romPage({ running: true });
+  await fit({ bytes: new Uint8Array(64), name: 'kick31.rom' });
+  context.busy = true;
+  await assert.rejects(run('fitAros()'), /Disconnect netplay/);
+  assert.equal(fitted.length, 1);
+  assert.ok(store.has('kick'));
 });
 
 // The WHDLoad section of a page, with stand-ins for the wasm classes and

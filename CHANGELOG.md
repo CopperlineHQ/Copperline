@@ -25,6 +25,8 @@ for the earlier release notes.
   and its TV shader, alone or with either monitor surround.
 - On an upright phone the browser version can put the touch joystick below the
   picture instead of over it.
+- The browser version has a **Use AROS** button, which goes back to the
+  included AROS ROM after a Kickstart was loaded.
 
 ### Changed
 
